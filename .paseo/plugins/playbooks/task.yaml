@@ -28,7 +28,7 @@ steps:
     inputs: [task_id]
     outcomes: [success, blocked]
     on:
-      blocked: { end: true }
+      blocked: end
 
   # The gate decides, not an agent. It reads the task id from the commit
   # messages, so it cannot be pointed at a different task.

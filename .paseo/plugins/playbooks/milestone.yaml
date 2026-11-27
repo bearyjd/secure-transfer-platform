@@ -19,7 +19,7 @@ steps:
       items: { type: list }
     outcomes: [ready, none_ready]
     on:
-      none_ready: { end: true }
+      none_ready: end
 
   - id: build
     needs: [plan]
@@ -32,4 +32,4 @@ steps:
       max_active: 3
     on:
       all_completed: { goto: plan, max_loops: 12 }
-      some_failed: { complete: true }
+      some_failed: complete
