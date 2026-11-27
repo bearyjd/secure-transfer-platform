@@ -31,5 +31,5 @@ steps:
       inputs: { task_id: "{{ item.id }}" }
       max_active: 3
     on:
-      all_completed: { goto: plan, max_loops: 12 }
+      all_completed: complete
       some_failed: complete
