@@ -1,0 +1,30 @@
+# Lint configuration used by `make verify`. Kept here, next to the image that
+# pins the linter's version.
+version: "2"
+
+run:
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - noctx
+    - nolintlint
+    - unconvert
+  settings:
+    nolintlint:
+      # A suppressed finding must name the linter and say why.
+      require-specific: true
+      require-explanation: true
+
+formatters:
+  enable:
+    - gofmt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

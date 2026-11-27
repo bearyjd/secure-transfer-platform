@@ -1,0 +1,50 @@
+# The pinned toolchain image. `make verify` builds it once per change to this
+# file and runs every Go check inside it, with networking disabled.
+#
+#   podman build -t stp-dev -f deploy/dev/Containerfile deploy/dev
+#
+# The base image is pinned by the digest of its multi-architecture index
+# (amd64 and arm64 both resolve from it). The tools are pinned by version and
+# checked against the Go checksum database when they are installed.
+#
+# To move to a newer toolchain, change the tag and the digest together:
+#
+#   podman pull docker.io/library/golang:<version>-bookworm
+#   podman image inspect --format '{{.RepoDigests}}' docker.io/library/golang:<version>-bookworm
+#
+# and take the digest whose `podman manifest inspect` is an image index.
+
+FROM docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+
+ARG GOLANGCI_LINT_VERSION=v2.15.0
+ARG GOVULNCHECK_VERSION=v1.10.0
+
+ENV GOTOOLCHAIN=local \
+    GOBIN=/usr/local/bin \
+    CGO_ENABLED=1
+
+RUN go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" \
+    && go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}" \
+    && go clean -cache -modcache
+
+# A snapshot of the Go vulnerability database, taken when the image is built,
+# so the scan in `make verify` needs no network. CI builds the image fresh on
+# every run; locally, `make dev-image-refresh` takes a new snapshot.
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/vulndb.zip https://vuln.go.dev/vulndb.zip \
+    && python3 -c "import zipfile; zipfile.ZipFile('/tmp/vulndb.zip').extractall('/opt/vulndb')" \
+    && rm /tmp/vulndb.zip \
+    && test -f /opt/vulndb/index/db.json \
+    && chmod -R a+rX /opt/vulndb \
+    && date -u +%Y-%m-%dT%H:%M:%SZ > /opt/vulndb/SNAPSHOT
+
+# Writable locations for whichever user the container runs as.
+RUN mkdir -p /go/pkg/mod /cache && chmod 1777 /go /go/pkg /go/pkg/mod /cache
+
+# The Makefile checks this to know it is already inside the image.
+ENV STP_DEV_CONTAINER=1 \
+    HOME=/tmp \
+    GOCACHE=/cache/go-build \
+    GOLANGCI_LINT_CACHE=/cache/golangci-lint \
+    GOFLAGS="-mod=readonly -buildvcs=false"
+
+WORKDIR /src
