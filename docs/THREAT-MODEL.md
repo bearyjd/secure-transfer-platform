@@ -4,20 +4,13 @@
 this table is not a claim that the threat is handled. Real protected data
 must not pass through this system.
 
-## Provenance of this list, and a gap
+## Provenance of this list
 
-The task brief asks for a row for every threat in the handoff's list. **That
-list was not available in this repository or on the machine where this was
-written.** The rows below are derived from three sources that are:
-
-1. [ARCHITECTURE.md](ARCHITECTURE.md), its trust boundaries and the human
-   feedback loop it says this document must cover;
-2. `clapet/docs/ASSURANCE.md`, which states what the software CDS does not
-   give;
-3. `acceptance/matrix.toml`, the 25 required behaviours.
-
-Someone holding the handoff must compare its list with the table and add any
-missing row before T-001 is accepted. See "Open items".
+The threat list is section 32 of [HANDOFF.md](HANDOFF.md), "The threat model
+must address". Every item in it maps to at least one row; see "Coverage of
+the handoff's list" below. Rows beyond that list come from
+[ARCHITECTURE.md](ARCHITECTURE.md), `clapet/docs/ASSURANCE.md` and the 25
+behaviours in `acceptance/matrix.toml`.
 
 ## Scope and assets
 
@@ -105,15 +98,57 @@ designed yet.
 | TM-26 | A development key used outside development, or a production key mishandled | Development keys generated at test time; no real secrets in the repository | none | Production key scheme not designed | D-19 |
 | TM-27 | A gateway or CDS component reads payload plaintext | Payloads are encrypted at SOURCE; gateways and clapet never hold decryption keys | none | none known | none |
 
+### Compromised roles, administration and disclosure
+
+| ID | Threat | Mitigation | Test | Residual | Decision |
+| --- | --- | --- | --- | --- | --- |
+| TM-28 | SOURCE appliance compromised | SOURCE holds no payload decryption keys and has no inbound network; it can only submit to the CDS | none | SOURCE is the release authority (ADR 0007), so its compromise releases anything its signing key and policy allow, and nothing downstream can tell | D-14 |
+| TM-29 | Operator selects the wrong protection level or route at CONTROL | The authorization names the destination explicitly; SOURCE applies its own policy; no automatic downgrade; clear level indicators on the kiosk | AT-08, AT-10 | A correctly signed but mistaken HIGH or LOW choice is accepted | D-13, D-14 |
+| TM-30 | A gateway compromised | Gateways hold no payload decryption keys; each uses a route-specific mTLS identity; the receiver verifies signatures independently | AT-09, AT-11 | A gateway can drop or delay transfers and can see traffic metadata | D-19 |
+| TM-31 | LOW VM compromised | LOW credentials are upload-only toward HIGH; LOW holds no HIGH private key; HIGH checks everything promoted | AT-20, AT-21 | All LOW content and LOW metadata are exposed | D-16, D-17 |
+| TM-32 | HIGH VM compromised | HIGH private keys stay off the Internet-facing service; receipts are signed with a key separate from decryption keys; HIGH has no outbound path to LOW | none | HIGH content held or decrypted on that VM is exposed; commercial cloud, synthetic data only | D-15, D-20 |
+| TM-33 | Cloud provider administrator access | Payloads encrypted to keys the provider does not hold; separate administrative accounts for LOW and HIGH where practical | none | The provider can see metadata, traffic and volume, delete or withhold data, and alter running images; not suitable for real data | D-20 |
+| TM-34 | Shared administrative credentials let one identity span LOW and HIGH | Separate cloud administrative identities, firewalls, storage credentials and keys per domain; two droplets under one identity are not treated as separation | none | Configuration, not a tested control | D-20 |
+| TM-35 | Storage failure other than power loss: disk or card fault, full disk, silent corruption | Hash-verified files; atomic writes; quotas and queue limits; failures stop and report, never skip | AT-12, AT-17 | Backup and retention not defined | D-12, D-26 |
+| TM-36 | Disclosure through metadata, error messages, logs or receipts | Receipts and status carry fixed fields only; errors name a code, not content or paths; audit log stays on the egress side; metadata encrypted where it can be | none | Sizes, times and counts still leak | D-18 |
+
+## Coverage of the handoff's list
+
+Section 32 of the handoff, in its order.
+
+| Handoff item | Rows |
+| --- | --- |
+| Compromised management terminal | TM-02 |
+| Compromised SOURCE appliance | TM-28 |
+| Incorrect operator protection selection | TM-29, TM-14 |
+| Forged or reused QR labels | TM-01, TM-03 |
+| Compromised gateway | TM-30 |
+| Compromised LOW VM | TM-31, TM-24 |
+| Compromised HIGH VM | TM-32 |
+| Cloud provider administrative access | TM-33 |
+| Shared administrative credentials | TM-34 |
+| Malformed or malicious collected content | TM-12, TM-24 |
+| Alternative communications interfaces | TM-06 |
+| Loss of connectivity | TM-19 |
+| Power interruption | TM-16 |
+| Storage failure | TM-35, TM-17 |
+| Key compromise | TM-26, TM-04 |
+| Human-mediated feedback paths | TM-25 |
+| Unintended disclosure through metadata, error messages or receipts | TM-36, TM-25 |
+
+The handoff also says the application and the physical CDS must be assessed
+together before their combined security properties are relied on. Nothing
+here does that; see open item 3.
+
 ## Open items
 
-1. **Reconcile with the handoff's threat list.** Add a row for anything
-   missing. Unreconciled until a person does this.
-2. Rows with Test `none`: TM-08, TM-17, TM-18, TM-20, TM-25, TM-26, TM-27.
-   Each needs an acceptance test or a recorded reason one is not possible.
-   Adding tests changes `acceptance/matrix.toml`, which is a contract and
-   outside this task.
-3. TM-05, TM-06 and TM-07 cannot be closed by software tests alone (AT-23
+1. Rows with Test `none`: TM-08, TM-17, TM-18, TM-20, TM-25, TM-26, TM-27,
+   TM-28, TM-32, TM-33, TM-34, TM-36. Each needs an acceptance test or a
+   recorded reason one is not possible. Adding tests changes
+   `acceptance/matrix.toml`, which is a contract and outside this task.
+2. TM-05, TM-06 and TM-07 cannot be closed by software tests alone (AT-23
    and AT-24 are level L6, done by a person).
+3. The combined application and CDS assessment the handoff requires has not
+   been done.
 4. Open decisions that block rows: D-03, D-05, D-09, D-13, D-19, D-20, D-26.
    None is resolved here.
