@@ -1,0 +1,18 @@
+# A person must approve any change to the contracts and the gate.
+# Replace @OWNER with the maintainer's GitHub handle.
+/acceptance/              @OWNER
+/tasks/                   @OWNER
+/tools/                   @OWNER
+/scripts/                 @OWNER
+/schemas/                 @OWNER
+/tests/acceptance/        @OWNER
+/tests/fixtures/vectors/  @OWNER
+/docs/ARCHITECTURE.md     @OWNER
+/docs/CDS-INTEGRATION.md  @OWNER
+/docs/DECISIONS.md        @OWNER
+/docs/PROCESS.md          @OWNER
+/AGENTS.md                @OWNER
+/Makefile                 @OWNER
+/.github/                 @OWNER
+/.paseo/                  @OWNER
+/clapet/                  @OWNER

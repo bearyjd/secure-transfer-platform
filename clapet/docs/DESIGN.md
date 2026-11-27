@@ -1,0 +1,123 @@
+# Software design
+
+## Components
+
+```
+ingress spool --> [ingress] --ring--> [guard] --ring--> [egress:high] --> egress spool
+                                         |
+                                         +------ring--> [egress:low]  --> egress spool
+
+every component --log ring--> [audit] --> standard output
+```
+
+| Component | Trusted | Reads | Writes |
+| --- | --- | --- | --- |
+| ingress, one per ingress interface | No | Its spool directory | Its ingress ring, its log ring |
+| guard | Yes | Every ingress ring | Every egress ring, its log ring |
+| egress, one per egress interface | No | Its egress ring | Its output directory, its log ring |
+| audit | No | Every log ring | Standard output |
+
+"Not trusted" means the one-way property must hold even if that component is
+fully compromised. A hostile ingress can only write cells, which the guard
+checks. A hostile egress has no writable path toward ingress.
+
+## The ring (`core/src/ring.c`)
+
+A ring is 1,024 fixed cells of 2,048 bytes plus a header holding one
+counter, `write_seq`. Only the sender writes any of it.
+
+- **Put.** The sender marks the next cell's version odd, fills it, marks the
+  version even, then advances `write_seq`. It never waits and never reads
+  anything the receiver controls, because nothing of that kind exists.
+- **Get.** The receiver keeps a private cursor. It copies the cell at the
+  cursor into private memory, then confirms the version did not change and
+  the cell's sequence number is the one expected. Otherwise the cell is
+  counted as lost.
+- **Lapping.** If the sender is a full ring ahead, the receiver skips to the
+  middle of the valid window and counts the gap.
+- **Hostile sender.** Lengths are clamped on copy, and all checks run on the
+  private copy, so the sender cannot change data between check and use.
+
+Rule for callers: validate the private `struct clapet_msg`, never the ring.
+
+## Transfer framing (`core/src/chunk.c`)
+
+Each data cell carries a 72-byte header and up to 1,944 bytes of file data.
+The header holds a magic value, the transfer id, the total length, the chunk
+index and count, and the SHA-256 of the whole file. `clapet_chunk_valid`
+accepts a payload only if every field is consistent and the payload is
+exactly the length that chunk must have.
+
+Putting the length and hash in every chunk means there is no separate
+manifest to lose and the receiver can start from any chunk.
+
+## The guard (`core/src/guard.c`)
+
+For each cell, in order:
+
+1. it is a data cell;
+2. its flow id is in the policy;
+3. that flow's ingress interface is the ring the cell arrived on;
+4. the payload is a valid chunk;
+5. the transfer's total length is within the flow's `max_size`;
+6. the flow's token bucket has a token.
+
+A cell that passes is written to the egress ring named by the policy for
+that flow. The destination is never taken from the cell. Failures are
+counted by reason and dropped; nothing is reported back to ingress.
+
+The ingress interface is identified by which ring the cell came from. That
+is why each ingress interface has its own ring and its own ingress process.
+
+## Reliability without acknowledgement
+
+- Ingress paces itself below the flow's rate so the guard does not drop.
+- Ingress sends each transfer `repeat` times.
+- Egress tracks received chunks in a bitmap, ignores repeats, and on the
+  last chunk re-reads the file, checks the hash, and renames it into place.
+- A transfer with no progress for the timeout is deleted and logged as
+  incomplete. Partial files are also cleared at start-up.
+
+## Policy (`tools/policyc.py`)
+
+The policy file lists interfaces and flows. The compiler rejects anything
+doubtful: unknown keys, duplicate ids or names, a name used on both sides,
+rates above the device total. It emits a constant table and the SHA-256 of
+the policy source. `clapet-sim --policy` prints both.
+
+For seL4, `tools/sysgen.py` generates the system description from the same
+file, so the memory mappings and the flow table cannot disagree.
+
+## Process isolation on Linux (`sim/main.c`)
+
+Rings are sealed anonymous memory files. The launcher opens a second,
+read-only description of each. Each child maps exactly what its role needs,
+then closes every ring descriptor, sets `no_new_privs`, and makes itself
+non-dumpable. A receiver therefore holds a read-only mapping and no
+descriptor from which to make another.
+
+If any component exits, the launcher stops all of them. Restarting the
+device is always safe: nothing half-received survives, and unsent files are
+still in the ingress spool.
+
+## Differences from the earlier design specification
+
+- Sides are named ingress and egress, not low and high, so that a
+  deployment's HIGH and LOW protection routes are not confused with
+  direction.
+- There can be several egress interfaces; the guard routes between them.
+- One ingress process and ring per ingress interface, so the guard knows a
+  cell's origin without trusting the cell.
+- Transfers are files handed over through directories. UDP and TCP proxies
+  are not built.
+- The same core runs on Linux today, with Linux-kernel isolation, so the
+  surrounding system can be built before the seL4 target is complete.
+
+## Not built yet
+
+1. A wire leg so ingress and egress can be on different machines.
+2. Egress reassembly and storage on seL4.
+3. A real clock, fixed domain schedule and cache flushing on seL4.
+4. Measured boot and attestation.
+5. Erasure coding in place of whole-transfer repeats.
+6. Per-component restart in place of stop-all.

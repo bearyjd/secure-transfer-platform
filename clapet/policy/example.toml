@@ -1,0 +1,32 @@
+# clapet flow policy.
+#
+# Everything not listed here is dropped. The policy is compiled into the
+# image by tools/policyc.py; changing it means building a new image.
+#
+# "ingress" is where data comes from and "egress" is where it goes.
+# Nothing ever moves from egress to ingress.
+
+[policy]
+version = 1
+
+[interfaces]
+ingress = ["source"]
+egress = ["high", "low"]
+
+[[flow]]
+id = 1
+name = "route-high"
+ingress = "source"
+egress = "high"
+max_size = 67108864    # bytes per transfer (64 MiB)
+rate = 4000            # cells per second, about 7.7 MB/s
+repeat = 2             # each transfer is sent this many times
+
+[[flow]]
+id = 2
+name = "route-low"
+ingress = "source"
+egress = "low"
+max_size = 67108864
+rate = 4000
+repeat = 2

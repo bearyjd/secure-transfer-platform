@@ -1,0 +1,71 @@
+title: Build one task
+description: >-
+  One task from tasks/tasks.toml, from brief to pull request: implement,
+  pass the gate, survive an adversarial review, then wait for a person.
+isolation: worktree
+manager:
+  prompt: >-
+    You only brief steps and choose outcomes. Never edit files yourself and
+    never mark a step successful that the gate script failed.
+
+inputs:
+  task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+
+outputs:
+  pr_url: { type: string }
+
+steps:
+  - id: implement
+    role:
+      name: implementer
+      prompt: >-
+        Your task is {{ inputs.task_id }}. Run
+        `python3 tools/plan.py prompt {{ inputs.task_id }}` and do exactly what
+        it says. Read AGENTS.md first. Commit your work; every commit message
+        must start with "{{ inputs.task_id }}: ". This is attempt {{ attempt }},
+        loop {{ loop }}: if you were sent back, read the previous report and
+        fix what it names before anything else.
+    inputs: [task_id]
+    outcomes: [success, blocked]
+    on:
+      blocked: { end: true }
+
+  # The gate decides, not an agent. It reads the task id from the commit
+  # messages, so it cannot be pointed at a different task.
+  - id: gate
+    needs: [implement]
+    script: { run: gate }
+    timeout: 30m
+    on:
+      failure: { goto: implement, max_loops: 5 }
+
+  - id: review
+    needs: [gate]
+    role:
+      name: reviewer
+      prompt: >-
+        Review the commits on this branch for task {{ inputs.task_id }} against
+        origin/main. The gate has passed. Find how this change could pass the
+        gate and still be wrong.
+    inputs: [task_id]
+    outcomes: [approved, changes_requested]
+    on:
+      changes_requested: { goto: implement, max_loops: 3 }
+
+  - id: approve
+    needs: [review]
+    gate:
+      question: "Task {{ playbook.inputs.task_id }} passed the gate and the review. Approve to open the pull request, or reject with a comment to send it back."
+    on:
+      rejected: { goto: implement }
+
+  - id: open_pr
+    needs: [approve]
+    role:
+      name: integrator
+      prompt: >-
+        Push this branch and open a pull request against main for task
+        {{ inputs.task_id }}. Do not merge it.
+    inputs: [task_id]
+    outputs:
+      pr_url: { type: string }

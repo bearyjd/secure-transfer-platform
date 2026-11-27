@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Playbook script step: run the repository gate for the task this branch is for.
+# Exit 0 passes the step; any other status sends the run back to the implementer.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+base="origin/main"
+git fetch --quiet origin main || true
+
+subjects="$(git log --format=%s "$base..HEAD")"
+if [ -z "$subjects" ]; then
+    echo "gate: no commits on this branch yet" >&2
+    exit 1
+fi
+ids="$(printf '%s\n' "$subjects" | sed -nE 's/^(T-[0-9]{3}): .*/\1/p' | sort -u)"
+if [ "$(printf '%s\n' "$subjects" | grep -cvE '^T-[0-9]{3}: ')" -ne 0 ] || [ "$(printf '%s\n' "$ids" | wc -l)" -ne 1 ]; then
+    echo "gate: every commit message must start with the same task id, for example 'T-020: ...'" >&2
+    printf '%s\n' "$subjects" >&2
+    exit 1
+fi
+
+exec scripts/gate.sh "$ids" "$base"

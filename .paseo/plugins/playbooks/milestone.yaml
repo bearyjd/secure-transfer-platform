@@ -1,0 +1,35 @@
+title: Build every ready task
+description: >-
+  Finds the tasks whose dependencies are merged and runs "Build one task"
+  for each, a few at a time, then looks again.
+manager:
+  prompt: >-
+    You only brief steps and choose outcomes. Never edit files yourself.
+
+steps:
+  - id: plan
+    role:
+      name: planner
+      prompt: >-
+        Run `git fetch origin` then `python3 tools/plan.py ready --git`.
+        Return one item per line it prints, as a list of objects with a single
+        field `id` holding the task id. If it prints nothing, choose the
+        outcome none_ready.
+    outputs:
+      items: { type: list }
+    outcomes: [ready, none_ready]
+    on:
+      none_ready: { end: true }
+
+  - id: build
+    needs: [plan]
+    inputs: { items: "{{ steps.plan.outputs.items }}" }
+    fanout:
+      playbook: task
+      items: "{{ inputs.items }}"
+      key: "{{ item.id }}"
+      inputs: { task_id: "{{ item.id }}" }
+      max_active: 3
+    on:
+      all_completed: { goto: plan, max_loops: 12 }
+      some_failed: { complete: true }

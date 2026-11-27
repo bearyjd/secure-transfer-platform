@@ -1,0 +1,4 @@
+# Repository-wide defaults for every playbook in this folder.
+# Set `model` here if you want to pin one; without it the manager's settings apply.
+agent:
+  provider: claude

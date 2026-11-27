@@ -1,0 +1,4 @@
+title: Adversarial reviewer
+readonly: true
+agent:
+  provider: codex

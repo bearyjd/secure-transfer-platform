@@ -1,0 +1,176 @@
+# Task graph for the first software milestone (local synthetic-data demo).
+#
+# This file is a contract. Only the lead may change it (see AGENTS.md).
+#
+# role        who may take the task: lead, tests, implementer, infra, human
+# depends     tasks that must be merged first
+# paths       the only paths this task's change may touch (prefix match)
+# acceptance  acceptance tests this task must turn green
+# done        what "done" means beyond a green gate, in one line
+
+# Nobody but the merge step writes acceptance/passing.txt.
+protected = ["clapet/", "acceptance/", "tasks/", "tools/", "scripts/", "schemas/", "docs/CDS-INTEGRATION.md",
+             "docs/ARCHITECTURE.md", "docs/DECISIONS.md", "docs/PROCESS.md", "AGENTS.md", "Makefile",
+             ".github/", ".paseo/", "tests/fixtures/vectors/", "tests/acceptance/"]
+
+[[task]]
+id = "T-001"
+title = "Threat model and decision records for every provisional default"
+role = "lead"
+depends = []
+paths = ["docs/THREAT-MODEL.md", "docs/adr/", "docs/DECISIONS.md"]
+acceptance = []
+done = "Every threat in the handoff's list has a row; every provisional decision has an ADR."
+
+[[task]]
+id = "T-002"
+title = "Shared schemas, canonical encoding rules and golden vectors for all ten record types"
+role = "lead"
+depends = ["T-001"]
+paths = ["schemas/", "tests/fixtures/vectors/", "docs/PROTOCOL.md"]
+acceptance = []
+done = "Each record has a schema, a canonical byte encoding, and at least three valid and three invalid vectors."
+
+[[task]]
+id = "T-003"
+title = "Go module, pinned toolchain container, gate wiring and CI"
+role = "lead"
+depends = []
+paths = ["go.mod", "go.sum", "Makefile", ".github/", "deploy/dev/", "scripts/", "tools/"]
+acceptance = []
+done = "make verify runs format, vet, lint, vulnerability and test steps inside the pinned container."
+
+[[task]]
+id = "T-010"
+title = "Cryptographic wrappers: Ed25519, age recipients, SHA-256"
+role = "implementer"
+depends = ["T-002", "T-003"]
+paths = ["internal/crypto/"]
+acceptance = []
+done = "Wrappers reproduce every crypto golden vector; no primitive is implemented here."
+
+[[task]]
+id = "T-040"
+title = "Acceptance tests for the milestone, written before the code they test"
+role = "tests"
+depends = ["T-002", "T-003"]
+paths = ["tests/acceptance/", "tests/end-to-end/"]
+acceptance = []
+done = "One test per acceptance id at L2 or L3, named Test_AT_NN, failing for the right reason."
+
+[[task]]
+id = "T-020"
+title = "Authorization: create, sign, verify, expire; QR payload encode and decode"
+role = "implementer"
+depends = ["T-010", "T-040"]
+paths = ["internal/authorization/", "internal/provenance/"]
+acceptance = ["AT-01", "AT-02", "AT-03", "AT-04", "AT-05"]
+done = "A signed authorization round-trips through a real QR encoder and decoder within scanner limits."
+
+[[task]]
+id = "T-030"
+title = "CDS adapter: spool contract client, tested against the real clapet-sim"
+role = "implementer"
+depends = ["T-003", "T-040"]
+paths = ["integration/cds/"]
+acceptance = ["AT-12", "AT-15"]
+done = "Submit and receive pass against clapet-sim; the mock refuses to start under a production config."
+
+[[task]]
+id = "T-050"
+title = "SOURCE service: validate, apply policy, encrypt, package, submit"
+role = "implementer"
+depends = ["T-020", "T-030"]
+paths = ["cmd/source/", "internal/policy/", "internal/routing/", "internal/manifest/", "internal/ingestion/", "config/source.example.yaml"]
+acceptance = ["AT-06", "AT-07", "AT-08", "AT-10", "AT-22"]
+done = "A HIGH transfer is never written to any LOW flow directory under any failure injected by the tests."
+
+[[task]]
+id = "T-060"
+title = "CONTROL service: five Ws, authorization issue, label rendering"
+role = "implementer"
+depends = ["T-020"]
+paths = ["cmd/control/", "internal/printer/", "web/control/", "config/control.example.yaml"]
+acceptance = []
+done = "A label image is produced at 62 mm width whose QR decodes to the signed authorization."
+
+[[task]]
+id = "T-070"
+title = "Gateway service: verify, enforce route, persistent queue, upload"
+role = "implementer"
+depends = ["T-030", "T-010"]
+paths = ["cmd/gateway/", "internal/queue/", "config/gateway-high.example.yaml", "config/gateway-low.example.yaml"]
+acceptance = ["AT-09", "AT-11", "AT-16", "AT-17"]
+done = "Killing the process at any point and restarting loses nothing and uploads nothing twice."
+
+[[task]]
+id = "T-080"
+title = "Receiver service: ingest, validate, store, quarantine, signed receipts"
+role = "implementer"
+depends = ["T-010", "T-040"]
+paths = ["cmd/receiver/", "internal/receipts/", "internal/storage/", "internal/api/", "config/receiver-high.example.yaml", "config/receiver-low.example.yaml"]
+acceptance = ["AT-13", "AT-14", "AT-21"]
+done = "The promotion identity can call the promotion endpoint and nothing else."
+
+[[task]]
+id = "T-090"
+title = "Promotion service: eligibility, queue, upload-only push to HIGH"
+role = "implementer"
+depends = ["T-080"]
+paths = ["cmd/promotion/", "config/promotion.example.yaml"]
+acceptance = ["AT-19", "AT-20"]
+done = "A promoted package carries its original authorization, manifest and hashes unchanged."
+
+[[task]]
+id = "T-100"
+title = "Accountability: receipt verification and reconciliation in CONTROL"
+role = "implementer"
+depends = ["T-060", "T-080"]
+paths = ["cmd/control/", "internal/audit/", "web/control/"]
+acceptance = ["AT-18", "AT-25"]
+done = "A transfer is shown reconciled only after a valid signed HIGH receipt for its id."
+
+[[task]]
+id = "T-110"
+title = "transferctl and the scripted sixteen-step milestone demo"
+role = "implementer"
+depends = ["T-050", "T-070", "T-090", "T-100"]
+paths = ["cmd/transferctl/", "tests/end-to-end/"]
+acceptance = []
+done = "make demo runs all sixteen steps and both rejection cases with no manual input."
+
+[[task]]
+id = "T-120"
+title = "Container images for every service and a single-host appliance definition"
+role = "infra"
+depends = ["T-110"]
+paths = ["deploy/podman/", "deploy/systemd/"]
+acceptance = []
+done = "The milestone demo passes with every service and clapet running as separate containers."
+
+[[task]]
+id = "T-130"
+title = "Ephemeral cloud test environment: create, deploy, test, destroy"
+role = "infra"
+depends = ["T-120"]
+paths = ["infrastructure/", "deploy/digitalocean/"]
+acceptance = []
+done = "One command builds a tagged environment, runs the L4 suite and leaves nothing behind."
+
+[[task]]
+id = "T-140"
+title = "Soak and fault-injection suite"
+role = "tests"
+depends = ["T-120"]
+paths = ["tests/soak/"]
+acceptance = []
+done = "A scheduled run kills processes, fills disks and skews clocks, and reports any lost or duplicated transfer."
+
+[[task]]
+id = "T-900"
+title = "Physical isolation evaluation"
+role = "human"
+depends = ["T-120"]
+paths = ["docs/evaluations/"]
+acceptance = ["AT-23", "AT-24"]
+done = "A person not on the build team signs a written evaluation."

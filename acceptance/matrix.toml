@@ -1,0 +1,182 @@
+# Acceptance matrix. One entry per required behaviour.
+#
+# This file is a contract. Only the lead may change it (see AGENTS.md).
+# `level` is the lowest test level at which the behaviour must be proven:
+#   L2 contract test   L3 local end-to-end   L4 cloud system test   L6 physical, by a person
+# `task` is the task that must make the test pass. Status is computed from
+# test results by the gate; it is never written here by hand.
+
+[[test]]
+id = "AT-01"
+name = "Valid QR authorization"
+expect = "Accepted"
+level = "L2"
+task = "T-020"
+
+[[test]]
+id = "AT-02"
+name = "Modified authorization"
+expect = "Rejected"
+level = "L2"
+task = "T-020"
+
+[[test]]
+id = "AT-03"
+name = "Invalid signature"
+expect = "Rejected"
+level = "L2"
+task = "T-020"
+
+[[test]]
+id = "AT-04"
+name = "Expired authorization"
+expect = "Rejected"
+level = "L2"
+task = "T-020"
+
+[[test]]
+id = "AT-05"
+name = "Unauthorized issuer"
+expect = "Rejected"
+level = "L2"
+task = "T-020"
+
+[[test]]
+id = "AT-06"
+name = "Unauthorized replay"
+expect = "Rejected"
+level = "L3"
+task = "T-050"
+
+[[test]]
+id = "AT-07"
+name = "Authorized retry"
+expect = "Idempotent"
+level = "L3"
+task = "T-050"
+
+[[test]]
+id = "AT-08"
+name = "Invalid route"
+expect = "Rejected"
+level = "L3"
+task = "T-050"
+
+[[test]]
+id = "AT-09"
+name = "Wrong gateway"
+expect = "Rejected"
+level = "L3"
+task = "T-070"
+
+[[test]]
+id = "AT-10"
+name = "HIGH destination unavailable"
+expect = "No fallback to LOW"
+level = "L3"
+task = "T-050"
+
+[[test]]
+id = "AT-11"
+name = "Corrupted ciphertext"
+expect = "Rejected or quarantined"
+level = "L3"
+task = "T-070"
+
+[[test]]
+id = "AT-12"
+name = "Incomplete package"
+expect = "Never marked complete"
+level = "L3"
+task = "T-030"
+
+[[test]]
+id = "AT-13"
+name = "Duplicate package"
+expect = "Handled safely"
+level = "L3"
+task = "T-080"
+
+[[test]]
+id = "AT-14"
+name = "Conflicting package with same ID"
+expect = "Rejected or quarantined"
+level = "L3"
+task = "T-080"
+
+[[test]]
+id = "AT-15"
+name = "Oversized package"
+expect = "Rejected according to policy"
+level = "L3"
+task = "T-030"
+
+[[test]]
+id = "AT-16"
+name = "Cloud outage"
+expect = "Persistent queue"
+level = "L3"
+task = "T-070"
+
+[[test]]
+id = "AT-17"
+name = "Power interruption"
+expect = "Recoverable state"
+level = "L3"
+task = "T-070"
+
+[[test]]
+id = "AT-18"
+name = "Invalid delivery receipt"
+expect = "Not trusted"
+level = "L3"
+task = "T-100"
+
+[[test]]
+id = "AT-19"
+name = "LOW promotion"
+expect = "Provenance preserved"
+level = "L3"
+task = "T-090"
+
+[[test]]
+id = "AT-20"
+name = "LOW credential attempts HIGH read"
+expect = "Denied"
+level = "L4"
+task = "T-090"
+
+[[test]]
+id = "AT-21"
+name = "Unauthorized HIGH export"
+expect = "Denied"
+level = "L4"
+task = "T-080"
+
+[[test]]
+id = "AT-22"
+name = "Malformed collected content"
+expect = "No execution"
+level = "L3"
+task = "T-050"
+
+[[test]]
+id = "AT-23"
+name = "Physical reverse communication"
+expect = "Independently evaluated"
+level = "L6"
+task = "T-900"
+
+[[test]]
+id = "AT-24"
+name = "Alternative network path"
+expect = "Identified and eliminated where required"
+level = "L6"
+task = "T-900"
+
+[[test]]
+id = "AT-25"
+name = "CDS sender reports completion"
+expect = "Not treated as confirmed receipt"
+level = "L3"
+task = "T-100"

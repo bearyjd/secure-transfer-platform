@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""End-to-end test of clapet-sim through its spool contract.
+
+Usage: e2e.py PATH/TO/clapet-sim
+
+Starts the real binary on temporary directories and checks delivery,
+routing, rejection, idempotency, conflict handling and restart recovery.
+Assumes the binary was built from policy/example.toml.
+"""
+import hashlib
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+BIN = sys.argv[1]
+failures = []
+
+
+def check(cond, what):
+    print(("  ok    " if cond else "  FAIL  ") + what)
+    if not cond:
+        failures.append(what)
+
+
+def wait_for(pred, timeout=30.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return pred()
+
+
+class Sim:
+    def __init__(self, root):
+        self.root = root
+        self.log_path = root / "audit.log"
+        self.proc = None
+
+    def start(self):
+        self.log = open(self.log_path, "ab")
+        self.proc = subprocess.Popen(
+            [BIN, "--in", f"source={self.root}/source", "--out", f"high={self.root}/high",
+             "--out", f"low={self.root}/low", "--partial-timeout", "3"],
+            stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
+        assert wait_for(lambda: self.logged("egress:low ready") and self.logged("ingress:source ready")), \
+            "simulation did not start"
+
+    def stop(self, sig=signal.SIGTERM):
+        os.killpg(self.proc.pid, sig)
+        self.proc.wait(timeout=10)
+        self.log.close()
+
+    def logged(self, text):
+        return text in self.log_path.read_text(errors="replace")
+
+    def submit(self, route, data, tid=None, name=None):
+        tid = tid or str(uuid.uuid4())
+        d = self.root / "source" / route
+        tmp = d / f".{tid}.tmp"
+        tmp.write_bytes(data)
+        os.rename(tmp, d / (name or f"{tid}.pkg"))   # atomic hand-off
+        return tid
+
+    def delivered(self, side, tid):
+        return (self.root / side / f"{tid}.pkg")
+
+    def listing(self, side):
+        return sorted(p.name for p in (self.root / side).glob("*.pkg"))
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="clapet-e2e-") as tmp:
+        root = pathlib.Path(tmp)
+        sim = Sim(root)
+        sim.start()
+        try:
+            print("delivery and routing")
+            a = os.urandom(1_500_000)
+            b = os.urandom(700_001)
+            ta = sim.submit("route-high", a)
+            tb = sim.submit("route-low", b)
+            check(wait_for(lambda: sim.delivered("high", ta).exists()), "HIGH transfer delivered to high")
+            check(wait_for(lambda: sim.delivered("low", tb).exists()), "LOW transfer delivered to low")
+            check(sim.delivered("high", ta).read_bytes() == a, "HIGH content is byte-identical")
+            check(sim.delivered("low", tb).read_bytes() == b, "LOW content is byte-identical")
+            check(not sim.delivered("low", ta).exists(), "HIGH transfer absent from low")
+            check(not sim.delivered("high", tb).exists(), "LOW transfer absent from high")
+            check(wait_for(lambda: (root / "source/route-high/sent" / f"{ta}.pkg").exists()),
+                  "submitted file moved to sent/")
+            check(sim.logged(f"delivered id={ta}") and sim.logged(sha(a)), "delivery logged with hash")
+
+            tiny = sim.submit("route-high", b"x")
+            exact = sim.submit("route-high", os.urandom(1944 * 3))
+            check(wait_for(lambda: sim.delivered("high", tiny).exists()), "1-byte transfer delivered")
+            check(wait_for(lambda: sim.delivered("high", exact).exists()), "exact chunk-multiple transfer delivered")
+
+            print("rejection")
+            before = (sim.listing("high"), sim.listing("low"))
+            empty = sim.submit("route-high", b"")
+            big = str(uuid.uuid4())
+            with open(root / "source/route-high" / f".{big}.tmp", "wb") as fh:
+                fh.truncate(64 * 1024 * 1024 + 1)      # sparse, one byte over max_size
+            os.rename(root / "source/route-high" / f".{big}.tmp", root / "source/route-high" / f"{big}.pkg")
+            sim.submit("route-high", b"data", name="not-a-uuid.pkg")
+            sim.submit("route-high", b"data", name="UPPER000-0000-0000-0000-000000000000.pkg")
+            link = str(uuid.uuid4())
+            os.symlink("/etc/hostname", root / "source/route-high" / f"{link}.pkg")
+            (root / "source/route-high/still-writing.tmp").write_bytes(b"partial")
+            rej = root / "source/route-high/rejected"
+            check(wait_for(lambda: len(list(rej.iterdir())) == 5), "five bad submissions moved to rejected/")
+            check((rej / f"{empty}.pkg").exists(), "empty file rejected")
+            check((rej / f"{big}.pkg").exists(), "oversized file rejected")
+            check((rej / f"{link}.pkg").is_symlink(), "symlink rejected without being followed")
+            check((root / "source/route-high/still-writing.tmp").exists(), "temporary file left alone")
+            time.sleep(1.0)
+            check((sim.listing("high"), sim.listing("low")) == before, "nothing new delivered by rejected input")
+
+            print("idempotency and conflict")
+            sim.submit("route-high", a, tid=ta)
+            check(wait_for(lambda: (root / "source/route-high/sent" / f"{ta}.pkg").exists()), "resubmission accepted by ingress")
+            time.sleep(1.5)
+            check(sim.listing("high").count(f"{ta}.pkg") == 1 and sim.delivered("high", ta).read_bytes() == a,
+                  "same id and content again: no change")
+            sim.submit("route-high", os.urandom(5000), tid=ta)
+            check(wait_for(lambda: sim.logged(f"conflict id={ta}")), "same id, different content: conflict logged")
+            check(sim.delivered("high", ta).read_bytes() == a, "original delivery not overwritten")
+
+            print("restart recovery")
+            c = os.urandom(12_000_000)
+            tc = sim.submit("route-low", c)
+            check(wait_for(lambda: (root / "low/.partial" / f"{tc}.part").exists()), "large transfer in progress")
+            sim.stop(signal.SIGKILL)                      # power cut mid-transfer
+            check(not sim.delivered("low", tc).exists(), "interrupted transfer was not released")
+            check((root / "source/route-low" / f"{tc}.pkg").exists(), "unsent file still in the spool")
+            sim.start()
+            check(wait_for(lambda: sim.delivered("low", tc).exists(), 60), "transfer completed after restart")
+            check(sim.delivered("low", tc).read_bytes() == c, "content after restart is byte-identical")
+            check(not list((root / "low/.partial").iterdir()), "no partial files left behind")
+
+            conflicts = sim.log_path.read_text(errors="replace").count(f"conflict id={ta}")
+            sim.submit("route-high", a, tid=ta)
+            sim.submit("route-high", os.urandom(4000), tid=ta)
+            check(wait_for(lambda: sim.log_path.read_text(errors="replace").count(f"conflict id={ta}") > conflicts),
+                  "after restart, conflicting content is still refused")
+            check(sim.delivered("high", ta).read_bytes() == a, "after restart, original still intact")
+            check(sim.listing("high").count(f"{ta}.pkg") == 1, "after restart, no second copy")
+            check(not sim.logged("lost="), "no cells lost anywhere in the run")
+        finally:
+            if sim.proc and sim.proc.poll() is None:
+                sim.stop()
+            if failures:
+                print("---- audit log ----")
+                print(sim.log_path.read_text(errors="replace")[-4000:])
+
+    print(f"e2e: {'FAILED ' + str(len(failures)) if failures else 'ok'}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

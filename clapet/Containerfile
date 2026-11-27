@@ -1,0 +1,26 @@
+# clapet as a portable appliance: one image, all components, three volumes.
+#
+#   podman build -t clapet:dev -f Containerfile .
+#   podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+#     --network=none \
+#     -v source-spool:/spool/source -v high-spool:/spool/high -v low-spool:/spool/low \
+#     clapet:dev
+#
+# The flow policy is compiled in at build time (build arg POLICY). To change
+# the policy, build a new image; its digest then identifies the policy too.
+
+FROM docker.io/library/debian:12-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev make python3 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+ARG POLICY=policy/example.toml
+RUN make clean && make POLICY=${POLICY} CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -static" \
+    && make test POLICY=${POLICY}
+
+FROM scratch
+COPY --from=build /src/build/clapet-sim /clapet-sim
+USER 65532:65532
+VOLUME ["/spool/source", "/spool/high", "/spool/low"]
+ENTRYPOINT ["/clapet-sim"]
+CMD ["--in", "source=/spool/source", "--out", "high=/spool/high", "--out", "low=/spool/low"]

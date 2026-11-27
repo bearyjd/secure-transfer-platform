@@ -1,0 +1,35 @@
+# The authoritative gate. It takes the gate's own files from the base
+# branch, so a change cannot loosen the checks that judge it.
+#
+# Pull request titles must start with the task id, for example "T-020: ...".
+# Not yet exercised on GitHub; treat the first run as a test of this file.
+name: gate
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Task id from the title
+        id: task
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          id="$(printf '%s' "$TITLE" | grep -oE '^T-[0-9]{3}')" || { echo "title must start with a task id"; exit 1; }
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Use the base branch's gate unless this is a lead or tests task
+        env:
+          TASK: ${{ steps.task.outputs.id }}
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          role="$(git show "$BASE:tasks/tasks.toml" | python3 -c "import sys,tomllib; d=tomllib.loads(sys.stdin.read()); print(next(t['role'] for t in d['task'] if t['id']=='$TASK'))")"
+          echo "role: $role"
+          if [ "$role" != "lead" ] && [ "$role" != "tests" ]; then
+            git checkout "$BASE" -- scripts tools Makefile acceptance tasks clapet
+          fi
+      - name: Gate
+        run: scripts/gate.sh "${{ steps.task.outputs.id }}" "origin/${{ github.base_ref }}"

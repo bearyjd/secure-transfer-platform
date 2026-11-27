@@ -1,0 +1,5 @@
+title: Implementer
+readonly: false
+agent:
+  provider: claude
+  mode: acceptEdits
