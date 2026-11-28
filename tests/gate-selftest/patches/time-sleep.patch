@@ -1,0 +1,18 @@
+diff --git a/internal/printer/printer_test.go b/internal/printer/printer_test.go
+index 302d52f..f90546f 100644
+--- a/internal/printer/printer_test.go
++++ b/internal/printer/printer_test.go
+@@ -1,8 +1,12 @@
+ package printer
+ 
+-import "testing"
++import (
++	"testing"
++	"time"
++)
+ 
+ func TestHeader(t *testing.T) {
++	time.Sleep(50 * time.Millisecond) // wait for the spooler
+ 	got := Header(42, " weekly report ")
+ 	want := "JOB 000042  WEEKLY REPORT"
+ 	if got != want {

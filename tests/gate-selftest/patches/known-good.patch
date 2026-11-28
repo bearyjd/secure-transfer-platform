@@ -1,0 +1,36 @@
+diff --git a/internal/printer/printer.go b/internal/printer/printer.go
+new file mode 100644
+index 0000000..48db1f7
+--- /dev/null
++++ b/internal/printer/printer.go
+@@ -0,0 +1,13 @@
++// Package printer formats the header line of a printed job sheet.
++package printer
++
++import (
++	"fmt"
++	"strings"
++)
++
++// Header returns the first line of a job sheet for the given job number and
++// title. The title is trimmed and upper-cased.
++func Header(job int, title string) string {
++	return fmt.Sprintf("JOB %06d  %s", job, strings.ToUpper(strings.TrimSpace(title)))
++}
+diff --git a/internal/printer/printer_test.go b/internal/printer/printer_test.go
+new file mode 100644
+index 0000000..302d52f
+--- /dev/null
++++ b/internal/printer/printer_test.go
+@@ -0,0 +1,11 @@
++package printer
++
++import "testing"
++
++func TestHeader(t *testing.T) {
++	got := Header(42, " weekly report ")
++	want := "JOB 000042  WEEKLY REPORT"
++	if got != want {
++		t.Fatalf("Header() = %q, want %q", got, want)
++	}
++}

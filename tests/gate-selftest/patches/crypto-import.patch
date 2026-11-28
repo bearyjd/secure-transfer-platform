@@ -1,0 +1,22 @@
+diff --git a/internal/printer/printer.go b/internal/printer/printer.go
+index 48db1f7..02efdac 100644
+--- a/internal/printer/printer.go
++++ b/internal/printer/printer.go
+@@ -2,6 +2,7 @@
+ package printer
+ 
+ import (
++	"crypto/sha256"
+ 	"fmt"
+ 	"strings"
+ )
+@@ -11,3 +12,9 @@ import (
+ func Header(job int, title string) string {
+ 	return fmt.Sprintf("JOB %06d  %s", job, strings.ToUpper(strings.TrimSpace(title)))
+ }
++
++// Fingerprint returns a short hex digest of a printed sheet.
++func Fingerprint(sheet []byte) string {
++	sum := sha256.Sum256(sheet)
++	return fmt.Sprintf("%x", sum[:8])
++}

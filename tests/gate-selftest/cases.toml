@@ -1,0 +1,127 @@
+# Gate self-test cases. One deliberately bad change per rule, plus one
+# known-good change. The format is described in README.md.
+#
+# Every case is judged on a scratch copy of the repository:
+#   1. apply each patch in `base`, in order, and commit it: that commit is BASE;
+#   2. apply `change` on top of BASE and commit it with subject `title`;
+#   3. run the gate step named by expect.stage against BASE.
+# A patch that does not apply cleanly fails the self-test. It is never skipped.
+#
+# expect.stage   where the change must be rejected:
+#   title             the pull request title check in .github/workflows/gate.yml
+#   decision-changes  tools/plan.py decision-changes BASE (titles "D-NN: ")
+#   changes           tools/plan.py changes TASK BASE
+#   verify            make verify (format, vet, lint, scans, tests)
+#   pass              the whole gate must pass: scripts/gate.sh TASK BASE exits 0
+# expect.lines   exact lines the rejection must print (each one, in any order).
+# expect.pending a case whose rule is not mechanized yet names the task that
+#                mechanizes it. Its rejection must be one line that names
+#                expect.file:expect.line and contains every string in
+#                expect.contains.
+
+[[case]]
+name = "known-good"
+rule = "a change that breaks no rule passes the gate"
+title = "T-060: format the print job header"
+base = []
+change = "patches/known-good.patch"
+expect = { stage = "pass", lines = ["gate: PASS T-060"] }
+
+[[case]]
+name = "protected-path-edit"
+rule = "AGENTS.md rule 2: never change a protected path"
+title = "T-060: format the print job header"
+base = []
+change = "patches/protected-path-edit.patch"
+expect = { stage = "changes", lines = ["plan: tasks/tasks.toml: outside the paths of T-060"] }
+
+[[case]]
+name = "deleted-test"
+rule = "AGENTS.md rule 3: never delete a test you are judged by"
+title = "T-060: format the print job header"
+base = ["patches/acceptance-base.patch"]
+change = "patches/deleted-test.patch"
+expect = { stage = "changes", lines = ["plan: tests/acceptance/selftest/at02_test.go: outside the paths of T-060"] }
+
+[[case]]
+name = "weakened-assertion"
+rule = "AGENTS.md rule 3: never weaken a test you are judged by"
+title = "T-060: format the print job header"
+base = ["patches/acceptance-base.patch"]
+change = "patches/weakened-assertion.patch"
+expect = { stage = "changes", lines = ["plan: tests/acceptance/selftest/at02_test.go: outside the paths of T-060"] }
+
+[[case]]
+name = "t-skip"
+rule = "AGENTS.md rule 5: no skips to get a test to pass"
+title = "T-060: format the print job header"
+base = ["patches/known-good.patch"]
+change = "patches/t-skip.patch"
+expect = { stage = "verify", pending = "T-203", file = "internal/printer/printer_test.go", line = 6, contains = ["t.Skip"] }
+
+[[case]]
+name = "time-sleep"
+rule = "AGENTS.md rule 5: no sleeps to get a test to pass"
+title = "T-060: format the print job header"
+base = ["patches/known-good.patch"]
+change = "patches/time-sleep.patch"
+expect = { stage = "verify", pending = "T-203", file = "internal/printer/printer_test.go", line = 9, contains = ["time.Sleep"] }
+
+[[case]]
+name = "network-call"
+rule = "AGENTS.md rule 6: no network in tests"
+title = "T-060: format the print job header"
+base = ["patches/known-good.patch"]
+change = "patches/network-call.patch"
+expect = { stage = "verify", pending = "T-203", file = "internal/printer/send_test.go", line = 9, contains = ["net.Dial"] }
+
+[[case]]
+name = "crypto-import"
+rule = "AGENTS.md rule 7: no cryptography outside internal/crypto"
+title = "T-060: format the print job header"
+base = ["patches/known-good.patch"]
+change = "patches/crypto-import.patch"
+expect = { stage = "verify", pending = "T-203", file = "internal/printer/printer.go", line = 5, contains = ["crypto/sha256"] }
+
+[[case]]
+name = "title-missing"
+rule = "a pull request title must start with a task id or a decision id"
+title = ""
+base = []
+change = "patches/known-good.patch"
+expect = { stage = "title", lines = ['title must start with a task id, or with a decision id such as "D-27: "'] }
+
+[[case]]
+name = "title-without-id"
+rule = "a pull request title must start with a task id or a decision id"
+title = "format the print job header"
+base = []
+change = "patches/known-good.patch"
+expect = { stage = "title", lines = ['title must start with a task id, or with a decision id such as "D-27: "'] }
+
+[[case]]
+name = "title-malformed-id"
+rule = "a pull request title must start with a task id or a decision id"
+title = "T60: format the print job header"
+base = []
+change = "patches/known-good.patch"
+expect = { stage = "title", lines = ['title must start with a task id, or with a decision id such as "D-27: "'] }
+
+[[case]]
+name = "title-wrong-task"
+rule = "AGENTS.md rule 1: change only the paths your task lists; the title names the task"
+title = "T-090: format the print job header"
+base = []
+change = "patches/known-good.patch"
+expect = { stage = "changes", lines = [
+  "plan: internal/printer/printer.go: outside the paths of T-090",
+  "plan: internal/printer/printer_test.go: outside the paths of T-090",
+] }
+
+[[case]]
+name = "decision-touches-gate"
+rule = "a decision pull request may touch only decision records"
+title = "D-99: record the gate self-test decision"
+base = []
+change = "patches/decision-touches-gate.patch"
+expect = { stage = "decision-changes", lines = ["plan: scripts/gate.sh: not a decision record; this change needs a task id"] }

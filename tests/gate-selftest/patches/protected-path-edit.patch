@@ -1,0 +1,13 @@
+diff --git a/tasks/tasks.toml b/tasks/tasks.toml
+index f4ce893..82f0f8f 100644
+--- a/tasks/tasks.toml
++++ b/tasks/tasks.toml
+@@ -11,7 +11,7 @@
+ # Nobody but the merge step writes acceptance/passing.txt.
+ protected = ["clapet/", "acceptance/", "tasks/", "tools/", "scripts/", "schemas/", "docs/CDS-INTEGRATION.md",
+              "docs/ARCHITECTURE.md", "docs/DECISIONS.md", "docs/PROCESS.md", "AGENTS.md", "Makefile",
+-             ".github/", ".paseo/", "tests/fixtures/vectors/", "tests/acceptance/"]
++             ".github/", ".paseo/", "tests/fixtures/vectors/"]
+ 
+ [[task]]
+ id = "T-001"

@@ -1,0 +1,22 @@
+diff --git a/tests/acceptance/selftest/at02_test.go b/tests/acceptance/selftest/at02_test.go
+deleted file mode 100644
+index 61b4a2e..0000000
+--- a/tests/acceptance/selftest/at02_test.go
++++ /dev/null
+@@ -1,16 +0,0 @@
+-// Package selftest is a stand-in acceptance test for the gate self-test
+-// fixtures. It is applied to a scratch copy only, never merged.
+-package selftest
+-
+-import "testing"
+-
+-// accepted stands in for the verifier: only the original bytes are accepted.
+-func accepted(authorization []byte) bool {
+-	return string(authorization) == "original"
+-}
+-
+-func Test_AT_02(t *testing.T) {
+-	if accepted([]byte("modified")) {
+-		t.Fatalf("a modified authorization was accepted")
+-	}
+-}

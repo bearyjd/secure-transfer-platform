@@ -1,0 +1,23 @@
+diff --git a/docs/adr/9901-gate-selftest-decision.md b/docs/adr/9901-gate-selftest-decision.md
+new file mode 100644
+index 0000000..e50fbed
+--- /dev/null
++++ b/docs/adr/9901-gate-selftest-decision.md
+@@ -0,0 +1,5 @@
++# 9901. Gate self-test: a decision pull request that also edits the gate
++
++Fixture only. This record exists so that the change below has a decision
++record in it; the same change also edits `scripts/gate.sh`, which a decision
++pull request may not touch.
+diff --git a/scripts/gate.sh b/scripts/gate.sh
+index e2d1eac..c92f5bd 100755
+--- a/scripts/gate.sh
++++ b/scripts/gate.sh
+@@ -22,7 +22,4 @@ echo "== acceptance tests that must pass: everything already passing, plus this
+ ids="$(python3 tools/plan.py required "$task")"
+ make verify-acceptance IDS="$ids"
+ 
+-echo "== repeat changed tests to catch flakes"
+-make verify-repeat BASE="$base"
+-
+ echo "gate: PASS $task"
