@@ -29,10 +29,22 @@ check_id() {
 	[[ $label == "$inputs" ]] || fail "image $id was built from inputs '$label', expected '$inputs'"
 }
 
-# read_once FILE: print FILE's contents, read in one go; fail if unreadable.
+# read_once FILE: print FILE's contents, read in one go; fail if unreadable
+# or if it holds anything but [0-9a-z:] and at most one final newline. The
+# bytes are checked as a hex dump, because bash command substitution would
+# silently drop NUL bytes and strip extra trailing newlines.
 read_once() {
-	local content
-	content=$(<"$1") || fail "cannot read $1"
+	local hex body content="" i
+	hex=$(head -c 128 -- "$1" | od -An -v -tx1 | tr -d ' \n') || fail "cannot read $1"
+	[[ $hex =~ ^([0-9a-f]{2})*$ ]] || fail "cannot read $1"
+	(( ${#hex} <= 2 * 72 )) || fail "$1 is too large to be an image record"
+	body=${hex%0a}
+	for ((i = 0; i < ${#body}; i += 2)); do
+		case ${body:i:2} in
+		3[0-9] | 3a | 6[1-9a-f] | 7[0-9a]) content+=$(printf "\\x${body:i:2}") ;;
+		*) fail "$1 holds an unexpected byte 0x${body:i:2}" ;;
+		esac
+	done
 	printf '%s' "$content"
 }
 

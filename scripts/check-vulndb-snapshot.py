@@ -86,9 +86,14 @@ def main():
     modified = fields["db_modified"]
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", modified):
         fail(f"db_modified {modified!r} is not a UTC time")
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
     try:
-        modified_unix = calendar.timegm(time.strptime(modified, "%Y-%m-%dT%H:%M:%SZ"))
+        modified_unix = calendar.timegm(time.strptime(modified, fmt))
     except ValueError:
+        fail(f"db_modified {modified!r} is not a valid time")
+    # strptime accepts seconds 60 and 61; only a time that round-trips to
+    # the exact same string is valid.
+    if time.strftime(fmt, time.gmtime(modified_unix)) != modified:
         fail(f"db_modified {modified!r} is not a valid time")
     if modified_unix < EARLIEST or modified_unix > fetched:
         fail(f"db_modified {modified} is before 2020 or after the fetch")

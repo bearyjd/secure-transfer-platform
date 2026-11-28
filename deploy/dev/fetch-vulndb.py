@@ -7,16 +7,19 @@ Run while the toolchain image is built:
 Fails, and leaves nothing behind in DEST, if the server redirects (no
 request is made to the redirect target), the download is larger than
 MAX_DOWNLOAD bytes, the archive's end-of-central-directory record declares
-more than MAX_ENTRIES entries (checked before the archive is parsed), an
-entry uses a compression method other than stored or deflated, any entry or
-the whole expands past MAX_ENTRY or MAX_EXPANDED bytes, an entry name is not
-a plain relative path, or the database index is missing or malformed.
+more than MAX_ENTRIES entries or a central directory larger than its entry
+count allows (both checked before the archive is parsed), an entry uses a
+compression method other than stored or deflated, any entry or the whole
+expands past MAX_ENTRY or MAX_EXPANDED bytes, an entry name contains a NUL
+byte or is not a plain relative path, or the database index is larger than
+MAX_INDEX bytes, missing or malformed.
 
 On success DEST/SNAPSHOT records what was fetched, as key=value lines:
 source, fetched_at, fetched_at_unix, db_modified and zip_sha256. The
 Makefile reads fetched_at_unix to reject a snapshot that is too old.
 """
 
+import calendar
 import hashlib
 import json
 import os
@@ -84,14 +87,18 @@ EOCD = b"PK\x05\x06"
 EOCD_SIZE = 22
 ZIP64_LOCATOR = b"PK\x06\x07"
 MAX_COMMENT = 0xFFFF
+CD_SIGNATURE = b"PK\x01\x02"
+CD_HEADER_SIZE = 46  # fixed part of a central directory header
+MAX_CD_HEADER = CD_HEADER_SIZE + 1024  # with name, extra field and comment
 METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 
 
 def central_directory_entries(archive):
-    """Return the entry count the end-of-central-directory record declares.
+    """Return the raw entry names, after bounding the central directory.
 
     Read before ZipFile parses the central directory, so an archive that
-    declares too many entries is refused without building a list of them.
+    declares too many entries, or a central directory too large for its
+    entry count, is refused without building a list of them.
     Refuses multi-disk and ZIP64 archives, and any trailing data after the
     record's comment.
     """
@@ -122,19 +129,54 @@ def central_directory_entries(archive):
         fail("ZIP64 archives are not accepted")
     if entries > MAX_ENTRIES:
         fail(f"archive declares {entries} entries, limit {MAX_ENTRIES}")
+    if cd_size < entries * CD_HEADER_SIZE or cd_size > entries * MAX_CD_HEADER:
+        fail(f"central directory is {cd_size} bytes, not plausible for {entries} entries")
     if cd_offset + cd_size > size - (tail_len - pos):
         fail("central directory lies outside the archive")
-    return entries
+    with open(archive, "rb") as f:
+        f.seek(cd_offset)
+        cd = f.read(cd_size)
+    return central_directory_names(cd, entries)
+
+
+def central_directory_names(cd, entries):
+    """Walk the central directory headers and return each raw entry name.
+
+    Fails unless the directory holds exactly `entries` well-formed headers,
+    each no larger than MAX_CD_HEADER, that fill it exactly, and no name
+    contains a NUL byte (zipfile would silently truncate it there).
+    """
+    names = []
+    pos = 0
+    while pos < len(cd):
+        if len(names) >= entries:
+            fail("central directory holds more headers than its end record declares")
+        if pos + CD_HEADER_SIZE > len(cd) or cd[pos : pos + 4] != CD_SIGNATURE:
+            fail(f"malformed central directory header at offset {pos}")
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", cd, pos + 28)
+        header = CD_HEADER_SIZE + name_len + extra_len + comment_len
+        if header > MAX_CD_HEADER or pos + header > len(cd):
+            fail(f"oversized central directory header at offset {pos}")
+        name = cd[pos + CD_HEADER_SIZE : pos + CD_HEADER_SIZE + name_len]
+        if b"\x00" in name:
+            fail("entry name contains a NUL byte: " + repr(name))
+        names.append(name)
+        pos += header
+    if len(names) != entries:
+        fail(f"central directory holds {len(names)} headers, its end record declares {entries}")
+    return names
 
 
 def extract(archive, dest):
-    entries = central_directory_entries(archive)
+    names = central_directory_entries(archive)
     with zipfile.ZipFile(archive) as zf:
         infos = zf.infolist()
-        if len(infos) != entries:
-            fail(f"archive holds {len(infos)} entries, its end record declares {entries}")
+        if len(infos) != len(names):
+            fail(f"archive holds {len(infos)} entries, its end record declares {len(names)}")
         declared = 0
         for info in infos:
+            if info.filename != info.orig_filename or "\x00" in info.orig_filename:
+                fail("entry name " + repr(info.orig_filename) + " is altered when parsed")
             if not safe_name(info.filename):
                 fail("unsafe entry name " + repr(info.filename))
             if info.compress_type not in METHODS:
@@ -172,15 +214,34 @@ def extract(archive, dest):
                     dst.write(chunk)
 
 
+MAX_INDEX = 1 << 16  # bytes for index/db.json
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def reject_constant(name):
+    raise ValueError(f"non-standard JSON constant {name}")
+
+
 def db_modified(dest):
     try:
         with open(os.path.join(dest, "index", "db.json"), "rb") as f:
-            modified = json.loads(f.read(1 << 16))["modified"]
+            raw = f.read(MAX_INDEX + 1)
+        if len(raw) > MAX_INDEX:
+            fail(f"index/db.json is larger than {MAX_INDEX} bytes")
+        # json.loads rejects trailing data after the one top-level value.
+        doc = json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+        modified = doc["modified"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         fail(f"index/db.json missing or malformed: {e}")
     if not isinstance(modified, str):
         fail("index/db.json: modified is not a string")
-    time.strptime(modified, "%Y-%m-%dT%H:%M:%SZ")
+    try:
+        parsed = time.strptime(modified, TIME_FORMAT)
+    except ValueError:
+        fail(f"index/db.json: modified {modified!r} is not a UTC time")
+    # strptime accepts seconds 60 and 61; only an exact round trip is valid.
+    if time.strftime(TIME_FORMAT, time.gmtime(calendar.timegm(parsed))) != modified:
+        fail(f"index/db.json: modified {modified!r} is not a valid UTC time")
     return modified
 
 
