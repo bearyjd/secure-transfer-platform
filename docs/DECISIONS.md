@@ -1,6 +1,6 @@
 # Decision register
 
-The handoff listed 26 unresolved decisions; D-27 was added after T-003. None is silently assumed. Each is
+The handoff listed 26 unresolved decisions; D-27 was added after T-003, and D-28 to D-30 with the factory tasks. None is silently assumed. Each is
 **decided**, **provisional** (a default for synthetic-data development that
 a person must confirm before real use), or **open**.
 
@@ -36,3 +36,6 @@ Agents never change a status. To propose a change, write
 | D-25 | License | Provisional | AGPL-3.0-or-later, as the handoff proposed; no LICENSE file added until confirmed |
 | D-26 | Retention, deletion and backup | Open | None defined; test environments are destroyed after each run |
 | D-27 | Vulnerability database used by the gate | Decided | Latest database, no older than 7 days at scan time (`VULNDB_MAX_AGE_DAYS`). A stale or future-dated snapshot fails the gate. Not pinned. |
+| D-28 | Coverage floor for changed lines | Provisional | At least 90% of the Go lines a task changes are run by tests (ADR 0012) |
+| D-29 | Mutation kill ratio for changed functions | Provisional | Tests catch at least 70% of the mutants of the functions a task changes (ADR 0013) |
+| D-30 | Unit loop budgets | Provisional | At most 20 functions in a task's unit spec and 5 attempts per function, then stop with a request (ADR 0014) |

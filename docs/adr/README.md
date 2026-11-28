@@ -21,6 +21,9 @@ files `docs/requests/<task>.md`.
 | [0009](0009-automatic-promotion.md) | Automatic promotion of eligible LOW | D-17 |
 | [0010](0010-control-no-high-content.md) | CONTROL sees receipts and status only | D-18 |
 | [0011](0011-license-agpl.md) | AGPL-3.0-or-later | D-25 |
+| [0012](0012-changed-line-coverage.md) | 90% coverage of changed lines | D-28 |
+| [0013](0013-mutation-kill-ratio.md) | 70% mutation kill ratio | D-29 |
+| [0014](0014-unit-loop-budgets.md) | Unit loop budgets | D-30 |
 
 ## Template
 
