@@ -105,10 +105,9 @@ Two limits apply to sizes, and they are different things:
 
 The ceiling's value is currently the same number as D-08's provisional
 default. That is not a choice of D-08: D-08 can be confirmed or lowered
-without touching this contract. Whether the ceiling should stay tied to
-D-08 or be a fixed bound of its own is an open point (see the end of this
-file and `docs/requests/T-002.md`). Raising it is a contract change with a
-new contract version.
+without touching this contract. The ceiling equals the confirmed D-08
+value (ADR 0003). Raising it is a contract change with a new contract
+version.
 
 ## Signed records
 
@@ -606,15 +605,15 @@ schemas use; a construct outside that part is an error, never a match.
 
 ## Open points this contract does not decide
 
-- **Provenance on the label (needs a decision).** The only label form in
+- **Provenance on the label (deferred to D-13).** The only label form in
   version 1 carries the five Ws in clear. There is no conforming label for
   sensitive provenance without disclosure authorization (section 1). How
   such provenance is represented, and who authorizes disclosure, is
-  requested in `docs/requests/T-002.md`; this contract does not choose.
-- **Parser ceiling (needs a decision).** The ceiling equals D-08's
-  provisional 64 MiB today. Whether it stays tied to D-08 or becomes a
-  fixed bound of its own is requested in `docs/requests/T-002.md`. The
-  configured limit is policy in either case.
+  decided together with D-13, which must be settled before any real data.
+  Until then version 1 is for synthetic data only and this contract does
+  not choose.
+- **Parser ceiling (decided).** The ceiling equals the confirmed D-08
+  value, currently 64 MiB. The configured limit is policy.
 - **Promotion eligibility beyond the bundle checks.** Section 8a lists
   what every HIGH-DROP must reject. Which other LOW transfers are eligible
   (for example a LOW collection recorded as `DUPLICATE`) is promotion
