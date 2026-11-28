@@ -28,14 +28,26 @@ endif
 ENGINE    ?= $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null)
 DEV_DIR   := deploy/dev
 DEV_FILE  := $(DEV_DIR)/Containerfile
-# The hash of every file in deploy/dev, the image's whole build context.
-DEV_INPUTS := $(shell cd $(DEV_DIR) && find . -type f -print | LC_ALL=C sort | \
-	xargs -r sha256sum | sha256sum | cut -c1-64)
-DEV_TAG   := localhost/stp-dev:$(shell echo '$(DEV_INPUTS)' | cut -c1-16)
+# The hash of every file in deploy/dev, names included, the image's whole
+# build context. If deploy/dev cannot be read, make stops here, before any
+# engine call.
+DEV_INPUTS := $(shell python3 -I scripts/dev-inputs.py $(DEV_DIR))
+ifneq ($(.SHELLSTATUS),0)
+$(error could not hash $(DEV_DIR))
+endif
+ifneq ($(words $(DEV_INPUTS)),1)
+$(error could not hash $(DEV_DIR): got '$(DEV_INPUTS)')
+endif
+DEV_TAG   := localhost/stp-dev:$(shell printf '%.16s' '$(DEV_INPUTS)')
 DEV_CACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/stp-dev
-# The ID of the image built from DEV_INPUTS, written by the build. Checks run
-# by this ID, never by the tag, so a retagged or replaced image is not used.
+# The immutable ID (sha256:<64 hex>) of the image built from DEV_INPUTS,
+# written by the build. Checks run by this ID, never by the tag, so a retagged
+# or replaced image is not used.
 DEV_IID   := $(DEV_CACHE)/image-$(DEV_INPUTS).id
+# Read the record once and validate it (scripts/dev-image-id.sh); each launch
+# then uses that same ID, so a concurrent refresh cannot swap the image.
+DEV_ID    := id=$$(bash scripts/dev-image-id.sh check '$(ENGINE)' '$(DEV_IID)' '$(DEV_INPUTS)') || exit 1;
+DEV_COMMIT := bash scripts/dev-image-id.sh commit '$(ENGINE)' '$(DEV_IID)' '$(DEV_INPUTS)' '$(DEV_IID).tmp'
 
 ifeq ($(notdir $(ENGINE)),podman)
 DEV_USER := --userns=keep-id
@@ -47,10 +59,10 @@ DEV_MOUNTS := -v "$(CURDIR):/src:z" -w /src \
 	-v "$(DEV_CACHE)/mod:/go/pkg/mod:z" -v "$(DEV_CACHE)/build:/cache:z" \
 	-e STP_DEV_INPUTS=$(DEV_INPUTS)
 # Checks: no network, no module proxy, no toolchain download.
-DEV_RUN := $(ENGINE) run --rm --network=none $(DEV_USER) $(DEV_MOUNTS) \
-	-e GOPROXY=off -e GOTOOLCHAIN=local "$$(cat '$(DEV_IID)')"
+DEV_RUN := $(DEV_ID) $(ENGINE) run --rm --network=none $(DEV_USER) $(DEV_MOUNTS) \
+	-e GOPROXY=off -e GOTOOLCHAIN=local "$$id"
 # Module download only: network on, everything checked against go.sum.
-DEV_FETCH := $(ENGINE) run --rm $(DEV_USER) $(DEV_MOUNTS) "$$(cat '$(DEV_IID)')"
+DEV_FETCH := $(DEV_ID) $(ENGINE) run --rm $(DEV_USER) $(DEV_MOUNTS) "$$id"
 
 DEV_BUILD := $(ENGINE) build --build-arg STP_DEV_INPUTS=$(DEV_INPUTS) \
 	--iidfile '$(DEV_IID).tmp' -t $(DEV_TAG) -f $(DEV_FILE) $(DEV_DIR)
@@ -79,29 +91,29 @@ dev-check-host:
 	@echo '$(DEV_INPUTS)' | grep -qxE '[0-9a-f]{64}' || { echo "could not hash $(DEV_DIR)"; exit 1; }
 	@mkdir -p "$(DEV_CACHE)/mod" "$(DEV_CACHE)/build"
 
-# Reuse the recorded image only if it still exists and carries the label for
-# these inputs; otherwise build it and record the new ID.
+# Reuse the recorded image only if the record holds an immutable ID that
+# inspects as itself and carries the label for these inputs; otherwise build
+# it and record the new ID.
 dev-image: dev-check-host
-	@id=$$(cat '$(DEV_IID)' 2>/dev/null) || id=; \
-	if [ -n "$$id" ] && [ "$$($(ENGINE) image inspect --format '{{index .Config.Labels "stp.dev.inputs"}}' "$$id" 2>/dev/null)" = "$(DEV_INPUTS)" ]; then \
+	@if id=$$(bash scripts/dev-image-id.sh check '$(ENGINE)' '$(DEV_IID)' '$(DEV_INPUTS)'); then \
 		echo "dev-image: $$id ($(DEV_INPUTS))"; \
 	else \
 		echo "dev-image: building for inputs $(DEV_INPUTS)"; \
 		rm -f '$(DEV_IID)' '$(DEV_IID).tmp'; \
-		$(DEV_BUILD) && mv '$(DEV_IID).tmp' '$(DEV_IID)'; \
+		$(DEV_BUILD) && $(DEV_COMMIT); \
 	fi
 
 dev-image-refresh: dev-check-host
 	rm -f '$(DEV_IID)' '$(DEV_IID).tmp'
 	$(DEV_BUILD) --no-cache
-	mv '$(DEV_IID).tmp' '$(DEV_IID)'
+	$(DEV_COMMIT)
 
 dev-deps: dev-image
 	@if [ -s go.sum ]; then $(DEV_FETCH) go mod download -x; fi
 
 dev-shell: dev-deps
-	$(ENGINE) run --rm -it --network=none $(DEV_USER) $(DEV_MOUNTS) \
-		-e GOPROXY=off -e GOTOOLCHAIN=local "$$(cat '$(DEV_IID)')" bash
+	$(DEV_ID) $(ENGINE) run --rm -it --network=none $(DEV_USER) $(DEV_MOUNTS) \
+		-e GOPROXY=off -e GOTOOLCHAIN=local "$$id" bash
 
 .PHONY: dev-check-host dev-image dev-image-refresh dev-deps dev-shell
 
@@ -116,17 +128,11 @@ in-image:
 	@test -n "$(STP_DEV_INPUTS)" && [ "$$(cat /etc/stp-dev/inputs)" = "$(STP_DEV_INPUTS)" ] || { echo "toolchain image was built from inputs $$(cat /etc/stp-dev/inputs), expected '$(STP_DEV_INPUTS)'"; exit 1; }
 	@nets=$$(ls /sys/class/net) || exit 1; [ "$$nets" = "lo" ] || { echo "checks must run with networking disabled; interfaces:" $$nets; exit 1; }
 
-# Fails unless /opt/vulndb/SNAPSHOT says it was fetched within
+# Fails unless /opt/vulndb/SNAPSHOT has a well-formed fetch time, database
+# modified time and archive SHA-256, and was fetched within
 # VULNDB_MAX_AGE_DAYS (and not in the future).
 vulndb-fresh:
-	@fetched=$$(sed -n 's/^fetched_at_unix=//p' /opt/vulndb/SNAPSHOT 2>/dev/null); \
-	now=$$(date -u +%s); \
-	case "$$fetched" in ''|*[!0-9]*) echo "vulnerability database snapshot has no fetch time"; exit 1;; esac; \
-	age=$$(( now - fetched )); \
-	if [ "$$age" -lt 0 ] || [ "$$age" -gt $$(( $(VULNDB_MAX_AGE_DAYS) * 86400 )) ]; then \
-		echo "vulnerability database snapshot fetched $$(sed -n 's/^fetched_at=//p' /opt/vulndb/SNAPSHOT), $$(( age / 86400 )) days ago; limit $(VULNDB_MAX_AGE_DAYS). Run make dev-image-refresh"; exit 1; \
-	fi; \
-	echo "== vulnerability database snapshot:" $$(grep -E '^(fetched_at|db_modified|zip_sha256)=' /opt/vulndb/SNAPSHOT)
+	@python3 -I scripts/check-vulndb-snapshot.py /opt/vulndb/SNAPSHOT '$(VULNDB_MAX_AGE_DAYS)'
 
 # `go list` failing fails the gate. An empty module is reported, not hidden.
 verify: in-image vulndb-fresh
@@ -144,15 +150,17 @@ verify: in-image vulndb-fresh
 	echo "== test"; go test -race -count=1 ./...
 
 # Run the named acceptance tests (space-separated ids such as "AT-01 AT-02").
-# Test functions are named Test_AT_NN. Every named id must run and pass.
+# Test functions are named Test_AT_NN. Every named id must run and pass: the
+# go test -json events must hold a "pass" for exactly that test name, and no
+# "skip" or "fail" (scripts/check-acceptance.py).
 verify-acceptance: in-image
 	@if [ -z "$(IDS)" ]; then echo "verify-acceptance: nothing required yet"; exit 0; fi; \
 	if [ ! -d tests/acceptance ]; then echo "verify-acceptance: $(IDS) required but tests/acceptance is missing"; exit 1; fi; \
 	pattern="^Test_($$(echo $(IDS) | tr '-' '_' | tr ' ' '|'))$$"; \
-	out=$$(go test -count=1 -v -run "$$pattern" ./tests/acceptance/... 2>&1) || { echo "$$out"; exit 1; }; \
-	for id in $(IDS); do \
-		echo "$$out" | grep -q -- "--- PASS: Test_$$(echo $$id | tr '-' '_') " || { echo "$$out"; echo "verify-acceptance: $$id did not run and pass"; exit 1; }; \
-	done; echo "verify-acceptance: $(IDS) pass"
+	events=$$(mktemp) || exit 1; trap 'rm -f "$$events"' EXIT; \
+	go test -json -count=1 -run "$$pattern" ./tests/acceptance/... >"$$events"; status=$$?; \
+	if [ "$$status" -ne 0 ]; then cat "$$events"; echo "verify-acceptance: go test exited $$status"; exit 1; fi; \
+	python3 -I scripts/check-acceptance.py "$$events" $(IDS)
 
 # Run the tests of the given packages many times. A test that fails once in
 # REPEAT runs is a failing test.
