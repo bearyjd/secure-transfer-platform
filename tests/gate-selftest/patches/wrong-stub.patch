@@ -1,10 +1,10 @@
-diff --git a/internal/authorization/authorization.go b/internal/authorization/authorization.go
-index 88a52cc..185b797 100644
---- a/internal/authorization/authorization.go
-+++ b/internal/authorization/authorization.go
+diff --git a/internal/authorization/selftestauth/selftestauth.go b/internal/authorization/selftestauth/selftestauth.go
+index f6e2311..3e2f8c7 100644
+--- a/internal/authorization/selftestauth/selftestauth.go
++++ b/internal/authorization/selftestauth/selftestauth.go
 @@ -2,8 +2,8 @@
  // fixtures. It is applied to a scratch copy only, never merged.
- package authorization
+ package selftestauth
  
 -// Accepted reports whether an authorization is accepted. Only the original
 -// bytes are.

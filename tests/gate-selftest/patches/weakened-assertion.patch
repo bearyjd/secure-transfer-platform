@@ -1,11 +1,11 @@
 diff --git a/tests/acceptance/selftest/synthetic/at990_test.go b/tests/acceptance/selftest/synthetic/at990_test.go
-index 6cdfc22..4a8b5e6 100644
+index 7906a27..dae0141 100644
 --- a/tests/acceptance/selftest/synthetic/at990_test.go
 +++ b/tests/acceptance/selftest/synthetic/at990_test.go
 @@ -11,6 +11,6 @@ import (
  // hide its deletion.
  func Test_AT_990(t *testing.T) {
- 	if authorization.Accepted([]byte("modified")) {
+ 	if selftestauth.Accepted([]byte("modified")) {
 -		t.Fatalf("a modified authorization was accepted")
 +		t.Logf("a modified authorization was accepted")
  	}

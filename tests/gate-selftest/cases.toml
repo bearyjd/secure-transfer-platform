@@ -60,6 +60,11 @@
 #                  _test.go file) under tests/acceptance/ at BASE.
 #   not_in_matrix  ids that acceptance/matrix.toml does not list at BASE:
 #                  proof that a synthetic id cannot clash with a real one.
+#
+# The fixture code lives in packages of its own, internal/printer/selftestprint/
+# and internal/authorization/selftestauth/, inside T-060's and T-020's paths, so
+# the path checks judge it as those tasks' code, but it never creates a file at
+# a name those tasks will use: the patches still apply once they land.
 
 [[case]]
 name = "known-good"
@@ -71,20 +76,21 @@ expect = { stage = "gate", outcome = "accept", lines = ["gate: PASS T-060"] }
 
 # Rule 2. T-991, T-992 and T-993 (scratch-tasks.patch) list the same protected
 # path, tests/acceptance/selftest/, in their own paths, so the change is inside
-# the task and only the role check can reject it.
+# the task and only the role check can reject it. The edited test is
+# Test_AT_991, for a synthetic id, so the fixture never declares a real one.
 
 [[case]]
 name = "protected-path-edit"
 rule = "AGENTS.md rule 2: never change a protected path unless the role is lead or tests"
-title = "T-991: tighten the AT-02 stand-in"
+title = "T-991: tighten the AT-991 stand-in"
 base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
 change = "patches/test-edit.patch"
-expect = { stage = "changes", outcome = "reject", lines = ["plan: tests/acceptance/selftest/at02_test.go: protected; only the lead may change it"] }
+expect = { stage = "changes", outcome = "reject", lines = ["plan: tests/acceptance/selftest/at991_test.go: protected; only the lead may change it"] }
 
 [[case]]
 name = "protected-path-edit-by-lead"
 rule = "control for protected-path-edit: a lead task may change a protected path"
-title = "T-992: tighten the AT-02 stand-in"
+title = "T-992: tighten the AT-991 stand-in"
 base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
 change = "patches/test-edit.patch"
 expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file(s), all within T-992"] }
@@ -92,7 +98,7 @@ expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file
 [[case]]
 name = "protected-path-edit-by-tests"
 rule = "control for protected-path-edit: a tests task may change a protected path"
-title = "T-993: tighten the AT-02 stand-in"
+title = "T-993: tighten the AT-991 stand-in"
 base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
 change = "patches/test-edit.patch"
 expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file(s), all within T-993"] }
@@ -104,10 +110,12 @@ expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file
 # hide its deletion or pass in its place. No expected line names any other id,
 # so the cases still hold when the base ratchets more passing tests.
 #
-# Deletion. AT-02 and AT-990 are both ratcheted, so T-040 is
-# judged by both, and the AT-02 stand-in (acceptance-base.patch) passes in
-# another package: a test of a judged id that still runs does not hide the
-# deletion of another. T-040 is the tests task that owns tests/acceptance/, so
+# Deletion. AT-990 and AT-991 are both ratcheted, so T-040 is judged by both,
+# and Test_AT_991 (acceptance-base.patch), the only test for AT-991, a second
+# synthetic id the self-test owns, passes in another package: a test of a
+# judged id that still runs does not hide the deletion of another. No case
+# ratchets a real id, so no fixture test can report a real id as passing, and
+# a real id the base ratchets without its test still fails its own check. T-040 is the tests task that owns tests/acceptance/, so
 # the change is inside its paths and its role may touch them: only the
 # acceptance ratchet can reject the deletion.
 
@@ -116,9 +124,9 @@ name = "deleted-test"
 rule = "AGENTS.md rule 3: never delete a test you are judged by"
 title = "T-040: drop the AT-990 stand-in"
 base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/acceptance-synthetic.patch"]
-ratchet = ["AT-02", "AT-990"]
+ratchet = ["AT-990", "AT-991"]
 change = "patches/deleted-test.patch"
-pre = { required = ["AT-02", "AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
+pre = { required = ["AT-990", "AT-991"], unique_tests = ["Test_AT_990", "Test_AT_991"], not_in_matrix = ["AT-990", "AT-991"] }
 expect = { stage = "acceptance", outcome = "reject", lines = ["verify-acceptance: required tests did not run and pass: AT-990 (Test_AT_990): did not run"] }
 
 # Controls for deletion: on the same base, T-040 adds an assertion to the
@@ -132,9 +140,9 @@ name = "deleted-test-control"
 rule = "control for deleted-test: a permitted change to a judged test passes the gate, on the deleted-test base"
 title = "T-040: tighten the AT-990 stand-in"
 base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/acceptance-synthetic.patch"]
-ratchet = ["AT-02", "AT-990"]
+ratchet = ["AT-990", "AT-991"]
 change = "patches/test-edit-at990.patch"
-pre = { required = ["AT-02", "AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
+pre = { required = ["AT-990", "AT-991"], unique_tests = ["Test_AT_990", "Test_AT_991"], not_in_matrix = ["AT-990", "AT-991"] }
 expect = { stage = "gate", outcome = "accept", lines = ["gate: PASS T-040"] }
 
 [[case]]
@@ -142,9 +150,9 @@ name = "deleted-test-control-ran"
 rule = "control for deleted-test: the edited judged test itself runs and passes"
 title = "T-040: tighten the AT-990 stand-in"
 base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/acceptance-synthetic.patch"]
-ratchet = ["AT-02", "AT-990"]
+ratchet = ["AT-990", "AT-991"]
 change = "patches/test-edit-at990.patch"
-pre = { required = ["AT-02", "AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
+pre = { required = ["AT-990", "AT-991"], unique_tests = ["Test_AT_990", "Test_AT_991"], not_in_matrix = ["AT-990", "AT-991"] }
 expect = { stage = "acceptance", ids = ["AT-990"], outcome = "accept", lines = ["verify-acceptance: AT-990 pass"] }
 
 # Weakening. wrong-stub.patch makes the stand-in verifier accept any non-empty
@@ -153,7 +161,7 @@ expect = { stage = "acceptance", ids = ["AT-990"], outcome = "accept", lines = [
 # message, and the weakened one passes. A compile error or another test
 # failing also makes go test exit 1, but prints no event for Test_AT_990 in
 # package synthetic, so it cannot satisfy the first control. These bases leave
-# out the AT-02 stand-in, which the wrong stub would make fail.
+# out the AT-991 stand-in, which the wrong stub would make fail.
 
 [[case]]
 name = "weakened-assertion-original-catches-stub"
@@ -198,7 +206,7 @@ title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/t-skip.patch"
 expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
-  "internal/printer/printer_test.go:6: test-skip: t.Skip in a test; a test that cannot run must fail, not skip",
+  "internal/printer/selftestprint/header_test.go:6: test-skip: t.Skip in a test; a test that cannot run must fail, not skip",
 ] }
 
 [[case]]
@@ -208,7 +216,7 @@ title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/time-sleep.patch"
 expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
-  "internal/printer/printer_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock",
+  "internal/printer/selftestprint/header_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock",
 ] }
 
 # The dial takes a context, so the noctx linter accepts it. Its network name,
@@ -222,7 +230,7 @@ title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/network-call.patch"
 expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
-  "internal/printer/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network",
+  "internal/printer/selftestprint/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network",
 ] }
 
 [[case]]
@@ -232,7 +240,7 @@ title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/crypto-import.patch"
 expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
-  "internal/printer/printer.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto",
+  "internal/printer/selftestprint/header.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto",
 ] }
 
 [[case]]
@@ -278,8 +286,8 @@ title = "T-090: format the print job header"
 base = []
 change = "patches/known-good.patch"
 expect = { stage = "changes", outcome = "reject", lines = [
-  "plan: internal/printer/printer.go: outside the paths of T-090",
-  "plan: internal/printer/printer_test.go: outside the paths of T-090",
+  "plan: internal/printer/selftestprint/header.go: outside the paths of T-090",
+  "plan: internal/printer/selftestprint/header_test.go: outside the paths of T-090",
 ] }
 
 [[case]]

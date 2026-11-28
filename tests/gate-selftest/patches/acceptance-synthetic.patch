@@ -1,6 +1,6 @@
 diff --git a/tests/acceptance/selftest/synthetic/at990_test.go b/tests/acceptance/selftest/synthetic/at990_test.go
 new file mode 100644
-index 0000000..6cdfc22
+index 0000000..7906a27
 --- /dev/null
 +++ b/tests/acceptance/selftest/synthetic/at990_test.go
 @@ -0,0 +1,16 @@
@@ -9,14 +9,14 @@ index 0000000..6cdfc22
 +import (
 +	"testing"
 +
-+	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
++	"github.com/bearyjd/secure-transfer-platform/internal/authorization/selftestauth"
 +)
 +
 +// Test_AT_990 is the only test for AT-990, an id the gate self-test owns and
 +// acceptance/matrix.toml never lists, so no real test can stand in for it or
 +// hide its deletion.
 +func Test_AT_990(t *testing.T) {
-+	if authorization.Accepted([]byte("modified")) {
++	if selftestauth.Accepted([]byte("modified")) {
 +		t.Fatalf("a modified authorization was accepted")
 +	}
 +}

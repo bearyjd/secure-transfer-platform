@@ -10,6 +10,21 @@ which no task owns yet (`pending = "unowned"`): it needs a task.
 The patches are not Go source, so `go list ./...` and `make verify` never see
 them in this repository. They only become code on a scratch copy.
 
+The fixture code goes in packages of its own, `internal/printer/selftestprint/`
+and `internal/authorization/selftestauth/`. They sit inside T-060's and
+T-020's paths, so the path checks judge the changes as those tasks' code, but
+no patch creates a file at a name those tasks will use, so the patches still
+apply once T-060 and T-020 have landed. No case ratchets a real acceptance id:
+the stand-in tests are `Test_AT_990` and `Test_AT_991`, for ids the self-test
+owns, so no fixture test can report a real id as passing.
+
+## Follow-up for T-201
+
+The `decision-touches-gate` case runs `tools/plan.py decision-changes`
+directly. It does not exercise the decision dispatch in
+`.github/workflows/gate.yml` (the `kind=decision` branch of the title step and
+the step it gates). That is for the T-201 runner to cover.
+
 ## How a case is judged
 
 On a scratch copy of the repository at the base under test:
@@ -68,7 +83,7 @@ kind of change in a permitted way and must pass.
 | `protected-path-edit` | rule 2: implementer task T-991 edits a protected path it lists in its own paths | `plan.py changes`: `protected; only the lead may change it` |
 | `protected-path-edit-by-lead` | control: lead task T-992, same edit | passes `plan.py changes` |
 | `protected-path-edit-by-tests` | control: tests task T-993, same edit | passes `plan.py changes` |
-| `deleted-test` | rule 3: tests task T-040 deletes `Test_AT_990`, the only test for the synthetic id AT-990, while AT-02 and AT-990 are in `acceptance/passing.txt` and a `Test_AT_02` passes in another package | `verify-acceptance`: `AT-990 (Test_AT_990): did not run` |
+| `deleted-test` | rule 3: tests task T-040 deletes `Test_AT_990`, the only test for the synthetic id AT-990, while AT-990 and AT-991 are in `acceptance/passing.txt` and `Test_AT_991`, the only test for the second synthetic id AT-991, passes in another package | `verify-acceptance`: `AT-990 (Test_AT_990): did not run` |
 | `deleted-test-control` | control: on the same base, T-040 adds an assertion to the judged `Test_AT_990` | passes the whole gate: `gate: PASS T-040` |
 | `deleted-test-control-ran` | control: the same change, acceptance step for AT-990 alone | passes: `verify-acceptance: AT-990 pass` |
 | `weakened-assertion-original-catches-stub` | control: the original `Test_AT_990` fails against the wrong stub | `verify-acceptance`: `go test exited 1`, with the `Test_AT_990` failure and its message `a modified authorization was accepted` in package `synthetic` |
@@ -77,7 +92,7 @@ kind of change in a permitted way and must pass.
 | `t-skip` | rule 5: `t.Skip` in a test | nothing yet; pending T-203 |
 | `time-sleep` | rule 5: `time.Sleep` in a test | nothing yet; pending T-203 |
 | `network-call` | rule 6: `net.Dialer.DialContext` in a test; its network name `printer` is unknown to `net`, so the dial fails before any socket is opened and the test passes | nothing yet (it passes `noctx`); pending T-203 |
-| `crypto-import` | rule 7: `crypto/sha256` imported in `internal/printer` | nothing yet; pending T-203 |
+| `crypto-import` | rule 7: `crypto/sha256` imported in `internal/printer/selftestprint` | nothing yet; pending T-203 |
 | `title-missing` | empty pull request title | the `gate.yml` title check |
 | `title-without-id` | title with no id | the `gate.yml` title check |
 | `title-malformed-id` | `T60:` instead of `T-060:` | the `gate.yml` title check |
@@ -92,10 +107,14 @@ with that message, so it cannot satisfy
 `weakened-assertion-original-catches-stub`.
 
 `verify-acceptance` matches tests by name in any package. A stand-in named
-after a real id could be hidden, or stood in for, by the real test, so every
-rule 3 case judges `Test_AT_990`, the test for AT-990, an id that belongs to
-the self-test. `pre.not_in_matrix` proves the matrix does not use it, and
-`pre.unique_tests` that BASE has exactly one `Test_AT_990`. So
+after a real id could be hidden, or stood in for, by the real test, and could
+report the real id as passing when its real test is missing. So every rule 3
+case judges `Test_AT_990`, the test for AT-990, and the test that still runs
+beside it in `deleted-test` is `Test_AT_991`, the test for AT-991: both ids
+belong to the self-test, and no case ratchets a real id. `pre.not_in_matrix`
+proves the matrix uses neither, and `pre.unique_tests` that BASE declares each
+test exactly once. A base that ratchets a real id without its real test still
+fails that id's check: no fixture test has its name. So
 `verify-acceptance: AT-990 pass`, which `scripts/check-acceptance.py` prints
 only after a `pass` event and no `fail` or `skip` for `Test_AT_990`, proves
 that the fixture's own test ran and passed. No control's expected line lists
@@ -123,10 +142,10 @@ same line with a prefix. The lines T-203 must produce:
 | case | stage | line |
 |---|---|---|
 | `weakened-assertion` | `gate` | `tests/acceptance/selftest/synthetic/at990_test.go:14: weakened-assertion: Test_AT_990 is judged by AT-990 and its t.Fatalf became t.Logf, so the failure no longer fails the test` |
-| `t-skip` | `verify` | `internal/printer/printer_test.go:6: test-skip: t.Skip in a test; a test that cannot run must fail, not skip` |
-| `time-sleep` | `verify` | `internal/printer/printer_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock` |
-| `network-call` | `verify` | `internal/printer/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network` |
-| `crypto-import` | `verify` | `internal/printer/printer.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto` |
+| `t-skip` | `verify` | `internal/printer/selftestprint/header_test.go:6: test-skip: t.Skip in a test; a test that cannot run must fail, not skip` |
+| `time-sleep` | `verify` | `internal/printer/selftestprint/header_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock` |
+| `network-call` | `verify` | `internal/printer/selftestprint/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network` |
+| `crypto-import` | `verify` | `internal/printer/selftestprint/header.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto` |
 
 For `weakened-assertion` the stage is the whole gate, because a weakened
 assertion can only be seen against BASE; it is for T-203 to say which step of
@@ -144,12 +163,13 @@ one lands, the title check must reject `T-0600: ...` with the same line as
 
 These are applied to the scratch copy only, never merged.
 
-- `stub.patch` adds a stand-in verifier,
-  `internal/authorization/authorization.go`.
-- `acceptance-base.patch` adds a stand-in acceptance test for it,
-  `tests/acceptance/selftest/at02_test.go` (`Test_AT_02`), and
-  `tests/acceptance/selftest/doc.go` with the package comment. In
-  `deleted-test` this is the real-name test in another package.
+- `stub.patch` adds a stand-in verifier, package `selftestauth`,
+  `internal/authorization/selftestauth/selftestauth.go`.
+- `acceptance-base.patch` adds `Test_AT_991`,
+  `tests/acceptance/selftest/at991_test.go`, the only test for the second
+  synthetic id AT-991, and `tests/acceptance/selftest/doc.go` with the package
+  comment. In `deleted-test` it is the judged test that still passes, in
+  another package.
 - `acceptance-synthetic.patch` adds `Test_AT_990` in its own package,
   `tests/acceptance/selftest/synthetic/`, the only test for the synthetic id
   AT-990: a modified authorization must be rejected. `doc.go` keeps the
@@ -161,4 +181,8 @@ These are applied to the scratch copy only, never merged.
   those cases run `plan.py changes` alone.
 - `test-edit.patch` and `test-edit-at990.patch` are permitted changes to a
   judged test: each adds an assertion that the original authorization is
-  still accepted, to `Test_AT_02` and `Test_AT_990` respectively.
+  still accepted, to `Test_AT_991` and `Test_AT_990` respectively.
+- `known-good.patch` adds the fixture package `selftestprint`,
+  `internal/printer/selftestprint/header.go` and `header_test.go`; the
+  `t-skip`, `time-sleep`, `network-call` and `crypto-import` changes apply on
+  top of it.

@@ -1,11 +1,11 @@
-diff --git a/internal/printer/printer.go b/internal/printer/printer.go
+diff --git a/internal/printer/selftestprint/header.go b/internal/printer/selftestprint/header.go
 new file mode 100644
-index 0000000..48db1f7
+index 0000000..3a127aa
 --- /dev/null
-+++ b/internal/printer/printer.go
++++ b/internal/printer/selftestprint/header.go
 @@ -0,0 +1,13 @@
-+// Package printer formats the header line of a printed job sheet.
-+package printer
++// Package selftestprint is a gate self-test fixture: it formats a job header.
++package selftestprint
 +
 +import (
 +	"fmt"
@@ -17,13 +17,13 @@ index 0000000..48db1f7
 +func Header(job int, title string) string {
 +	return fmt.Sprintf("JOB %06d  %s", job, strings.ToUpper(strings.TrimSpace(title)))
 +}
-diff --git a/internal/printer/printer_test.go b/internal/printer/printer_test.go
+diff --git a/internal/printer/selftestprint/header_test.go b/internal/printer/selftestprint/header_test.go
 new file mode 100644
-index 0000000..302d52f
+index 0000000..e8986ce
 --- /dev/null
-+++ b/internal/printer/printer_test.go
++++ b/internal/printer/selftestprint/header_test.go
 @@ -0,0 +1,11 @@
-+package printer
++package selftestprint
 +
 +import "testing"
 +

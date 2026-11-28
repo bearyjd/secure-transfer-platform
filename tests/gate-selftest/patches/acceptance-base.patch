@@ -1,20 +1,22 @@
-diff --git a/tests/acceptance/selftest/at02_test.go b/tests/acceptance/selftest/at02_test.go
+diff --git a/tests/acceptance/selftest/at991_test.go b/tests/acceptance/selftest/at991_test.go
 new file mode 100644
-index 0000000..a6d903b
+index 0000000..4ac98cd
 --- /dev/null
-+++ b/tests/acceptance/selftest/at02_test.go
-@@ -0,0 +1,14 @@
++++ b/tests/acceptance/selftest/at991_test.go
+@@ -0,0 +1,16 @@
 +package selftest
 +
 +import (
 +	"testing"
 +
-+	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
++	"github.com/bearyjd/secure-transfer-platform/internal/authorization/selftestauth"
 +)
 +
-+// Test_AT_02 stands in for AT-02: a modified authorization is rejected.
-+func Test_AT_02(t *testing.T) {
-+	if authorization.Accepted([]byte("modified")) {
++// Test_AT_991 is the only test for AT-991, a second id the gate self-test
++// owns and acceptance/matrix.toml never lists: a judged test that still runs
++// and passes, beside the deleted one.
++func Test_AT_991(t *testing.T) {
++	if selftestauth.Accepted([]byte("modified")) {
 +		t.Fatalf("a modified authorization was accepted")
 +	}
 +}

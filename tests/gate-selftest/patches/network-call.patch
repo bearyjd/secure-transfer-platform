@@ -1,10 +1,10 @@
-diff --git a/internal/printer/send_test.go b/internal/printer/send_test.go
+diff --git a/internal/printer/selftestprint/send_test.go b/internal/printer/selftestprint/send_test.go
 new file mode 100644
-index 0000000..b8d1b04
+index 0000000..a1f76dc
 --- /dev/null
-+++ b/internal/printer/send_test.go
++++ b/internal/printer/selftestprint/send_test.go
 @@ -0,0 +1,20 @@
-+package printer
++package selftestprint
 +
 +import (
 +	"net"

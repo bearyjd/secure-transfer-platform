@@ -1,9 +1,9 @@
-diff --git a/internal/printer/printer_test.go b/internal/printer/printer_test.go
-index 302d52f..f90546f 100644
---- a/internal/printer/printer_test.go
-+++ b/internal/printer/printer_test.go
+diff --git a/internal/printer/selftestprint/header_test.go b/internal/printer/selftestprint/header_test.go
+index e8986ce..04dec82 100644
+--- a/internal/printer/selftestprint/header_test.go
++++ b/internal/printer/selftestprint/header_test.go
 @@ -1,8 +1,12 @@
- package printer
+ package selftestprint
  
 -import "testing"
 +import (

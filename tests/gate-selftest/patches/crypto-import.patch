@@ -1,9 +1,9 @@
-diff --git a/internal/printer/printer.go b/internal/printer/printer.go
-index 48db1f7..02efdac 100644
---- a/internal/printer/printer.go
-+++ b/internal/printer/printer.go
+diff --git a/internal/printer/selftestprint/header.go b/internal/printer/selftestprint/header.go
+index 3a127aa..6b62fdd 100644
+--- a/internal/printer/selftestprint/header.go
++++ b/internal/printer/selftestprint/header.go
 @@ -2,6 +2,7 @@
- package printer
+ package selftestprint
  
  import (
 +	"crypto/sha256"
