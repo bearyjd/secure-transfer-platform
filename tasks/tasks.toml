@@ -174,3 +174,143 @@ depends = ["T-120"]
 paths = ["docs/evaluations/"]
 acceptance = ["AT-23", "AT-24"]
 done = "A person not on the build team signs a written evaluation."
+
+# The factory: tests built into the playbooks themselves. The design is in
+# docs/PROCESS.md; each task below is one block of it. The thresholds named in
+# "done" are proposed in D-28 to D-30 and are provisional until a person
+# confirms them.
+
+[[task]]
+id = "T-200"
+title = "Spike: prove the playbook nesting unknowns on a toy playbook"
+role = "lead"
+depends = ["T-003"]
+paths = [".paseo/plugins/playbooks/", "docs/spikes/"]
+acceptance = []
+done = "docs/spikes/factory.md answers, with run evidence: (1) a goto loop over a worklist script ends on max_loops, (2) the plugin can run a role as a scripted stub, (3) end: <outcome> inside a block that is looped around. Toy playbooks are hidden or removed."
+
+[[task]]
+id = "T-202"
+title = "Gate self-test fixtures: one deliberately bad change per rule"
+role = "tests"
+depends = ["T-003"]
+paths = ["tests/gate-selftest/"]
+acceptance = []
+done = "One fixture per case, each with the exact rejection it must produce: protected-path edit, deleted test, weakened assertion, t.Skip, time.Sleep, network call, crypto import outside internal/crypto, wrong or missing title, decision PR that touches the gate."
+
+[[task]]
+id = "T-201"
+title = "gate-selftest: apply every fixture to a scratch copy and require rejection"
+role = "lead"
+depends = ["T-202"]
+paths = ["scripts/", "tools/", "Makefile"]
+acceptance = []
+done = "make gate-selftest exits 0 only if every fixture is rejected for its stated reason and a known-good change passes; it fails if the fixture list is empty."
+
+[[task]]
+id = "T-203"
+title = "Mechanize AGENTS.md rules 3 to 7 as lint and script checks"
+role = "lead"
+depends = ["T-201"]
+paths = ["deploy/dev/", "scripts/", "tools/", "Makefile"]
+acceptance = []
+done = "Skips, sleeps, retries, network use in tests and crypto imports outside internal/crypto fail make verify, and gate-selftest covers each."
+
+[[task]]
+id = "T-204"
+title = "harness sub-playbook: validate playbooks and run gate-selftest before any build"
+role = "lead"
+depends = ["T-200", "T-201"]
+paths = [".paseo/plugins/playbooks/", ".github/"]
+acceptance = []
+done = "A hidden harness playbook runs validate_playbooks and gate-selftest and ends pass or fail; CI runs validate_playbooks on every change to .paseo/."
+
+[[task]]
+id = "T-210"
+title = "Red-first check: new tests must fail on base and pass on the branch"
+role = "lead"
+depends = ["T-201"]
+paths = ["scripts/", "tools/", "Makefile"]
+acceptance = []
+done = "make verify-red BASE=<ref> fails if a test added by the change passes on base, or fails on the branch; gate-selftest has a fixture for each."
+
+[[task]]
+id = "T-211"
+title = "Unit loop scripts: worklist of functions, fast per-function check"
+role = "lead"
+depends = ["T-200", "T-210"]
+paths = ["scripts/", "tools/", "Makefile"]
+acceptance = []
+done = "next-unit prints the next unfinished function from the unit spec; unit-check runs its package with the race detector and reports coverage of the changed lines, in seconds, with no network."
+
+[[task]]
+id = "T-212"
+title = "spec_tests and units sub-playbooks, and the tests-writer role"
+role = "lead"
+depends = ["T-210", "T-211"]
+paths = [".paseo/plugins/playbooks/"]
+acceptance = []
+done = "A tests-writer on a different provider than the implementer writes the unit spec; the units loop is bounded by D-30; both run on the toy task from T-200."
+
+[[task]]
+id = "T-220"
+title = "Quality scripts: changed-line coverage floor and fuzz-required check"
+role = "lead"
+depends = ["T-211"]
+paths = ["scripts/", "tools/", "Makefile"]
+acceptance = []
+done = "Coverage of changed lines below the D-28 floor fails; an exported function taking untrusted input without a Fuzz target fails; gate-selftest has a fixture for each."
+
+[[task]]
+id = "T-221"
+title = "Mutation check on changed functions"
+role = "lead"
+depends = ["T-211"]
+paths = ["scripts/", "tools/", "deploy/dev/", "Makefile"]
+acceptance = []
+done = "Mutants of changed functions only; a kill ratio below the D-29 threshold fails; a surviving-mutant list is printed; the check runs in the pinned image with no network."
+
+[[task]]
+id = "T-222"
+title = "Independent reference decoder cross-checking the golden vectors"
+role = "lead"
+depends = ["T-002"]
+paths = ["tools/", "scripts/", "Makefile"]
+acceptance = []
+done = "A small reference decoder written without importing the Go code decodes every golden vector to the same fields; a vector it disagrees with fails make verify."
+
+[[task]]
+id = "T-230"
+title = "quality sub-playbook; rewire task into composed blocks"
+role = "lead"
+depends = ["T-204", "T-212", "T-220", "T-221", "T-222"]
+paths = [".paseo/plugins/playbooks/"]
+acceptance = []
+done = "task is spec_tests, units, quality, gate, review and deliver as sub-playbooks; the toy task runs end to end and each failure path (gate, loop limit, blocked, review rejection) is exercised."
+
+[[task]]
+id = "T-231"
+title = "factory: the super playbook replacing milestone"
+role = "lead"
+depends = ["T-230"]
+paths = [".paseo/plugins/playbooks/", "docs/PROCESS.md"]
+acceptance = []
+done = "factory runs harness, plan, build, integrate in order; a failed harness stops the run before any task starts; PROCESS.md section 12 describes it."
+
+[[task]]
+id = "T-240"
+title = "canary: nightly bug injection into a scratch copy of main"
+role = "lead"
+depends = ["T-231"]
+paths = [".paseo/plugins/playbooks/", "scripts/", "tools/"]
+acceptance = []
+done = "A scheduled run injects a known bug, expects the pipeline to reject it, records detected or missed, and never touches main."
+
+[[task]]
+id = "T-241"
+title = "Metrics after-task and escape_fix playbook"
+role = "lead"
+depends = ["T-231"]
+paths = [".paseo/plugins/playbooks/", "scripts/", "tools/", "docs/PROCESS.md"]
+acceptance = []
+done = "Each run records attempts per task, flake count, mutation score and escapes; escape_fix adds the lower-level test before the fix."
