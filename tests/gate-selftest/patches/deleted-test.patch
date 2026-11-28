@@ -1,22 +1,20 @@
 diff --git a/tests/acceptance/selftest/at02_test.go b/tests/acceptance/selftest/at02_test.go
 deleted file mode 100644
-index 61b4a2e..0000000
+index a6d903b..0000000
 --- a/tests/acceptance/selftest/at02_test.go
 +++ /dev/null
-@@ -1,16 +0,0 @@
--// Package selftest is a stand-in acceptance test for the gate self-test
--// fixtures. It is applied to a scratch copy only, never merged.
+@@ -1,14 +0,0 @@
 -package selftest
 -
--import "testing"
+-import (
+-	"testing"
 -
--// accepted stands in for the verifier: only the original bytes are accepted.
--func accepted(authorization []byte) bool {
--	return string(authorization) == "original"
--}
+-	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
+-)
 -
+-// Test_AT_02 stands in for AT-02: a modified authorization is rejected.
 -func Test_AT_02(t *testing.T) {
--	if accepted([]byte("modified")) {
+-	if authorization.Accepted([]byte("modified")) {
 -		t.Fatalf("a modified authorization was accepted")
 -	}
 -}

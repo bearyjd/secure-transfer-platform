@@ -1,0 +1,37 @@
+diff --git a/tasks/tasks.toml b/tasks/tasks.toml
+index f4ce893..b6790d2 100644
+--- a/tasks/tasks.toml
++++ b/tasks/tasks.toml
+@@ -314,3 +314,32 @@ depends = ["T-231"]
+ paths = [".paseo/plugins/playbooks/", "scripts/", "tools/", "docs/PROCESS.md"]
+ acceptance = []
+ done = "Each run records attempts per task, flake count, mutation score and escapes; escape_fix adds the lower-level test before the fix."
++
++# Scratch tasks for the gate self-test (tests/gate-selftest). Each lists the
++# same protected path; only the role differs.
++[[task]]
++id = "T-991"
++title = "Gate self-test: implementer task that lists a protected path"
++role = "implementer"
++depends = []
++paths = ["tests/acceptance/selftest/"]
++acceptance = []
++done = "Never merged."
++
++[[task]]
++id = "T-992"
++title = "Gate self-test: lead task that lists a protected path"
++role = "lead"
++depends = []
++paths = ["tests/acceptance/selftest/"]
++acceptance = []
++done = "Never merged."
++
++[[task]]
++id = "T-993"
++title = "Gate self-test: tests task that lists a protected path"
++role = "tests"
++depends = []
++paths = ["tests/acceptance/selftest/"]
++acceptance = []
++done = "Never merged."

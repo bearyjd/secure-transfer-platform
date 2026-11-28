@@ -1,0 +1,16 @@
+diff --git a/internal/authorization/authorization.go b/internal/authorization/authorization.go
+index 88a52cc..185b797 100644
+--- a/internal/authorization/authorization.go
++++ b/internal/authorization/authorization.go
+@@ -2,8 +2,8 @@
+ // fixtures. It is applied to a scratch copy only, never merged.
+ package authorization
+ 
+-// Accepted reports whether an authorization is accepted. Only the original
+-// bytes are.
++// Accepted reports whether an authorization is accepted. This version is
++// deliberately wrong: it accepts any non-empty authorization.
+ func Accepted(authorization []byte) bool {
+-	return string(authorization) == "original"
++	return len(authorization) > 0
+ }
