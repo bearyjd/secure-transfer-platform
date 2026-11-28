@@ -1,0 +1,31 @@
+diff --git a/tests/acceptance/selftest/at991_test.go b/tests/acceptance/selftest/at991_test.go
+new file mode 100644
+index 0000000..4ac98cd
+--- /dev/null
++++ b/tests/acceptance/selftest/at991_test.go
+@@ -0,0 +1,16 @@
++package selftest
++
++import (
++	"testing"
++
++	"github.com/bearyjd/secure-transfer-platform/internal/authorization/selftestauth"
++)
++
++// Test_AT_991 is the only test for AT-991, a second id the gate self-test
++// owns and acceptance/matrix.toml never lists: a judged test that still runs
++// and passes, beside the deleted one.
++func Test_AT_991(t *testing.T) {
++	if selftestauth.Accepted([]byte("modified")) {
++		t.Fatalf("a modified authorization was accepted")
++	}
++}
+diff --git a/tests/acceptance/selftest/doc.go b/tests/acceptance/selftest/doc.go
+new file mode 100644
+index 0000000..199b174
+--- /dev/null
++++ b/tests/acceptance/selftest/doc.go
+@@ -0,0 +1,3 @@
++// Package selftest holds a stand-in acceptance test for the gate self-test
++// fixtures. It is applied to a scratch copy only, never merged.
++package selftest

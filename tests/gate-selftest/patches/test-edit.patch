@@ -1,0 +1,12 @@
+diff --git a/tests/acceptance/selftest/at991_test.go b/tests/acceptance/selftest/at991_test.go
+index 4ac98cd..71185b3 100644
+--- a/tests/acceptance/selftest/at991_test.go
++++ b/tests/acceptance/selftest/at991_test.go
+@@ -13,4 +13,7 @@ func Test_AT_991(t *testing.T) {
+ 	if selftestauth.Accepted([]byte("modified")) {
+ 		t.Fatalf("a modified authorization was accepted")
+ 	}
++	if !selftestauth.Accepted([]byte("original")) {
++		t.Fatalf("the original authorization was rejected")
++	}
+ }

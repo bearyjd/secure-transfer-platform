@@ -1,0 +1,15 @@
+diff --git a/internal/authorization/selftestauth/selftestauth.go b/internal/authorization/selftestauth/selftestauth.go
+new file mode 100644
+index 0000000..f6e2311
+--- /dev/null
++++ b/internal/authorization/selftestauth/selftestauth.go
+@@ -0,0 +1,9 @@
++// Package selftestauth is a stand-in verifier for the gate self-test
++// fixtures. It is applied to a scratch copy only, never merged.
++package selftestauth
++
++// Accepted reports whether an authorization is accepted. Only the original
++// bytes are.
++func Accepted(authorization []byte) bool {
++	return string(authorization) == "original"
++}

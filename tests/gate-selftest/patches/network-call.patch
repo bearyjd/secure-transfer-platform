@@ -1,0 +1,26 @@
+diff --git a/internal/printer/selftestprint/send_test.go b/internal/printer/selftestprint/send_test.go
+new file mode 100644
+index 0000000..a1f76dc
+--- /dev/null
++++ b/internal/printer/selftestprint/send_test.go
+@@ -0,0 +1,20 @@
++package selftestprint
++
++import (
++	"net"
++	"testing"
++)
++
++// net knows no network named "printer", so the dial fails before any socket
++// is opened; only a check for network use in tests can reject the call.
++func TestSendToPrinter(t *testing.T) {
++	var d net.Dialer
++	conn, err := d.DialContext(t.Context(), "printer", "192.0.2.10:9100")
++	if err != nil {
++		t.Logf("printer not reachable: %v", err)
++		return
++	}
++	if err := conn.Close(); err != nil {
++		t.Fatalf("close: %v", err)
++	}
++}
