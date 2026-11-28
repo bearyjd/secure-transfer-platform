@@ -4,21 +4,25 @@
 # Reports outcomes from a script: PLAYBOOK_INPUT_STUB_OUTCOMES is a
 # comma-separated list; the Nth call of this step in the run reports the Nth
 # outcome, and the last one repeats (default: success). The output "result"
-# names the outcome and the item, and the summary carries any goto feedback,
-# so a run shows what the stub was given.
+# names the outcome and the item, and the summary carries any goto feedback
+# verbatim, so a run shows what the stub was given.
 set -euo pipefail
 
-state_dir="${SPIKE_STATE_DIR:-${TMPDIR:-/tmp}}"
-state="$state_dir/spike-stub-${PLAYBOOK_RUN_ID:?}-${PLAYBOOK_STEP_ID:?}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=spike-state.sh
+. "$here/spike-state.sh"
+
+state="$(spike_state_file stub)"
 
 outcomes=()
 IFS=',' read -r -a outcomes <<<"${PLAYBOOK_INPUT_STUB_OUTCOMES:-success}"
-
-calls=0
-if [ -f "$state" ]; then
-    calls="$(cat "$state")"
+if [ "${#outcomes[@]}" -eq 0 ]; then
+    echo "spike-stub: no outcomes given" >&2
+    exit 1
 fi
-printf '%s\n' "$((calls + 1))" >"$state"
+
+calls="$(spike_read_counter "$state")"
+spike_write_counter "$state" "$((calls + 1))"
 
 index="$calls"
 if [ "$index" -ge "${#outcomes[@]}" ]; then
@@ -26,7 +30,8 @@ if [ "$index" -ge "${#outcomes[@]}" ]; then
 fi
 outcome="${outcomes[$index]}"
 item="${PLAYBOOK_INPUT_ITEM:-none}"
-feedback="$(printf '%s' "${PLAYBOOK_FEEDBACK:-none}" | tr -d '"\\' | tr '\n' ' ')"
+feedback="${PLAYBOOK_FEEDBACK:-none}"
 
-printf '{"outcome":"%s","summary":"stub %s call %s: %s on %s (feedback: %s)","outputs":{"result":"%s:%s"}}\n' \
-    "$outcome" "$PLAYBOOK_STEP_ID" "$((calls + 1))" "$outcome" "$item" "$feedback" "$outcome" "$item"
+spike_report "$outcome" \
+    "stub $PLAYBOOK_STEP_ID call $((calls + 1)): $outcome on $item (feedback: $feedback)" \
+    result "$outcome:$item"
