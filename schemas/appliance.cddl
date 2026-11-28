@@ -1,0 +1,38 @@
+; Record 10: appliance identity and configuration. Unsigned; installed with
+; the appliance image. Public keys only: there is no field for a private key.
+; Read with common.cddl. Rules: docs/PROTOCOL.md, "10. Appliance identity and configuration".
+
+appliance = {                ; at most 65536 bytes in total
+  0 => type-appliance,
+  1 => schema-version,
+  2 => appliance-id,         ; appliance_id
+  3 => role,                 ; role
+  4 => environment,          ; environment
+  5 => size,                 ; max_package_size
+  6 => [0*16 key-entry],     ; keys: this appliance's own public keys
+  7 => [0*64 trust-entry],   ; trusted: other parties' public keys this appliance accepts
+  8 => time,                 ; issued_at
+}
+
+key-entry = {
+  1 => purpose,
+  2 => alg,
+  3 => kid,          ; must equal the first 16 bytes of SHA-256(public_key)
+  4 => public-key,
+}
+
+trust-entry = {
+  1 => appliance-id, ; the appliance, or key holder, the key belongs to
+  2 => purpose,
+  3 => alg,
+  4 => kid,          ; must equal the first 16 bytes of SHA-256(public_key)
+  5 => public-key,
+}
+
+role        = "CONTROL" / "SOURCE" / "HIGH-GATEWAY" / "LOW-GATEWAY" / "HIGH-DROP" / "LOW-DROP"
+environment = "development" / "test" / "production"
+alg         = "ed25519" / "x25519"
+
+; ed25519: the five signing purposes. x25519: the two recipient purposes.
+purpose = "authorization-signing" / "manifest-signing" / "receipt-signing-high" /
+          "receipt-signing-low" / "promotion-signing" / "recipient-high" / "recipient-low"

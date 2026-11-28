@@ -1,0 +1,14 @@
+; Sealed package contents: the plaintext of a package's ciphertext. Only a
+; holder of a recipient private key ever sees it. It is part of record 4,
+; not an eleventh record, and has its own type code so it cannot be
+; mistaken for any other map.
+; Read with common.cddl and authorization.cddl.
+; Rules: docs/PROTOCOL.md, "4a. Sealed package contents".
+
+sealed = {                     ; at most max-package bytes in total
+  0 => type-sealed,
+  1 => schema-version,
+  2 => signed-authorization,   ; authorization, embedded as a COSE_Sign1 item
+  3 => digest,                 ; content_digest: SHA-256 of content
+  4 => bstr .size size,        ; content: the collected file, opaque bytes
+}

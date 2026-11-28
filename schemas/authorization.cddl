@@ -1,0 +1,17 @@
+; Record 1: transfer authorization. Signed by CONTROL (purpose authorization-signing).
+; Carried in the QR label, and again inside the sealed package contents.
+; Read with common.cddl. Rules: docs/PROTOCOL.md, "1. Transfer authorization".
+
+signed-authorization = signed<authorization>   ; at most 1024 bytes in total
+
+authorization = {
+  0 => type-authorization,
+  1 => schema-version,
+  2 => uuid7,          ; transfer_id
+  3 => appliance-id,   ; issuer; must be the appliance the signing key belongs to
+  4 => time,           ; issued_at
+  5 => time,           ; expires_at; must be after issued_at
+  6 => route,          ; route: the destination, explicitly signed
+  7 => provenance,     ; provenance (see provenance.cddl)
+  ? 8 => operator-id,  ; operator
+}

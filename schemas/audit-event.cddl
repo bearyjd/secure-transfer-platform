@@ -1,0 +1,31 @@
+; Record 9: audit event. Unsigned; one per line of an appliance's
+; append-only audit store. Fixed fields only: no free text.
+; Read with common.cddl. Rules: docs/PROTOCOL.md, "9. Audit event".
+
+audit-event = {
+  0 => type-audit-event,
+  1 => schema-version,
+  2 => uuid7,            ; event_id
+  3 => appliance-id,     ; appliance that recorded the event
+  4 => 0..max-uint53,    ; sequence: per appliance, increasing by one
+  5 => time,             ; occurred_at
+  6 => event,            ; event
+  7 => evidence,         ; evidence
+  ? 8 => uuid7,          ; transfer_id; required when AUTHENTICATED
+  ? 9 => digest,         ; evidence_digest; present exactly when AUTHENTICATED
+  ? 10 => reason-code,   ; reason
+}
+
+; LOCAL: this appliance observed it. AUTHENTICATED: this appliance verified a
+; signed record, whose digest is evidence_digest.
+evidence = "LOCAL" / "AUTHENTICATED"
+
+; HIGH_COLLECTION_VERIFIED and ACCOUNTABILITY_COMPLETE must be AUTHENTICATED.
+event = "AUTHORIZATION_CREATED" / "LABEL_PRINTED" / "AUTHORIZATION_VALIDATED" /
+        "DATA_ASSOCIATED" / "SOURCE_PROCESSING_COMPLETE" / "PACKAGE_ENCRYPTED" /
+        "CDS_SUBMITTED" / "LOCAL_TRANSMISSION_COMPLETE" / "GATEWAY_RECEIVED" /
+        "CLOUD_RECEIVED" / "CIPHERTEXT_INTEGRITY_VERIFIED" / "LOW_PROMOTION_PENDING" /
+        "LOW_PROMOTION_VALIDATED" / "HIGH_COLLECTION_VERIFIED" / "ACCOUNTABILITY_COMPLETE" /
+        "AUTHORIZATION_EXPIRED" / "AUTHORIZATION_REJECTED" / "WRONG_ROUTE" / "DUPLICATE" /
+        "INCOMPLETE" / "QUARANTINED" / "DELIVERY_PENDING" / "PROMOTION_FAILED" /
+        "RECEIPT_INVALID" / "TRANSFER_FAILED"
