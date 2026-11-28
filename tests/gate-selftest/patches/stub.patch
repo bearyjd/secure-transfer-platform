@@ -1,0 +1,15 @@
+diff --git a/internal/authorization/authorization.go b/internal/authorization/authorization.go
+new file mode 100644
+index 0000000..88a52cc
+--- /dev/null
++++ b/internal/authorization/authorization.go
+@@ -0,0 +1,9 @@
++// Package authorization is a stand-in verifier for the gate self-test
++// fixtures. It is applied to a scratch copy only, never merged.
++package authorization
++
++// Accepted reports whether an authorization is accepted. Only the original
++// bytes are.
++func Accepted(authorization []byte) bool {
++	return string(authorization) == "original"
++}

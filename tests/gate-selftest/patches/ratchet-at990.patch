@@ -1,6 +1,0 @@
-diff --git a/acceptance/passing.txt b/acceptance/passing.txt
---- a/acceptance/passing.txt
-+++ b/acceptance/passing.txt
-@@ -1 +1,2 @@
- AT-02
-+AT-990

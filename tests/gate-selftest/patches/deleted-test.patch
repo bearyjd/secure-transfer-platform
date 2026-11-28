@@ -1,6 +1,6 @@
 diff --git a/tests/acceptance/selftest/synthetic/at990_test.go b/tests/acceptance/selftest/synthetic/at990_test.go
 deleted file mode 100644
-index dd848f9..0000000
+index 6cdfc22..0000000
 --- a/tests/acceptance/selftest/synthetic/at990_test.go
 +++ /dev/null
 @@ -1,16 +0,0 @@
@@ -13,10 +13,10 @@ index dd848f9..0000000
 -)
 -
 -// Test_AT_990 is the only test for AT-990, an id the gate self-test owns and
--// acceptance/matrix.toml never lists. Its deletion cannot be hidden by a test
--// of the same name in another package.
+-// acceptance/matrix.toml never lists, so no real test can stand in for it or
+-// hide its deletion.
 -func Test_AT_990(t *testing.T) {
--	if !authorization.Accepted([]byte("original")) {
--		t.Fatalf("the original authorization was rejected")
+-	if authorization.Accepted([]byte("modified")) {
+-		t.Fatalf("a modified authorization was accepted")
 -	}
 -}

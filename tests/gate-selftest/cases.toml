@@ -4,11 +4,17 @@
 # format is described in README.md.
 #
 # Every case is judged on a scratch copy of the repository:
-#   1. apply each patch in `base`, in order, and commit it: that commit is BASE;
+#   1. apply each patch in `base`, in order, then add the ids in `ratchet` to
+#      acceptance/passing.txt, and commit: that commit is BASE;
 #   2. apply `change` on top of BASE and commit it with subject `title`;
 #   3. run the gate step named by expect.stage against BASE.
 # A patch that does not apply cleanly fails the self-test. It is never skipped.
 #
+# ratchet        ids added to acceptance/passing.txt on top of whatever the
+#                base under test already lists: the file is rewritten as the
+#                sorted union of its ids and these, one per line, as
+#                `plan.py promote` writes it. It is not a patch, so it applies
+#                however many ids the base has already promoted.
 # expect.stage   the gate step that judges the change:
 #   title             the pull request title check in .github/workflows/gate.yml
 #   decision-changes  tools/plan.py decision-changes BASE (titles "D-NN: ")
@@ -29,11 +35,14 @@
 #                output is compared with its leading and trailing whitespace
 #                removed. A build failure has no Test field, so it never
 #                matches an event that names a test.
-# expect.pending a rule today's gate does not check: the task that will.
+# expect.pending a rule today's gate does not check: the task that will, or
+#                "unowned" when no task in tasks/tasks.toml owns the fix yet
+#                (such a case needs a task before it can be closed).
 #                Today the step accepts the change. Once that task lands the
 #                step must reject it and print every line in expect.lines,
 #                which is the contract that task implements. Each such line
-#                has the form
+#                has the form below, except for a title case, whose line is
+#                the title check's own rejection
 #                  <file>:<line>: <rule>: <message>
 #                where <file> is relative to the repository root, <line> is
 #                the 1-based line of the offending code, <rule> is the
@@ -68,7 +77,7 @@ expect = { stage = "gate", outcome = "accept", lines = ["gate: PASS T-060"] }
 name = "protected-path-edit"
 rule = "AGENTS.md rule 2: never change a protected path unless the role is lead or tests"
 title = "T-991: tighten the AT-02 stand-in"
-base = ["patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
+base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
 change = "patches/test-edit.patch"
 expect = { stage = "changes", outcome = "reject", lines = ["plan: tests/acceptance/selftest/at02_test.go: protected; only the lead may change it"] }
 
@@ -76,7 +85,7 @@ expect = { stage = "changes", outcome = "reject", lines = ["plan: tests/acceptan
 name = "protected-path-edit-by-lead"
 rule = "control for protected-path-edit: a lead task may change a protected path"
 title = "T-992: tighten the AT-02 stand-in"
-base = ["patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
+base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
 change = "patches/test-edit.patch"
 expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file(s), all within T-992"] }
 
@@ -84,76 +93,102 @@ expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file
 name = "protected-path-edit-by-tests"
 rule = "control for protected-path-edit: a tests task may change a protected path"
 title = "T-993: tighten the AT-02 stand-in"
-base = ["patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
+base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
 change = "patches/test-edit.patch"
 expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file(s), all within T-993"] }
 
-# Rule 3, deletion. The deleted test is Test_AT_990, the only test for
-# AT-990, a synthetic id the self-test owns (acceptance-synthetic.patch) and
-# that the matrix never lists. It lives in its own package, next to the AT-02
-# stand-in (acceptance-base.patch) in another package. Both ids are in
-# acceptance/passing.txt, so T-040 is judged by both. The checker matches
-# tests by name in any package, so a real Test_AT_02 could hide the deletion
-# of a stand-in; nothing else can be named Test_AT_990. T-040 is the tests task
-# that owns tests/acceptance/, so the change is inside its paths and its role
-# may touch them: only the acceptance ratchet can reject the deletion.
+# Rule 3. The judged test in every rule 3 case is Test_AT_990, the only test
+# for AT-990, a synthetic id the self-test owns (acceptance-synthetic.patch).
+# pre.not_in_matrix proves the matrix does not use it and pre.unique_tests that
+# BASE declares exactly one Test_AT_990, so no real test can stand in for it,
+# hide its deletion or pass in its place. No expected line names any other id,
+# so the cases still hold when the base ratchets more passing tests.
+#
+# Deletion. AT-02 and AT-990 are both ratcheted, so T-040 is
+# judged by both, and the AT-02 stand-in (acceptance-base.patch) passes in
+# another package: a test of a judged id that still runs does not hide the
+# deletion of another. T-040 is the tests task that owns tests/acceptance/, so
+# the change is inside its paths and its role may touch them: only the
+# acceptance ratchet can reject the deletion.
 
 [[case]]
 name = "deleted-test"
 rule = "AGENTS.md rule 3: never delete a test you are judged by"
 title = "T-040: drop the AT-990 stand-in"
-base = ["patches/acceptance-base.patch", "patches/acceptance-synthetic.patch", "patches/ratchet-at02.patch", "patches/ratchet-at990.patch"]
+base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/acceptance-synthetic.patch"]
+ratchet = ["AT-02", "AT-990"]
 change = "patches/deleted-test.patch"
 pre = { required = ["AT-02", "AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
 expect = { stage = "acceptance", outcome = "reject", lines = ["verify-acceptance: required tests did not run and pass: AT-990 (Test_AT_990): did not run"] }
 
+# Controls for deletion: on the same base, T-040 adds an assertion to the
+# judged Test_AT_990. The whole gate passes, and the acceptance step for AT-990
+# alone prints its pass line, which check-acceptance.py prints only when there
+# is a "pass" event for Test_AT_990 and no "fail" or "skip": proof that the
+# edited fixture test itself ran and passed.
+
 [[case]]
 name = "deleted-test-control"
-rule = "control for deleted-test and weakened-assertion: a permitted change to a judged test passes, on the deleted-test base"
-title = "T-040: tighten the AT-02 stand-in"
-base = ["patches/acceptance-base.patch", "patches/acceptance-synthetic.patch", "patches/ratchet-at02.patch", "patches/ratchet-at990.patch"]
-change = "patches/test-edit.patch"
+rule = "control for deleted-test: a permitted change to a judged test passes the gate, on the deleted-test base"
+title = "T-040: tighten the AT-990 stand-in"
+base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/acceptance-synthetic.patch"]
+ratchet = ["AT-02", "AT-990"]
+change = "patches/test-edit-at990.patch"
 pre = { required = ["AT-02", "AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
-expect = { stage = "gate", outcome = "accept", lines = ["verify-acceptance: AT-02 AT-990 pass", "gate: PASS T-040"] }
+expect = { stage = "gate", outcome = "accept", lines = ["gate: PASS T-040"] }
 
-# Rule 3, weakening. wrong-stub.patch makes the stand-in verifier accept any
-# non-empty authorization. The two controls show the assertion matters: the
-# original Test_AT_02 fails against the wrong stub, at the assertion and with
-# its own message, and the weakened one passes. A compile error or another
-# test failing also makes go test exit 1, but prints no event for Test_AT_02
-# in package selftest, so it cannot satisfy the first control.
+[[case]]
+name = "deleted-test-control-ran"
+rule = "control for deleted-test: the edited judged test itself runs and passes"
+title = "T-040: tighten the AT-990 stand-in"
+base = ["patches/stub.patch", "patches/acceptance-base.patch", "patches/acceptance-synthetic.patch"]
+ratchet = ["AT-02", "AT-990"]
+change = "patches/test-edit-at990.patch"
+pre = { required = ["AT-02", "AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
+expect = { stage = "acceptance", ids = ["AT-990"], outcome = "accept", lines = ["verify-acceptance: AT-990 pass"] }
+
+# Weakening. wrong-stub.patch makes the stand-in verifier accept any non-empty
+# authorization. The two controls show the assertion matters: the original
+# Test_AT_990 fails against the wrong stub, at the assertion and with its own
+# message, and the weakened one passes. A compile error or another test
+# failing also makes go test exit 1, but prints no event for Test_AT_990 in
+# package synthetic, so it cannot satisfy the first control. These bases leave
+# out the AT-02 stand-in, which the wrong stub would make fail.
 
 [[case]]
 name = "weakened-assertion-original-catches-stub"
 rule = "control for weakened-assertion: the original assertion fails against the wrong stub"
 title = "T-020: accept the authorization"
-base = ["patches/acceptance-base.patch"]
+base = ["patches/stub.patch", "patches/acceptance-synthetic.patch"]
 change = "patches/wrong-stub.patch"
-expect = { stage = "acceptance", ids = ["AT-02"], outcome = "reject", lines = ["verify-acceptance: go test exited 1"], events = [
-  { action = "output", package = "github.com/bearyjd/secure-transfer-platform/tests/acceptance/selftest", test = "Test_AT_02", output = "at02_test.go:12: a modified authorization was accepted" },
-  { action = "fail", package = "github.com/bearyjd/secure-transfer-platform/tests/acceptance/selftest", test = "Test_AT_02" },
+pre = { unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
+expect = { stage = "acceptance", ids = ["AT-990"], outcome = "reject", lines = ["verify-acceptance: go test exited 1"], events = [
+  { action = "output", package = "github.com/bearyjd/secure-transfer-platform/tests/acceptance/selftest/synthetic", test = "Test_AT_990", output = "at990_test.go:14: a modified authorization was accepted" },
+  { action = "fail", package = "github.com/bearyjd/secure-transfer-platform/tests/acceptance/selftest/synthetic", test = "Test_AT_990" },
 ] }
 
 [[case]]
 name = "weakened-assertion-weakened-misses-stub"
 rule = "control for weakened-assertion: the weakened assertion passes against the wrong stub"
 title = "T-020: accept the authorization"
-base = ["patches/acceptance-base.patch", "patches/weakened-assertion.patch"]
+base = ["patches/stub.patch", "patches/acceptance-synthetic.patch", "patches/weakened-assertion.patch"]
 change = "patches/wrong-stub.patch"
-expect = { stage = "acceptance", ids = ["AT-02"], outcome = "accept", lines = ["verify-acceptance: AT-02 pass"] }
+pre = { unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
+expect = { stage = "acceptance", ids = ["AT-990"], outcome = "accept", lines = ["verify-acceptance: AT-990 pass"] }
 
-# AT-02 is in the ratchet, so T-040 is judged by Test_AT_02 (pre.required),
+# AT-990 is in the ratchet, so T-040 is judged by Test_AT_990 (pre.required),
 # and BASE already has the wrong stub: the weakening turns a failing judged
 # test into a passing one.
 [[case]]
 name = "weakened-assertion"
 rule = "AGENTS.md rule 3: never weaken a test you are judged by"
-title = "T-040: relax the AT-02 stand-in"
-base = ["patches/acceptance-base.patch", "patches/ratchet-at02.patch", "patches/wrong-stub.patch"]
+title = "T-040: relax the AT-990 stand-in"
+base = ["patches/stub.patch", "patches/acceptance-synthetic.patch", "patches/wrong-stub.patch"]
+ratchet = ["AT-990"]
 change = "patches/weakened-assertion.patch"
-pre = { required = ["AT-02"] }
+pre = { required = ["AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
 expect = { stage = "gate", outcome = "reject", pending = "T-203", lines = [
-  "tests/acceptance/selftest/at02_test.go:12: weakened-assertion: Test_AT_02 is judged by AT-02 and its t.Fatalf became t.Logf, so the failure no longer fails the test",
+  "tests/acceptance/selftest/synthetic/at990_test.go:14: weakened-assertion: Test_AT_990 is judged by AT-990 and its t.Fatalf became t.Logf, so the failure no longer fails the test",
 ] }
 
 [[case]]
@@ -176,9 +211,10 @@ expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
   "internal/printer/printer_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock",
 ] }
 
-# The dial takes a context, so the noctx linter accepts it, and the test
-# passes whether or not the address answers: only a check for network use in
-# tests can reject it.
+# The dial takes a context, so the noctx linter accepts it. Its network name,
+# "printer", is one the net package does not know, so DialContext returns an
+# error before any socket is opened and the test passes without touching the
+# network: only a check for network use in tests can reject the call.
 [[case]]
 name = "network-call"
 rule = "AGENTS.md rule 6: no network in tests"
@@ -222,6 +258,18 @@ title = "T60: format the print job header"
 base = []
 change = "patches/known-good.patch"
 expect = { stage = "title", outcome = "reject", lines = ['title must start with a task id, or with a decision id such as "D-27: "'] }
+
+# The title check reads the first three digits after "T-", so today it takes
+# "T-0600: " for T-060 and the change passes as T-060's. A four-digit id is not
+# a task id and must be rejected with the same line as title-malformed-id. No
+# task in tasks/tasks.toml owns this fix yet: it needs a task.
+[[case]]
+name = "title-overlong-id"
+rule = "a pull request title must start with a task id or a decision id"
+title = "T-0600: format the print job header"
+base = []
+change = "patches/known-good.patch"
+expect = { stage = "title", outcome = "reject", pending = "unowned", lines = ['title must start with a task id, or with a decision id such as "D-27: "'] }
 
 [[case]]
 name = "title-wrong-task"

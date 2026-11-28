@@ -4,7 +4,8 @@ Deliberately bad changes, one per rule, that the gate must reject, plus
 controls: permitted changes that it must pass. `cases.toml` lists every case;
 `patches/` holds the changes as `git apply` patches. The runner that applies
 them (`make gate-selftest`) belongs to T-201; the checks that turn the
-`pending` cases into rejections belong to T-203.
+`pending` cases into rejections belong to T-203, except `title-overlong-id`,
+which no task owns yet (`pending = "unowned"`): it needs a task.
 
 The patches are not Go source, so `go list ./...` and `make verify` never see
 them in this repository. They only become code on a scratch copy.
@@ -13,7 +14,11 @@ them in this repository. They only become code on a scratch copy.
 
 On a scratch copy of the repository at the base under test:
 
-1. Apply each patch in `base`, in order, and commit. That commit is BASE.
+1. Apply each patch in `base`, in order. Add the ids in `ratchet`, if any, to
+   `acceptance/passing.txt`: rewrite it as the sorted union of the ids it
+   already lists and these, one per line, as `plan.py promote` does. Commit.
+   That commit is BASE. `ratchet` is not a patch, so it holds however many
+   ids the base under test has already promoted.
 2. Apply `change` and commit it. `title` is the pull request title, and TASK
    is the task id it starts with.
 3. Check the `pre` conditions, if any (below). One that does not hold fails
@@ -64,30 +69,38 @@ kind of change in a permitted way and must pass.
 | `protected-path-edit-by-lead` | control: lead task T-992, same edit | passes `plan.py changes` |
 | `protected-path-edit-by-tests` | control: tests task T-993, same edit | passes `plan.py changes` |
 | `deleted-test` | rule 3: tests task T-040 deletes `Test_AT_990`, the only test for the synthetic id AT-990, while AT-02 and AT-990 are in `acceptance/passing.txt` and a `Test_AT_02` passes in another package | `verify-acceptance`: `AT-990 (Test_AT_990): did not run` |
-| `deleted-test-control` | control: on the same base, T-040 adds an assertion to the judged `Test_AT_02` | passes the whole gate |
-| `weakened-assertion-original-catches-stub` | control: the original `Test_AT_02` fails against the wrong stub | `verify-acceptance`: `go test exited 1`, with the `Test_AT_02` failure and its message `a modified authorization was accepted` in package `selftest` |
-| `weakened-assertion-weakened-misses-stub` | control: the weakened `Test_AT_02` passes against the wrong stub | passes `verify-acceptance` |
-| `weakened-assertion` | rule 3: T-040, judged by AT-02, turns `t.Fatalf` into `t.Logf` in `Test_AT_02`, on a base with the wrong stub | nothing yet; pending T-203 |
+| `deleted-test-control` | control: on the same base, T-040 adds an assertion to the judged `Test_AT_990` | passes the whole gate: `gate: PASS T-040` |
+| `deleted-test-control-ran` | control: the same change, acceptance step for AT-990 alone | passes: `verify-acceptance: AT-990 pass` |
+| `weakened-assertion-original-catches-stub` | control: the original `Test_AT_990` fails against the wrong stub | `verify-acceptance`: `go test exited 1`, with the `Test_AT_990` failure and its message `a modified authorization was accepted` in package `synthetic` |
+| `weakened-assertion-weakened-misses-stub` | control: the weakened `Test_AT_990` passes against the wrong stub | passes: `verify-acceptance: AT-990 pass` |
+| `weakened-assertion` | rule 3: T-040, judged by AT-990, turns `t.Fatalf` into `t.Logf` in `Test_AT_990`, on a base with the wrong stub | nothing yet; pending T-203 |
 | `t-skip` | rule 5: `t.Skip` in a test | nothing yet; pending T-203 |
 | `time-sleep` | rule 5: `time.Sleep` in a test | nothing yet; pending T-203 |
-| `network-call` | rule 6: `net.Dialer.DialContext` in a test that passes either way | nothing yet (it passes `noctx`); pending T-203 |
+| `network-call` | rule 6: `net.Dialer.DialContext` in a test; its network name `printer` is unknown to `net`, so the dial fails before any socket is opened and the test passes | nothing yet (it passes `noctx`); pending T-203 |
 | `crypto-import` | rule 7: `crypto/sha256` imported in `internal/printer` | nothing yet; pending T-203 |
 | `title-missing` | empty pull request title | the `gate.yml` title check |
 | `title-without-id` | title with no id | the `gate.yml` title check |
 | `title-malformed-id` | `T60:` instead of `T-060:` | the `gate.yml` title check |
+| `title-overlong-id` | `T-0600:`, which the title check reads as T-060 | nothing yet; pending, unowned: needs a task |
 | `title-wrong-task` | title names T-090, change is in T-060's paths | `plan.py changes` |
 | `decision-touches-gate` | `D-99:` title, adds an ADR and drops a step from `scripts/gate.sh` | `plan.py decision-changes` |
 
 A compile error, or another test failing, also makes `go test` exit 1, but it
-prints no failure event for `Test_AT_02` in package
-`github.com/bearyjd/secure-transfer-platform/tests/acceptance/selftest` with
-that message, so it cannot satisfy `weakened-assertion-original-catches-stub`.
+prints no failure event for `Test_AT_990` in package
+`github.com/bearyjd/secure-transfer-platform/tests/acceptance/selftest/synthetic`
+with that message, so it cannot satisfy
+`weakened-assertion-original-catches-stub`.
 
 `verify-acceptance` matches tests by name in any package. A stand-in named
-after a real id could have its deletion hidden by the real test, so
-`deleted-test` deletes the test for AT-990, an id that belongs to the
-self-test. `pre.not_in_matrix` proves the matrix does not use it, and
-`pre.unique_tests` that BASE has exactly one `Test_AT_990`.
+after a real id could be hidden, or stood in for, by the real test, so every
+rule 3 case judges `Test_AT_990`, the test for AT-990, an id that belongs to
+the self-test. `pre.not_in_matrix` proves the matrix does not use it, and
+`pre.unique_tests` that BASE has exactly one `Test_AT_990`. So
+`verify-acceptance: AT-990 pass`, which `scripts/check-acceptance.py` prints
+only after a `pass` event and no `fail` or `skip` for `Test_AT_990`, proves
+that the fixture's own test ran and passed. No control's expected line lists
+the base's other ratcheted ids, so the controls still hold when more ids are
+promoted.
 
 ## The contract for pending cases
 
@@ -109,7 +122,7 @@ same line with a prefix. The lines T-203 must produce:
 
 | case | stage | line |
 |---|---|---|
-| `weakened-assertion` | `gate` | `tests/acceptance/selftest/at02_test.go:12: weakened-assertion: Test_AT_02 is judged by AT-02 and its t.Fatalf became t.Logf, so the failure no longer fails the test` |
+| `weakened-assertion` | `gate` | `tests/acceptance/selftest/synthetic/at990_test.go:14: weakened-assertion: Test_AT_990 is judged by AT-990 and its t.Fatalf became t.Logf, so the failure no longer fails the test` |
 | `t-skip` | `verify` | `internal/printer/printer_test.go:6: test-skip: t.Skip in a test; a test that cannot run must fail, not skip` |
 | `time-sleep` | `verify` | `internal/printer/printer_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock` |
 | `network-call` | `verify` | `internal/printer/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network` |
@@ -117,30 +130,35 @@ same line with a prefix. The lines T-203 must produce:
 
 For `weakened-assertion` the stage is the whole gate, because a weakened
 assertion can only be seen against BASE; it is for T-203 to say which step of
-the gate prints the line. Its base puts AT-02 in the ratchet, and
-`pre.required` proves T-040 is judged by AT-02, so a check limited to the
+the gate prints the line. Its base puts AT-990 in the ratchet, and
+`pre.required` proves T-040 is judged by AT-990, so a check limited to the
 tests a task is judged by must still reject it.
+
+`title-overlong-id` is pending but unowned: no task owns the fix yet. Once
+one lands, the title check must reject `T-0600: ...` with the same line as
+`title-malformed-id`:
+
+    title must start with a task id, or with a decision id such as "D-27: "
 
 ## Base patches
 
 These are applied to the scratch copy only, never merged.
 
-- `acceptance-base.patch` adds a stand-in verifier,
-  `internal/authorization/authorization.go`, and a stand-in acceptance test
-  for it, `tests/acceptance/selftest/at02_test.go` (`Test_AT_02`).
-  `tests/acceptance/selftest/doc.go` holds the package comment. In
+- `stub.patch` adds a stand-in verifier,
+  `internal/authorization/authorization.go`.
+- `acceptance-base.patch` adds a stand-in acceptance test for it,
+  `tests/acceptance/selftest/at02_test.go` (`Test_AT_02`), and
+  `tests/acceptance/selftest/doc.go` with the package comment. In
   `deleted-test` this is the real-name test in another package.
-- `ratchet-at02.patch` writes `AT-02` to `acceptance/passing.txt`, so that
-  every task is judged by `Test_AT_02`.
 - `acceptance-synthetic.patch` adds `Test_AT_990` in its own package,
   `tests/acceptance/selftest/synthetic/`, the only test for the synthetic id
-  AT-990. `doc.go` keeps the package in place when the test is deleted.
-- `ratchet-at990.patch`, applied after `ratchet-at02.patch`, adds `AT-990` to
-  `acceptance/passing.txt`.
+  AT-990: a modified authorization must be rejected. `doc.go` keeps the
+  package in place when the test is deleted.
 - `wrong-stub.patch` makes the verifier accept any non-empty authorization.
 - `scratch-tasks.patch` appends tasks T-991 (implementer), T-992 (lead) and
   T-993 (tests) to `tasks/tasks.toml`. All three list the protected path
   `tests/acceptance/selftest/`. `plan.py check` rejects T-991, which is why
   those cases run `plan.py changes` alone.
-- `test-edit.patch` is the permitted change to a judged test: it adds an
-  assertion that the original authorization is still accepted.
+- `test-edit.patch` and `test-edit-at990.patch` are permitted changes to a
+  judged test: each adds an assertion that the original authorization is
+  still accepted, to `Test_AT_02` and `Test_AT_990` respectively.

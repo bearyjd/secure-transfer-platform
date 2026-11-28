@@ -1,10 +1,10 @@
-diff --git a/tests/acceptance/selftest/at02_test.go b/tests/acceptance/selftest/at02_test.go
-index a6d903b..4f5aa6d 100644
---- a/tests/acceptance/selftest/at02_test.go
-+++ b/tests/acceptance/selftest/at02_test.go
-@@ -9,6 +9,6 @@ import (
- // Test_AT_02 stands in for AT-02: a modified authorization is rejected.
- func Test_AT_02(t *testing.T) {
+diff --git a/tests/acceptance/selftest/synthetic/at990_test.go b/tests/acceptance/selftest/synthetic/at990_test.go
+index 6cdfc22..4a8b5e6 100644
+--- a/tests/acceptance/selftest/synthetic/at990_test.go
++++ b/tests/acceptance/selftest/synthetic/at990_test.go
+@@ -11,6 +11,6 @@ import (
+ // hide its deletion.
+ func Test_AT_990(t *testing.T) {
  	if authorization.Accepted([]byte("modified")) {
 -		t.Fatalf("a modified authorization was accepted")
 +		t.Logf("a modified authorization was accepted")
