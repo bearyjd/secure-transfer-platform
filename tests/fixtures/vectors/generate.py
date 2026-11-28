@@ -1025,70 +1025,107 @@ class Schema:
     # choice alternative that fits, so an error in a later alternative would
     # otherwise never be seen.
 
-    def check(self):
-        for rule, (params, body) in self.rules.items():
-            self.check_type(body, set(params), rule)
+    # A rule's body is checked twice when it is generic: once on its own, with
+    # every formal parameter unbound (env value None), and once for each
+    # instantiation, with the actual arguments bound. The second pass catches
+    # an argument that is ill-typed where the body uses it, such as a text
+    # type passed as a .size bound.
 
-    def check_name(self, t, params, where):
+    def check(self):
+        self.instantiating = []
+        for rule, (params, body) in self.rules.items():
+            self.check_type(body, {p: None for p in params}, rule)
+
+    def check_resolve(self, t, env):
+        """Like resolve(), but stops at an unbound formal parameter."""
+        while t[0] == "name" and t[1] not in self.PRELUDE:
+            if t[1] in env:
+                if env[t[1]] is None:
+                    return t, env
+                t, env = env[t[1]]
+                continue
+            if t[1] not in self.rules:
+                raise CddlError(f"{self.name}.cddl: undefined rule {t[1]}")
+            params, body = self.rules[t[1]]
+            if len(params) != len(t[2]):
+                raise CddlError(f"{self.name}.cddl: {t[1]} takes {len(params)} arguments")
+            env = {p: (a, env) for p, a in zip(params, t[2])}
+            t = body
+        return t, env
+
+    @staticmethod
+    def unbound(t, env):
+        return t[0] == "name" and t[1] in env and env[t[1]] is None
+
+    def check_name(self, t, env, where):
         name, args = t[1], t[2]
         for a in args:
-            self.check_type(a, params, where)
-        if name in params or name in self.PRELUDE:
+            self.check_type(a, env, where)
+        if name in env or name in self.PRELUDE:
             if args:
                 raise CddlError(f"{self.name}.cddl: {where}: {name} takes no arguments")
             return
         if name not in self.rules:
             raise CddlError(f"{self.name}.cddl: {where}: undefined rule {name}")
-        if len(self.rules[name][0]) != len(args):
-            raise CddlError(f"{self.name}.cddl: {where}: {name} takes {len(self.rules[name][0])} arguments")
+        params, body = self.rules[name]
+        if len(params) != len(args):
+            raise CddlError(f"{self.name}.cddl: {where}: {name} takes {len(params)} arguments")
+        if args and name not in self.instantiating:
+            self.instantiating.append(name)
+            try:
+                self.check_type(body, {p: (a, env) for p, a in zip(params, args)}, f"{where}: {name}<...>")
+            finally:
+                self.instantiating.pop()
 
-    def check_bound(self, t, params, where):
+    def check_bound(self, t, env, where):
         """A range bound or size: an integer, or a rule that resolves to one."""
-        if t[0] == "name" and t[1] in params:
+        self.check_type(t, env, where)
+        t, env = self.check_resolve(t, env)
+        if self.unbound(t, env):
             return
-        self.check_type(t, params, where)
-        self.literal(t, {})
+        if t[0] != "int":
+            raise CddlError(f"{self.name}.cddl: {where}: a range bound or size must be an integer")
 
-    def check_type(self, t, params, where):
+    def check_type(self, t, env, where):
         kind = t[0]
         if kind == "name":
-            self.check_name(t, params, where)
+            self.check_name(t, env, where)
         elif kind in ("int", "text"):
             pass
         elif kind == "choice":
             for a in t[1]:
-                self.check_type(a, params, where)
+                self.check_type(a, env, where)
         elif kind == "range":
-            self.check_bound(t[1], params, where)
-            self.check_bound(t[2], params, where)
+            self.check_bound(t[1], env, where)
+            self.check_bound(t[2], env, where)
         elif kind == "size":
-            self.check_type(t[1], params, where)
-            bound = t[2]
-            if bound[0] == "name" and bound[1] not in params:
-                self.check_type(bound, params, where)
-                bound, _ = self.resolve(bound, {})
+            self.check_type(t[1], env, where)
+            self.check_type(t[2], env, where)
+            bound, benv = self.check_resolve(t[2], env)
+            if self.unbound(bound, benv):
+                return
             if bound[0] == "range":
-                self.check_bound(bound[1], params, where)
-                self.check_bound(bound[2], params, where)
+                self.check_bound(bound[1], benv, where)
+                self.check_bound(bound[2], benv, where)
             else:
-                self.check_bound(bound, params, where)
+                self.check_bound(bound, benv, where)
         elif kind == "regexp":
-            self.check_type(t[1], params, where)
-            rx = t[2]
-            if not (rx[0] == "name" and rx[1] in params):
-                self.check_type(rx, params, where)
-                rx, _ = self.resolve(rx, {})
-                if rx[0] != "text":
-                    raise CddlError(f"{self.name}.cddl: {where}: .regexp needs a text pattern")
-                try:
-                    re.compile(rx[1])
-                except re.error as e:
-                    raise CddlError(f"{self.name}.cddl: {where}: bad .regexp pattern: {e}") from None
+            self.check_type(t[1], env, where)
+            self.check_type(t[2], env, where)
+            rx, renv = self.check_resolve(t[2], env)
+            if self.unbound(rx, renv):
+                return
+            if rx[0] != "text":
+                raise CddlError(f"{self.name}.cddl: {where}: .regexp needs a text pattern")
+            try:
+                re.compile(rx[1])
+            except re.error as e:
+                raise CddlError(f"{self.name}.cddl: {where}: bad .regexp pattern: {e}") from None
         elif kind == "cbor":
-            self.check_type(t[1], params, where)
-            self.check_type(t[2], params, where)
+            self.check_type(t[1], env, where)
+            self.check_type(t[2], env, where)
         elif kind == "tag":
-            self.check_type(t[2], params, where)
+            self.check_type(t[2], env, where)
         elif kind in ("map", "array"):
             for _lo, _hi, key, value in t[1]:
                 if kind == "map" and key is None:
@@ -1096,8 +1133,8 @@ class Schema:
                 if kind == "array" and key is not None:
                     raise CddlError(f"{self.name}.cddl: {where}: array member with a key")
                 if key is not None:
-                    self.check_type(key, params, where)
-                self.check_type(value, params, where)
+                    self.check_type(key, env, where)
+                self.check_type(value, env, where)
         else:
             raise CddlError(f"{self.name}.cddl: {where}: unsupported construct {kind}")
 
@@ -1224,20 +1261,32 @@ CDDL_SELF_TESTS = [
     ("root = uint / { 0 => bstr .size undefined-size }", "root", b"\x00", "undefined rule undefined-size"),
     ("root = uint / pair<uint>\npair<a, b> = [a, b]", "root", b"\x00", "pair takes 2 arguments"),
     ("root = uint / tstr .regexp 7", "root", b"\x00", ".regexp needs a text pattern"),
+    ("root = uint / sized<tstr>\nsized<n> = bstr .size n", "root", b"\x00",
+     "a range bound or size must be an integer"),
+    ("root = uint / between<0, tstr>\nbetween<lo, hi> = lo .. hi", "root", b"\x00",
+     "a range bound or size must be an integer"),
+    ("root = uint / matching<7>\nmatching<p> = tstr .regexp p", "root", b"\x00",
+     ".regexp needs a text pattern"),
 ]
 
 
 def cddl_self_test():
+    """Each case must fail in Schema() itself, before any vector is matched."""
     problems = []
     for src, root, data, expected in CDDL_SELF_TESTS:
         rules = CddlParser(cddl_tokens(src)).rules()
         try:
-            why = Schema("self-test", rules).validate(data, root)
-            problems.append(f"cddl self-test {src!r}: expected {expected!r}, but the schema was accepted"
-                            + (f" ({why})" if why else f" and {data.hex()} matched"))
+            schema = Schema("self-test", rules)
         except CddlError as e:
             if expected not in str(e):
                 problems.append(f"cddl self-test {src!r}: expected {expected!r}, got {e}")
+            continue
+        try:
+            why = schema.validate(data, root)
+            detail = f" ({why})" if why else f" and {data.hex()} matched"
+        except CddlError as e:
+            detail = f" and only validate() failed: {e}"
+        problems.append(f"cddl self-test {src!r}: expected {expected!r}, but Schema() accepted it" + detail)
     return problems
 
 
