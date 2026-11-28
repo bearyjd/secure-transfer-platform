@@ -35,3 +35,4 @@ Agents never change a status. To propose a change, write
 | D-24 | Project and repository name | Open | `secure-transfer-platform` is a placeholder |
 | D-25 | License | Provisional | AGPL-3.0-or-later, as the handoff proposed; no LICENSE file added until confirmed |
 | D-26 | Retention, deletion and backup | Open | None defined; test environments are destroyed after each run |
+| D-27 | Vulnerability database snapshot for `make verify` | Decided | Latest snapshot, not pinned. The gate fails if the snapshot is more than 7 days old or dated in the future (`VULNDB_MAX_AGE_DAYS = 7`). Each run logs the snapshot's `fetched_at`, `db_modified` and `zip_sha256`. Answers `docs/requests/T-003.md`. |
