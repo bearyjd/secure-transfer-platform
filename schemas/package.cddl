@@ -4,7 +4,7 @@
 ; Read with common.cddl and manifest.cddl.
 ; Rules: docs/PROTOCOL.md, "4. Encrypted package descriptor".
 
-package = {                ; at most max-package bytes in total
+package = {                ; at most parser-ceiling bytes in total
   0 => type-package,
   1 => schema-version,
   2 => signed-manifest,    ; manifest, embedded as a COSE_Sign1 item (not wrapped in a bstr)

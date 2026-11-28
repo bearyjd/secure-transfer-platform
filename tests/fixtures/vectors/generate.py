@@ -39,7 +39,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 # --------------------------------------------------------------------------
 # Constants from docs/PROTOCOL.md
 
-MAX_PACKAGE = 67108864  # 64 MiB, the current value of D-08 (provisional)
+# The parser ceiling (PROTOCOL.md, "Parser ceiling and configured limit"). It is
+# not the configured flow max_size, which is policy and is not checked here.
+MAX_PACKAGE = 67108864
 MAX_TIME = 253402300799  # 9999-12-31T23:59:59Z
 MAX_UINT53 = 2**53 - 1
 MAX_DEPTH = 8
@@ -210,12 +212,13 @@ class Decoder:
         raise Reject("MALFORMED", f"reserved additional information {ai}")
 
     def item(self, depth):
-        if depth > MAX_DEPTH:
-            raise Reject("MALFORMED", "nesting too deep")
+        """Decode one item. depth is the number of arrays, maps and tags around it."""
         ib = self.take(1)[0]
         major, ai = ib >> 5, ib & 31
         if ib == 0xFF:
             raise Reject("MALFORMED", "unexpected break")
+        if major in (4, 5, 6) and depth >= MAX_DEPTH:
+            raise Reject("MALFORMED", f"more than {MAX_DEPTH} levels of arrays, maps and tags")
         if major == 7:
             if ai == 24:
                 if self.take(1)[0] < 32:
@@ -777,6 +780,356 @@ def verify(data, rtype, trust):
 
 
 # --------------------------------------------------------------------------
+# Promotion bundle (PROTOCOL.md, "8a. Promotion bundle checks")
+
+
+def mismatch(cond, why):
+    if cond:
+        raise Reject("BUNDLE_MISMATCH", why)
+
+
+def verify_bundle(package, low_receipt, promotion, local_id, trust):
+    """Steps P1 to P9. Returns the three verified maps."""
+    ctx = {"trust": trust}
+    pkg = decode(package, MAX_SIZE[T_PACKAGE])
+    PACKAGE(pkg, ctx)                                                     # P1
+    man = ctx["payloads"][T_MANIFEST]
+    manifest_digest = sha(enc(pkg[2]))
+    rc = verify(low_receipt, T_COLLECTION_RECEIPT, trust)                 # P2
+    pr = verify(promotion, T_PROMOTION, trust)                            # P3
+    mismatch(man[4] != "LOW", "the manifest's route is not LOW")          # P4
+    mismatch(rc[4] != "LOW", "the receipt is not a LOW collection")       # P5
+    mismatch(pr[4] != local_id, "the promotion is addressed to another appliance")  # P6
+    mismatch(not man[2] == rc[2] == pr[2], "transfer ids differ")         # P7
+    mismatch(pr[3] != rc[3], "the promoter is not the LOW receiver")
+    mismatch(rc[8] != manifest_digest, "receipt manifest_digest differs")  # P8
+    mismatch(rc[7] != man[5], "receipt authorization_digest differs")
+    mismatch(rc[9] != man[7], "receipt ciphertext_digest differs")
+    mismatch(pr[8] != manifest_digest, "promotion manifest_digest differs")
+    mismatch(pr[7] != man[5], "promotion authorization_digest differs")
+    mismatch(pr[9] != sha(low_receipt), "promotion low_receipt_digest differs")
+    if rc[11] == "QUARANTINED":                                           # P9
+        raise Reject("NOT_ELIGIBLE", "the LOW collection was quarantined")
+    return pkg, rc, pr
+
+
+# --------------------------------------------------------------------------
+# CDDL (RFC 8610), the subset schemas/ uses. --check validates every valid
+# vector against its schema with this, so a schema that no longer admits a
+# valid vector fails the check. Anything outside the subset is an error, never
+# a silent match.
+
+CDDL_DIR = HERE.parent.parent.parent / "schemas"
+
+# Each schema file is read with common.cddl and the files it names.
+CDDL_FILES = {
+    "authorization": ["provenance"],
+    "provenance": [],
+    "manifest": [],
+    "package": ["manifest"],
+    "sealed": ["authorization", "provenance"],
+    "submission": [],
+    "gateway-receipt": [],
+    "collection-receipt": [],
+    "promotion": [],
+    "audit-event": [],
+    "appliance": [],
+}
+
+# The rule a vector file's bytes must match.
+CDDL_ROOT = {
+    "authorization": "signed-authorization",
+    "manifest": "signed-manifest",
+    "collection-receipt": "signed-collection-receipt",
+    "promotion": "signed-promotion",
+}
+
+CDDL_TOKEN = re.compile(r"""
+    (?P<space>\s+|;[^\n]*)
+  | (?P<tag>\#6\.\d+)
+  | (?P<ctl>\.(?:size|regexp|cbor)\b)
+  | (?P<range>\.\.\.?)
+  | (?P<arrow>=>)
+  | (?P<int>-?\d+)
+  | (?P<text>"(?:[^"\\]|\\.)*")
+  | (?P<name>[A-Za-z_][A-Za-z0-9_-]*)
+  | (?P<punct>[=/,:?*{}\[\]()<>])
+""", re.X)
+
+
+class CddlError(Exception):
+    pass
+
+
+def cddl_tokens(src):
+    out, i = [], 0
+    while i < len(src):
+        m = CDDL_TOKEN.match(src, i)
+        if not m:
+            raise CddlError(f"unsupported CDDL at {src[i:i + 20]!r}")
+        i = m.end()
+        if m.lastgroup != "space":
+            out.append((m.lastgroup, m.group()))
+    return out
+
+
+class CddlParser:
+    def __init__(self, tokens):
+        self.t, self.i = tokens, 0
+
+    def peek(self, k=0):
+        return self.t[self.i + k] if self.i + k < len(self.t) else (None, None)
+
+    def eat(self, value=None, kind=None):
+        tk = self.peek()
+        if (value is not None and tk[1] != value) or (kind is not None and tk[0] != kind):
+            raise CddlError(f"expected {value or kind}, found {tk[1]!r}")
+        self.i += 1
+        return tk[1]
+
+    def rules(self):
+        out = {}
+        while self.peek()[0] is not None:
+            name = self.eat(kind="name")
+            params = []
+            if self.peek()[1] == "<":
+                self.eat("<")
+                params.append(self.eat(kind="name"))
+                while self.peek()[1] == ",":
+                    self.eat(",")
+                    params.append(self.eat(kind="name"))
+                self.eat(">")
+            self.eat("=")
+            if name in out:
+                raise CddlError(f"rule {name} defined twice")
+            out[name] = (params, self.type_())
+        return out
+
+    def type_(self):
+        alts = [self.type1()]
+        while self.peek()[1] == "/":
+            self.eat("/")
+            alts.append(self.type1())
+        return alts[0] if len(alts) == 1 else ("choice", alts)
+
+    def type1(self):
+        t = self.type2()
+        kind, value = self.peek()
+        if kind == "range":
+            if value != "..":
+                raise CddlError("exclusive ranges are not in the subset")
+            self.eat()
+            return ("range", t, self.type2())
+        if kind == "ctl":
+            self.eat()
+            return (value[1:], t, self.type2())
+        return t
+
+    def type2(self):
+        kind, value = self.peek()
+        if kind == "int":
+            self.eat()
+            return ("int", int(value))
+        if kind == "text":
+            self.eat()
+            return ("text", json.loads(value))
+        if kind == "tag":
+            self.eat()
+            self.eat("(")
+            inner = self.type_()
+            self.eat(")")
+            return ("tag", int(value[3:]), inner)
+        if value == "(":
+            self.eat("(")
+            inner = self.type_()
+            self.eat(")")
+            return inner
+        if value in ("{", "["):
+            self.eat()
+            members = self.group("}" if value == "{" else "]")
+            return ("map" if value == "{" else "array", members)
+        if kind == "name":
+            self.eat()
+            args = []
+            if self.peek()[1] == "<":
+                self.eat("<")
+                args.append(self.type1())
+                while self.peek()[1] == ",":
+                    self.eat(",")
+                    args.append(self.type1())
+                self.eat(">")
+            return ("name", value, args)
+        raise CddlError(f"unsupported CDDL type at {value!r}")
+
+    def group(self, close):
+        members = []
+        while self.peek()[1] != close:
+            lo, hi = 1, 1
+            if self.peek()[1] == "?":
+                self.eat("?")
+                lo, hi = 0, 1
+            elif self.peek()[0] == "int" and self.peek(1)[1] == "*":
+                lo = int(self.eat())
+                self.eat("*")
+                hi = int(self.eat()) if self.peek()[0] == "int" else None
+            elif self.peek()[1] == "*":
+                self.eat("*")
+                lo, hi = 0, int(self.eat()) if self.peek()[0] == "int" else None
+            key = None
+            if self.peek()[0] == "name" and self.peek(1)[1] == ":":
+                self.eat()
+                self.eat(":")
+            else:
+                first = self.type1()
+                if self.peek()[0] == "arrow":
+                    self.eat()
+                    key = first
+                    first = None
+                if first is not None:
+                    members.append((lo, hi, key, first))
+                    if self.peek()[1] == ",":
+                        self.eat(",")
+                    continue
+            members.append((lo, hi, key, self.type_()))
+            if self.peek()[1] == ",":
+                self.eat(",")
+        self.eat(close)
+        return members
+
+
+def load_schema(name):
+    rules = {}
+    for f in ["common", name] + CDDL_FILES[name]:
+        parsed = CddlParser(cddl_tokens((CDDL_DIR / f"{f}.cddl").read_text())).rules()
+        for k in parsed:
+            if k in rules:
+                raise CddlError(f"rule {k} defined in two files read with {name}.cddl")
+        rules.update(parsed)
+    return rules
+
+
+class Schema:
+    PRELUDE = ("bstr", "tstr", "uint", "nint", "int", "any")
+
+    def __init__(self, name):
+        self.name, self.rules = name, load_schema(name)
+
+    def resolve(self, t, env):
+        """Follow plain names (and generic parameters) to a type."""
+        while t[0] == "name" and t[1] not in self.PRELUDE:
+            if t[1] in env:
+                t, env = env[t[1]]
+                continue
+            if t[1] not in self.rules:
+                raise CddlError(f"{self.name}.cddl: undefined rule {t[1]}")
+            params, body = self.rules[t[1]]
+            if len(params) != len(t[2]):
+                raise CddlError(f"{self.name}.cddl: {t[1]} takes {len(params)} arguments")
+            env = {p: (a, env) for p, a in zip(params, t[2])}
+            t = body
+        return t, env
+
+    def literal(self, t, env):
+        t, _ = self.resolve(t, env)
+        if t[0] != "int":
+            raise CddlError(f"{self.name}.cddl: a range bound or size must be an integer")
+        return t[1]
+
+    def match(self, t, v, env=None):
+        env = env or {}
+        t, env = self.resolve(t, env)
+        kind = t[0]
+        if kind == "name":
+            return {
+                "bstr": lambda: isinstance(v, bytes),
+                "tstr": lambda: isinstance(v, str),
+                "uint": lambda: is_uint(v),
+                "nint": lambda: isinstance(v, int) and not isinstance(v, bool) and v < 0,
+                "int": lambda: isinstance(v, int) and not isinstance(v, bool),
+                "any": lambda: True,
+            }[t[1]]()
+        if kind == "int":
+            return isinstance(v, int) and not isinstance(v, bool) and v == t[1]
+        if kind == "text":
+            return isinstance(v, str) and v == t[1]
+        if kind == "choice":
+            return any(self.match(a, v, env) for a in t[1])
+        if kind == "range":
+            lo, hi = self.literal(t[1], env), self.literal(t[2], env)
+            return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+        if kind == "size":
+            if not self.match(t[1], v, env) or not isinstance(v, (bytes, str)):
+                return False
+            n = len(v) if isinstance(v, bytes) else len(v.encode("utf-8"))
+            bound, benv = self.resolve(t[2], env)
+            if bound[0] == "range":
+                return self.literal(bound[1], benv) <= n <= self.literal(bound[2], benv)
+            return n == self.literal(bound, benv)
+        if kind == "regexp":
+            rx, _ = self.resolve(t[2], env)
+            if rx[0] != "text":
+                raise CddlError(f"{self.name}.cddl: .regexp needs a text pattern")
+            return self.match(t[1], v, env) and isinstance(v, str) and re.fullmatch(rx[1], v) is not None
+        if kind == "cbor":
+            if not self.match(t[1], v, env) or not isinstance(v, bytes):
+                return False
+            try:
+                inner = decode(v, len(v))
+            except Reject:
+                return False
+            return self.match(t[2], inner, env)
+        if kind == "tag":
+            return isinstance(v, Tag) and v.number == t[1] and self.match(t[2], v.value, env)
+        if kind == "map":
+            return isinstance(v, dict) and self.match_map(t[1], v, env)
+        if kind == "array":
+            return isinstance(v, list) and self.match_array(t[1], list(v), env)
+        raise CddlError(f"{self.name}.cddl: unsupported construct {kind}")
+
+    def match_map(self, members, v, env):
+        left = dict(v)
+        for lo, hi, key, value in members:
+            if key is None:
+                raise CddlError(f"{self.name}.cddl: map member without a key")
+            found = [k for k in left if self.match(key, k, env)]
+            if not lo <= len(found) <= (hi if hi is not None else len(found)):
+                return False
+            for k in found:
+                if not self.match(value, left.pop(k), env):
+                    return False
+        return not left  # CDDL maps are closed: an unmatched key fails
+
+    def match_array(self, members, items, env):
+        if not members:
+            return not items
+        (lo, hi, key, value), rest = members[0], members[1:]
+        if key is not None:
+            raise CddlError(f"{self.name}.cddl: array member with a key")
+        n = 0
+        while n < lo:
+            if n >= len(items) or not self.match(value, items[n], env):
+                return False
+            n += 1
+        while True:
+            if self.match_array(rest, items[n:], env):
+                return True
+            if (hi is not None and n >= hi) or n >= len(items) or not self.match(value, items[n], env):
+                return False
+            n += 1
+
+    def validate(self, data, root):
+        if root not in self.rules:
+            raise CddlError(f"{self.name}.cddl has no rule {root}")
+        try:
+            value = decode(data, len(data))
+        except Reject as e:
+            return f"does not decode: {e}"
+        if not self.match(("name", root, []), value):
+            return f"does not match rule {root} of schemas/{self.name}.cddl"
+        return None
+
+
+# --------------------------------------------------------------------------
 # Test keys and fixed values
 
 
@@ -1076,7 +1429,7 @@ def vectors():
         X("recipients-empty", "no recipients", enc(sign(K_SOURCE, mm | {9: []})), "BAD_VALUE"),
         X("short-digest", "ciphertext_digest of 31 bytes",
           enc(sign(K_SOURCE, mm | {7: mm[7][:31]})), "BAD_VALUE"),
-        X("oversize", "ciphertext_size above 64 MiB",
+        X("oversize", "ciphertext_size above the parser ceiling",
           enc(sign(K_SOURCE, mm | {8: MAX_PACKAGE + 1})), "BAD_VALUE"),
         X("signed-by-control", "a manifest signed with the CONTROL authorization key",
           enc(sign(K_CONTROL, mm | {3: "control-01"})), "UNTRUSTED_KEY"),
@@ -1287,9 +1640,211 @@ def vectors():
           "INCONSISTENT"),
         X("unknown-role", "role GATEWAY", enc(src | {3: "GATEWAY"}), "BAD_VALUE"),
         X("unknown-environment", "environment staging", enc(src | {4: "staging"}), "BAD_VALUE"),
-        X("size-above-limit", "max_package_size above 64 MiB", enc(src | {5: MAX_PACKAGE + 1}), "BAD_VALUE"),
+        X("size-above-limit", "max_package_size above the parser ceiling", enc(src | {5: MAX_PACKAGE + 1}),
+          "BAD_VALUE"),
     ])
     return files
+
+
+# --------------------------------------------------------------------------
+# Promotion bundles: what HIGH-DROP receives from LOW-DROP. Every record in
+# every bundle below is signed by a trusted key and verifies on its own; the
+# invalid bundles differ only in how the three records bind together.
+
+K_LOW_RECEIPT_2 = SigningKey("low-drop-02 receipt-signing-low", "low-drop-02", "receipt-signing-low")
+BUNDLE_TRUST = TRUST + [K_LOW_RECEIPT_2.trust()]
+LOCAL = "high-drop-01"
+
+
+def bundle_vectors():
+    def promo(t, receipt_env, **kv):
+        m = {0: T_PROMOTION, 1: 1, 2: t.id, 3: "low-drop-01", 4: LOCAL, 5: "AUTOMATIC",
+             6: t.t + 1200, 7: sha(t.auth_bytes), 8: sha(t.man_bytes), 9: sha(enc(receipt_env))}
+        for k, v in kv.items():
+            if v is DELETE:
+                m.pop(int(k[1:]))
+            else:
+                m[int(k[1:])] = v
+        return enc(sign(K_PROMOTION, m))
+
+    def B(name, description, pkg, receipt_env, promotion, error=None):
+        out = {"name": name, "description": description, "local_appliance": LOCAL,
+               "package": pkg, "low_receipt": enc(receipt_env), "promotion": promotion}
+        if error:
+            out["error"] = error
+        return out
+
+    rb = LOW_RECEIPT_B
+    pb = TB.pkg_bytes
+    rb_dup = sign(K_LOW_RECEIPT, low_receipt(TB, "DUPLICATE"))
+    ra = sign(K_LOW_RECEIPT, low_receipt(TA))
+    rc_ = sign(K_LOW_RECEIPT, low_receipt(TC))
+    quarantined = sign(K_LOW_RECEIPT, low_receipt(TB, "QUARANTINED") | {13: "CONFLICTING_CONTENT"})
+    other_receiver = sign(K_LOW_RECEIPT_2, low_receipt(TB) | {3: "low-drop-02"})
+    high = sign(K_HIGH_RECEIPT, high_receipt(TB, "PROMOTED", promotion=PROMOTION_B))
+    valid = [
+        B("automatic", "transfer 2: package, LOW-DROP's receipt and an AUTOMATIC promotion",
+          pb, rb, enc(PROMOTION_B)),
+        B("manual", "transfer 2 promoted with an approver", pb, rb,
+          enc(sign(K_PROMOTION, promotion_map(TB, "MANUAL", "op-0042")))),
+        B("selective", "transfer 2 promoted by selection", pb, rb,
+          enc(sign(K_PROMOTION, promotion_map(TB, "SELECTIVE")))),
+    ]
+    invalid = [
+        B("original-route-high", "transfer 1 (HIGH) with a LOW receipt and a promotion for it",
+          TA.pkg_bytes, ra, promo(TA, ra), "BUNDLE_MISMATCH"),
+        B("high-receipt", "a HIGH collection receipt in place of LOW-DROP's", pb, high,
+          promo(TB, high), "BUNDLE_MISMATCH"),
+        B("other-destination", "promotion addressed to high-drop-02", pb, rb,
+          promo(TB, rb, k4="high-drop-02"), "BUNDLE_MISMATCH"),
+        B("promotion-transfer-id", "promotion names transfer 3; every digest is transfer 2's", pb, rb,
+          promo(TB, rb, k2=TC.id), "BUNDLE_MISMATCH"),
+        B("receipt-other-transfer", "LOW receipt and promotion of transfer 3 with transfer 2's package",
+          pb, rc_, promo(TC, rc_), "BUNDLE_MISMATCH"),
+        B("promoter-not-receiver", "receipt signed by low-drop-02, promotion by low-drop-01", pb,
+          other_receiver, promo(TB, other_receiver), "BUNDLE_MISMATCH"),
+        B("receipt-manifest-digest", "receipt manifest_digest is transfer 3's",
+          pb, sign(K_LOW_RECEIPT, low_receipt(TB) | {8: sha(TC.man_bytes)}),
+          promo(TB, sign(K_LOW_RECEIPT, low_receipt(TB) | {8: sha(TC.man_bytes)})), "BUNDLE_MISMATCH"),
+        B("receipt-authorization-digest", "receipt authorization_digest is transfer 3's",
+          pb, sign(K_LOW_RECEIPT, low_receipt(TB) | {7: sha(TC.auth_bytes)}),
+          promo(TB, sign(K_LOW_RECEIPT, low_receipt(TB) | {7: sha(TC.auth_bytes)})), "BUNDLE_MISMATCH"),
+        B("receipt-ciphertext-digest", "receipt ciphertext_digest is transfer 3's",
+          pb, sign(K_LOW_RECEIPT, low_receipt(TB) | {9: sha(TC.ciphertext)}),
+          promo(TB, sign(K_LOW_RECEIPT, low_receipt(TB) | {9: sha(TC.ciphertext)})), "BUNDLE_MISMATCH"),
+        B("promotion-manifest-digest", "promotion manifest_digest is transfer 3's", pb, rb,
+          promo(TB, rb, k8=sha(TC.man_bytes)), "BUNDLE_MISMATCH"),
+        B("promotion-authorization-digest", "promotion authorization_digest is transfer 3's", pb, rb,
+          promo(TB, rb, k7=sha(TC.auth_bytes)), "BUNDLE_MISMATCH"),
+        B("promotion-receipt-digest", "promotion names a different valid LOW receipt (the DUPLICATE one)",
+          pb, rb, promo(TB, rb_dup), "BUNDLE_MISMATCH"),
+        B("quarantined-collection", "LOW-DROP quarantined the package, then promoted it", pb, quarantined,
+          promo(TB, quarantined), "NOT_ELIGIBLE"),
+        B("package-tampered", "ciphertext changed in the package; receipt and promotion untouched",
+          enc(TB.pkg_map | {3: b"Q" + TB.ciphertext[1:]}), rb, enc(PROMOTION_B), "INCONSISTENT"),
+    ]
+    return valid, invalid
+
+
+def check_bundles(valid, invalid, schemas):
+    problems = []
+    names = [v["name"] for v in valid + invalid]
+    if len(set(names)) != len(names):
+        problems.append("promotion-bundle: duplicate vector names")
+    # The BUNDLE_MISMATCH and NOT_ELIGIBLE bundles hold three records that each
+    # verify on their own, signatures included: only the binding is wrong.
+    for v in invalid:
+        if v["error"] not in ("BUNDLE_MISMATCH", "NOT_ELIGIBLE"):
+            continue
+        for part, rtype in (("package", T_PACKAGE), ("low_receipt", T_COLLECTION_RECEIPT),
+                            ("promotion", T_PROMOTION)):
+            try:
+                verify(v[part], rtype, BUNDLE_TRUST)
+            except Reject as e:
+                problems.append(f"promotion-bundle/{v['name']}: {part} does not verify on its own: {e}")
+    for v in valid:
+        for part, schema in (("package", "package"), ("low_receipt", "collection-receipt"),
+                             ("promotion", "promotion")):
+            why = schemas[schema].validate(v[part], CDDL_ROOT.get(schema, schema))
+            if why:
+                problems.append(f"promotion-bundle/{v['name']}: {part} {why}")
+        try:
+            verify_bundle(v["package"], v["low_receipt"], v["promotion"], v["local_appliance"], BUNDLE_TRUST)
+        except Reject as e:
+            problems.append(f"promotion-bundle/{v['name']}: expected valid, got {e}")
+    for v in invalid:
+        try:
+            verify_bundle(v["package"], v["low_receipt"], v["promotion"], v["local_appliance"], BUNDLE_TRUST)
+            problems.append(f"promotion-bundle/{v['name']}: expected {v['error']}, but it verified")
+        except Reject as e:
+            if e.code != v["error"]:
+                problems.append(f"promotion-bundle/{v['name']}: expected {v['error']}, got {e}")
+    return problems
+
+
+def render_bundles(valid, invalid):
+    out = {
+        "record": "Promotion bundle: package, LOW collection receipt and promotion record, checked together",
+        "schema": None,
+        "parts": {"package": "schemas/package.cddl", "low_receipt": "schemas/collection-receipt.cddl",
+                  "promotion": "schemas/promotion.cddl"},
+        "spec": "docs/PROTOCOL.md, \"8a. Promotion bundle checks\"",
+        "note": "Generated by tests/fixtures/vectors/generate.py. Do not edit by hand.",
+        "trust": [{"appliance_id": t["appliance_id"], "purpose": t["purpose"],
+                   "kid": t["kid"].hex(), "public_key": t["public_key"].hex()} for t in BUNDLE_TRUST],
+    }
+    for group, items in (("valid", valid), ("invalid", invalid)):
+        out[group] = []
+        for v in items:
+            item = {"name": v["name"], "description": v["description"], "local_appliance": v["local_appliance"],
+                    "package": v["package"].hex(), "low_receipt": v["low_receipt"].hex(),
+                    "promotion": v["promotion"].hex()}
+            if "error" in v:
+                item["error"] = v["error"]
+            out[group].append(item)
+    return json.dumps(out, indent=2, ensure_ascii=False) + "\n"
+
+
+# --------------------------------------------------------------------------
+# Profile vectors: steps 1 to 3 only, on items that are not records.
+
+
+def nest(n, inner=b"\x80", wrap=b"\x81"):
+    """n arrays in total: n - 1 one-item arrays around an innermost empty one."""
+    return wrap * (n - 1) + inner
+
+
+def profile_vectors():
+    valid = [
+        V("depth-8-empty-arrays", "eight nested arrays, the innermost empty", nest(8)),
+        V("depth-8-with-integer", "eight nested arrays around the integer 0", b"\x81" * 8 + b"\x00"),
+        V("depth-8-tag-and-arrays", "tag 18 around seven nested arrays: eight levels", b"\xd2" + nest(7)),
+        V("depth-8-maps", "eight nested maps {0: {0: ... {}}}", b"\xa1\x00" * 7 + b"\xa0"),
+    ]
+    invalid = [
+        X("depth-9-empty-arrays", "nine nested arrays, the innermost empty", nest(9), "MALFORMED"),
+        X("depth-9-with-integer", "nine nested arrays around the integer 0", b"\x81" * 9 + b"\x00", "MALFORMED"),
+        X("depth-9-tag-and-arrays", "tag 18 around eight nested arrays: nine levels; tags count",
+          b"\xd2" + nest(8), "MALFORMED"),
+        X("depth-9-maps", "nine nested maps", b"\xa1\x00" * 8 + b"\xa0", "MALFORMED"),
+        X("depth-9-indefinite", "nine nested arrays, the innermost of indefinite length",
+          b"\x81" * 8 + b"\x9f\xff", "MALFORMED"),
+        X("float", "the float 0.0", b"\xf9\x00\x00", "NON_CANONICAL"),
+        X("simple-true", "the simple value true", b"\xf5", "NON_CANONICAL"),
+        X("other-tag", "tag 24 around a byte string", b"\xd8\x18\x41\x00", "NON_CANONICAL"),
+    ]
+    return valid, invalid
+
+
+def check_profile(valid, invalid):
+    problems = []
+    for v in valid:
+        try:
+            decode(v["bytes"], MAX_PACKAGE)
+        except Reject as e:
+            problems.append(f"cbor-profile/{v['name']}: expected valid, got {e}")
+    for v in invalid:
+        try:
+            decode(v["bytes"], MAX_PACKAGE)
+            problems.append(f"cbor-profile/{v['name']}: expected {v['error']}, but it decoded")
+        except Reject as e:
+            if e.code != v["error"]:
+                problems.append(f"cbor-profile/{v['name']}: expected {v['error']}, got {e}")
+    return problems
+
+
+def render_profile(valid, invalid):
+    out = {
+        "record": "Canonical encoding profile: items that are not records, checked by steps 1 to 3 only",
+        "schema": None,
+        "spec": "docs/PROTOCOL.md, \"Canonical encoding\"",
+        "note": "Generated by tests/fixtures/vectors/generate.py. Do not edit by hand.",
+        "valid": [{"name": v["name"], "description": v["description"], "hex": v["bytes"].hex(),
+                   "diag": try_diag(v["bytes"])} for v in valid],
+        "invalid": [{"name": v["name"], "description": v["description"], "hex": v["bytes"].hex(),
+                     "error": v["error"]} for v in invalid],
+    }
+    return json.dumps(out, indent=2, ensure_ascii=False) + "\n"
 
 
 # --------------------------------------------------------------------------
@@ -1367,7 +1922,7 @@ def render(name, rtype, valid, invalid):
     return json.dumps(out, indent=2, ensure_ascii=False) + "\n"
 
 
-def check_all(files):
+def check_all(files, schemas):
     problems = []
     for name, (rtype, valid, invalid) in files.items():
         names = [v["name"] for v in valid + invalid]
@@ -1376,6 +1931,10 @@ def check_all(files):
         if len(valid) < 3 or len(invalid) < 3:
             problems.append(f"{name}: needs at least three valid and three invalid vectors")
         for v in valid:
+            # The schema, including every embedded and .cbor-wrapped payload.
+            why = schemas[name].validate(v["bytes"], CDDL_ROOT.get(name, name))
+            if why:
+                problems.append(f"{name}/{v['name']}: {why}")
             try:
                 verify(v["bytes"], rtype, TRUST)
             except Reject as e:
@@ -1392,11 +1951,26 @@ def check_all(files):
 
 def main(argv):
     files = vectors()
-    problems = check_all(files)
+    try:
+        schemas = {name: Schema(name) for name in CDDL_FILES}
+    except CddlError as e:
+        print(f"schemas: {e}", file=sys.stderr)
+        return 1
+    try:
+        problems = check_all(files, schemas)
+        bundles = bundle_vectors()
+        problems += check_bundles(*bundles, schemas)
+        profile = profile_vectors()
+        problems += check_profile(*profile)
+    except CddlError as e:
+        print(f"schemas: {e}", file=sys.stderr)
+        return 1
     checking = "--check" in argv
-    for name, (rtype, valid, invalid) in files.items():
+    outputs = {name: render(name, rtype, valid, invalid) for name, (rtype, valid, invalid) in files.items()}
+    outputs["promotion-bundle"] = render_bundles(*bundles)
+    outputs["cbor-profile"] = render_profile(*profile)
+    for name, text_ in outputs.items():
         path = HERE / f"{name}.json"
-        text_ = render(name, rtype, valid, invalid)
         if checking:
             if not path.exists() or path.read_text() != text_:
                 problems.append(f"{path.name}: differs from the generator's output")
@@ -1406,7 +1980,7 @@ def main(argv):
         print(p, file=sys.stderr)
     if problems:
         return 1
-    print(f"{'checked' if checking else 'wrote'} {len(files)} vector files")
+    print(f"{'checked' if checking else 'wrote'} {len(outputs)} vector files")
     return 0
 
 

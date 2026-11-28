@@ -5,7 +5,7 @@
 ; Read with common.cddl and authorization.cddl.
 ; Rules: docs/PROTOCOL.md, "4a. Sealed package contents".
 
-sealed = {                     ; at most max-package bytes in total
+sealed = {                     ; at most parser-ceiling bytes in total
   0 => type-sealed,
   1 => schema-version,
   2 => signed-authorization,   ; authorization, embedded as a COSE_Sign1 item

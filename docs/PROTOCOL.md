@@ -49,7 +49,12 @@ of RFC 8949 section 4.2.1, restricted further by this profile.
    numbers, no simple values (`false`, `true`, `null`, `undefined`), no
    other tags.
 3. **Exactly one item.** No bytes before or after it.
-4. **Depth.** At most 8 levels of nested arrays, maps and tags.
+4. **Depth.** At most 8 levels of nested arrays, maps and tags. Every
+   array, map and tag counts as one level, empty or not; the top-level
+   item is level 1 if it is one of them. A ninth level is `MALFORMED`,
+   even an empty array. Integers and strings add no level. The payload
+   and protected header of a signed record are byte strings, decoded on
+   their own, so their depth is counted from 1 again.
 5. **Keys.** Records use unsigned integer keys only. Key 0 is the record
    type and key 1 is the schema version, which is 1 for every record in
    this contract.
@@ -72,7 +77,7 @@ input. Anything else is `NON_CANONICAL`. A decoder must not repair input.
 | `digest` | 32-byte byte string, SHA-256. |
 | `kid` | 16-byte byte string, the first 16 bytes of SHA-256 over the raw 32-byte public key. |
 | `public-key` | 32-byte byte string, a raw Ed25519 or X25519 public key. |
-| `size` | Unsigned integer from 1 to 67108864. |
+| `size` | Unsigned integer from 1 to the parser ceiling, 67108864 (see below). |
 | `appliance-id` | Text matching `[a-z][a-z0-9-]{0,31}`, for example `control-01`. |
 | `operator-id` | Text matching `[a-z0-9][a-z0-9._-]{0,31}`. |
 | `reason-code` | Text matching `[A-Z][A-Z0-9_]{0,47}`. A code, never a sentence, a path or content. |
@@ -81,9 +86,29 @@ input. Anything else is `NON_CANONICAL`. A decoder must not repair input.
 
 Regular expressions match the whole value and only ASCII.
 
-67108864 bytes (64 MiB) is the current value of D-08, which is
-provisional. The constant is in this contract so that every parser has a
-limit; changing D-08 changes it here, with a new contract version.
+### Parser ceiling and configured limit
+
+Two limits apply to sizes, and they are different things:
+
+- **The parser ceiling** (`parser-ceiling` in `common.cddl`, 67108864
+  bytes) is part of this contract. It bounds what a parser will allocate
+  or read: no `size` field, ciphertext, content or package above it is
+  well-typed, whatever any appliance is configured to accept. Exceeding it
+  fails with `TOO_LARGE` or `BAD_VALUE` under the steps below.
+- **The configured limit** is the maximum transfer size, D-08
+  (provisional). It is policy, not wire format: the clapet flow's
+  `max_size` and record 10's `max_package_size`. It may be lower than the
+  ceiling and never higher. It is checked after the contract's steps, by
+  SOURCE before encryption and by every receiver, and a package above it
+  is rejected there. That rejection is not one of this contract's error
+  codes.
+
+The ceiling's value is currently the same number as D-08's provisional
+default. That is not a choice of D-08: D-08 can be confirmed or lowered
+without touching this contract. Whether the ceiling should stay tied to
+D-08 or be a fixed bound of its own is an open point (see the end of this
+file and `docs/requests/T-002.md`). Raising it is a contract change with a
+new contract version.
 
 ## Signed records
 
@@ -158,6 +183,9 @@ its place in step 12, with the same steps, and a failure inside it returns
 the inner code. A field that must hold a signed record but holds something
 else, such as a byte string, fails with `ENVELOPE`.
 
+Two more codes, `BUNDLE_MISMATCH` and `NOT_ELIGIBLE`, belong to the
+promotion bundle checks of section 8a, which run across three records.
+
 These codes are about the bytes. Checks that need the time or local state
 (expiry, replay, the gateway's own route, duplicates) come after them and
 are not part of this contract.
@@ -169,20 +197,37 @@ are not part of this contract.
 | 1 authorization (whole envelope) | 1024 |
 | 2 provenance | 1024 |
 | 3 manifest (whole envelope) | 1024 |
-| 4 package | 67108864 |
+| 4 package | 67108864 (the parser ceiling) |
 | 5 submission | 1024 |
 | 6 gateway receipt | 1024 |
 | 7 collection receipt (whole envelope) | 1024 |
 | 8 promotion (whole envelope) | 1024 |
 | 9 audit event | 1024 |
 | 10 appliance | 65536 |
-| 11 sealed contents | 67108864 |
+| 11 sealed contents | 67108864 (the parser ceiling) |
+
+These limits are the parser ceiling for each record. The configured
+maximum transfer size (D-08) is a separate, policy check; see "Parser
+ceiling and configured limit".
 
 ## 1. Transfer authorization
 
 Issued by CONTROL, printed in the QR label, scanned by SOURCE. The QR symbol
 carries the signed envelope's bytes; how they are put into the symbol, and
 whether 1024 bytes scan reliably, is for T-020 to prove.
+
+**Provenance on the label needs a decision.** The handoff says sensitive
+provenance must not appear in plaintext on the label unless authorized.
+In this record the five Ws (record 2) are signed but not encrypted, so a
+label carrying this envelope shows them to anyone who scans it. Contract
+version 1 therefore defines a conforming label only where showing the
+provenance in clear is allowed: synthetic data, which is all this
+contract covers. It defines **no** conforming label for sensitive
+provenance without disclosure authorization, and it does not say what
+such a label would carry: that representation is not designed and needs
+a decision (see `docs/requests/T-002.md`). Until one is made, an
+authorization whose provenance must not be disclosed has no conforming
+label and must not be printed in this form.
 
 | Key | Field | Type | |
 | --- | --- | --- | --- |
@@ -250,12 +295,14 @@ The complete content of a `<transfer-id>.pkg` file in the CDS spool.
 | Key | Field | Type |
 | --- | --- | --- |
 | 2 | `manifest` | signed record 3, embedded |
-| 3 | `ciphertext` | byte string, 1 to 67108864 bytes |
+| 3 | `ciphertext` | byte string, 1 byte to the parser ceiling |
 
 Both required. Rules: `ciphertext` is `ciphertext_size` bytes long and its
 SHA-256 is `ciphertext_digest`.
 
-The whole file is at most 67108864 bytes, the clapet flow `max_size`. A
+The whole file is at most the parser ceiling. Separately, and as policy,
+it must also be no larger than the configured limit: the clapet flow's
+`max_size` (D-08, see "Parser ceiling and configured limit"). A
 gateway accepts the file only if the manifest verifies, the manifest's
 `transfer_id` equals the file name, and its `route` equals the gateway's
 own (see [CDS-INTEGRATION.md](CDS-INTEGRATION.md)). These checks show the
@@ -270,7 +317,7 @@ manifest's `recipients`. Only a recipient private key holder sees it.
 | --- | --- | --- |
 | 2 | `authorization` | signed record 1, embedded |
 | 3 | `content_digest` | digest of `content` |
-| 4 | `content` | byte string, 1 to 67108864 bytes: the collected file, never executed or rendered |
+| 4 | `content` | byte string, 1 byte to the parser ceiling: the collected file, never executed or rendered |
 
 All required. Rules: SHA-256 of `content` is `content_digest`.
 
@@ -398,6 +445,44 @@ gives promoted content no more trust than it had.
 
 `mode` records which of the D-17 modes was used. It does not choose one.
 
+### 8a. Promotion bundle checks
+
+A promotion bundle is the three items LOW-DROP sends to HIGH-DROP: the
+original package bytes (record 4), LOW-DROP's signed collection receipt
+(record 7) and this signed promotion record. How they are carried is not
+part of this contract; what HIGH-DROP checks is.
+
+HIGH-DROP runs these steps in order, stops at the first failure and
+returns its code. All of them are mandatory and come **before** HIGH-DROP
+stores anything from the bundle and before it issues a receipt of its
+own. A bundle that fails any step is not stored and gets no HIGH receipt;
+the failure is recorded as an audit event (`PROMOTION_FAILED`).
+
+| Step | Check | Code |
+| --- | --- | --- |
+| P1 | The package passes every step for record 4, which verifies the manifest's signature and binds the ciphertext by digest and size | that record's code |
+| P2 | The LOW receipt passes every step for record 7, signature included | that record's code |
+| P3 | The promotion passes every step for record 8, signature included | that record's code |
+| P4 | Original LOW route: the manifest's `route` is LOW | `BUNDLE_MISMATCH` |
+| P5 | The receipt is a LOW collection: `collection` is LOW (so `ingest` is DIRECT and `original_route` LOW, and the key is a `receipt-signing-low` key) | `BUNDLE_MISMATCH` |
+| P6 | Local destination: the promotion's `destination` is HIGH-DROP's own `appliance_id` | `BUNDLE_MISMATCH` |
+| P7 | Matching transfer: manifest, receipt and promotion have the same `transfer_id`, and the promotion's `promoter` is the receipt's `receiver` | `BUNDLE_MISMATCH` |
+| P8 | Matching digests: the receipt's and the promotion's `manifest_digest` are SHA-256 of the manifest envelope in the package; their `authorization_digest` equals the manifest's; the receipt's `ciphertext_digest` equals the manifest's; the promotion's `low_receipt_digest` is SHA-256 of the receipt's bytes | `BUNDLE_MISMATCH` |
+| P9 | Eligible LOW collection: the receipt's `outcome` is not `QUARANTINED` | `NOT_ELIGIBLE` |
+
+P1 to P3 mean both signatures, the receipt's and the promotion's, verify
+against keys HIGH-DROP trusts for those purposes (and the manifest's
+signature, inside P1). P4 to P9 catch bundles in which every signature
+is valid but the records do not belong together: a HIGH transfer
+presented for promotion, a bundle addressed to another HIGH-DROP, or a
+receipt or promotion for another transfer. Passing all nine steps is
+necessary, not sufficient: local promotion policy (D-13, D-17) and the
+time and replay checks still apply after them.
+
+The `promotion-bundle.json` vectors give each bundle as its three items
+and the `local_appliance` it is checked by. Every invalid bundle except
+`package-tampered` holds three records that each verify on their own.
+
 ## 9. Audit event
 
 One event of the lifecycle in section 23 of the handoff, recorded by one
@@ -432,7 +517,7 @@ private key.
 | 2 | `appliance_id` | appliance-id |
 | 3 | `role` | `CONTROL`, `SOURCE`, `HIGH-GATEWAY`, `LOW-GATEWAY`, `HIGH-DROP`, `LOW-DROP` |
 | 4 | `environment` | `development`, `test`, `production` |
-| 5 | `max_package_size` | size |
+| 5 | `max_package_size` | size: this appliance's configured limit (D-08), at most the parser ceiling |
 | 6 | `keys` | 0 to 16 key entries: this appliance's own public keys |
 | 7 | `trusted` | 0 to 64 trust entries: keys it accepts from others |
 | 8 | `issued_at` | time |
@@ -495,20 +580,47 @@ otherwise. Development keys are generated at test time.
 not age output: these vectors test structure, digests and signatures, not
 decryption. Age vectors belong with the crypto wrappers (T-010).
 
+Two more files are not records:
+
+- `promotion-bundle.json`: bundles for section 8a, each as `package`,
+  `low_receipt` and `promotion` hex and the `local_appliance` that checks
+  it. Its `trust` adds a second LOW-DROP receipt key (`low-drop-02`).
+- `cbor-profile.json`: items checked by steps 1 to 3 only, for the rules
+  of the canonical encoding that no record exercises, such as the depth
+  limit. They have no schema.
+
 Regenerate with `python3 -I tests/fixtures/vectors/generate.py`; check with
 `--check`. It needs Python 3.11 or later and the `cryptography` package.
 Output is deterministic.
 
+`--check` confirms, for every vector file, that the file is what the
+generator writes, that every vector gives the result it states, and that
+every valid vector matches its schema in `schemas/`: the record's rule
+(for a signed record, `signed-<record>`, whose `.cbor` payload is
+matched against the record's rule) read with `common.cddl` and the files
+the schema names, embedded signed records included. The three items of
+each valid promotion bundle are matched the same way. A schema change
+that a valid vector no longer satisfies fails the check. The schema check
+is done by a small validator in `generate.py` for the part of CDDL the
+schemas use; a construct outside that part is an error, never a match.
+
 ## Open points this contract does not decide
 
-- **Provenance on the label.** The five Ws travel in the QR payload in
-  clear, so anyone who scans a label can read them. The handoff requires
-  provenance to be protected where disclosure is a risk. For synthetic data
-  this is accepted; a protected representation needs a decision before
-  real use.
+- **Provenance on the label (needs a decision).** The only label form in
+  version 1 carries the five Ws in clear. There is no conforming label for
+  sensitive provenance without disclosure authorization (section 1). How
+  such provenance is represented, and who authorizes disclosure, is
+  requested in `docs/requests/T-002.md`; this contract does not choose.
+- **Parser ceiling (needs a decision).** The ceiling equals D-08's
+  provisional 64 MiB today. Whether it stays tied to D-08 or becomes a
+  fixed bound of its own is requested in `docs/requests/T-002.md`. The
+  configured limit is policy in either case.
+- **Promotion eligibility beyond the bundle checks.** Section 8a lists
+  what every HIGH-DROP must reject. Which other LOW transfers are eligible
+  (for example a LOW collection recorded as `DUPLICATE`) is promotion
+  policy under D-13 and D-17.
 - **Expiry window and replay.** The contract only requires `expires_at`
   after `issued_at`. The maximum window and replay rules are SOURCE policy.
 - **D-08, D-11, D-16, D-17, D-19** remain as recorded in
   [DECISIONS.md](DECISIONS.md). The fields above record their outcomes
-  without choosing them, except that the 64 MiB limit is written as a
-  constant.
+  without choosing them.
