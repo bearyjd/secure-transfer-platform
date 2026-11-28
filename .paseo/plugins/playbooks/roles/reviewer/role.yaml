@@ -2,3 +2,4 @@ title: Adversarial reviewer
 readonly: true
 agent:
   provider: codex
+  model: gpt-6.2-sol
