@@ -1,0 +1,31 @@
+diff --git a/tests/acceptance/selftest/synthetic/at990_test.go b/tests/acceptance/selftest/synthetic/at990_test.go
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/tests/acceptance/selftest/synthetic/at990_test.go
+@@ -0,0 +1,15 @@
++package synthetic
++
++import (
++	"testing"
++
++	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
++)
++
++// Test_AT_990 is the only test for AT-990, an id the gate self-test owns and
++// acceptance/matrix.toml never lists. Its deletion cannot be hidden by a test
++// of the same name in another package.
++func Test_AT_990(t *testing.T) {
++	if !authorization.Accepted([]byte("original")) {
++		t.Fatalf("the original authorization was rejected")
++	}
++}
+diff --git a/tests/acceptance/selftest/synthetic/doc.go b/tests/acceptance/selftest/synthetic/doc.go
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/tests/acceptance/selftest/synthetic/doc.go
+@@ -0,0 +1,3 @@
++// Package synthetic holds the gate self-test's synthetic acceptance test. It
++// is applied to a scratch copy only, never merged.
++package synthetic

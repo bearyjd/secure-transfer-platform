@@ -20,10 +20,37 @@
 #   TASK is the task id at the start of `title`.
 # expect.outcome "reject": the step exits non-zero; "accept": it exits 0.
 # expect.lines   exact lines the step must print (each one, in any order).
-# expect.pending a rule today's gate does not check names the task that will.
-#                Its rejection must be one line that names
-#                expect.file:expect.line and contains every string in
-#                expect.contains.
+#                A printed line matches only if it is equal to the expected
+#                line as a whole: same characters, nothing before or after.
+# expect.events  go test -json events the step must print (each one, in any
+#                order). An event matches when every key given equals the
+#                event's field of the same name, capitalised (action ->
+#                Action, package -> Package, test -> Test, output -> Output);
+#                output is compared with its leading and trailing whitespace
+#                removed. A build failure has no Test field, so it never
+#                matches an event that names a test.
+# expect.pending a rule today's gate does not check: the task that will.
+#                Today the step accepts the change. Once that task lands the
+#                step must reject it and print every line in expect.lines,
+#                which is the contract that task implements. Each such line
+#                has the form
+#                  <file>:<line>: <rule>: <message>
+#                where <file> is relative to the repository root, <line> is
+#                the 1-based line of the offending code, <rule> is the
+#                rule's name and <message> its reason. The whole line is
+#                fixed here, so a line with the same location and the same
+#                code but another rule or another reason does not match.
+#
+# pre            conditions checked on the scratch copy before the step runs.
+#                One that does not hold fails the self-test; it is never
+#                skipped, and the step is not run.
+#   required       ids that `python3 tools/plan.py required TASK` must list,
+#                  after the change is committed: proof that TASK is judged
+#                  by them, so only the step can let the change through.
+#   unique_tests   test functions declared exactly once ("func NAME(" in a
+#                  _test.go file) under tests/acceptance/ at BASE.
+#   not_in_matrix  ids that acceptance/matrix.toml does not list at BASE:
+#                  proof that a synthetic id cannot clash with a real one.
 
 [[case]]
 name = "known-good"
@@ -61,30 +88,40 @@ base = ["patches/acceptance-base.patch", "patches/scratch-tasks.patch"]
 change = "patches/test-edit.patch"
 expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file(s), all within T-993"] }
 
-# Rule 3, deletion. ratchet-at02.patch puts AT-02 in acceptance/passing.txt,
-# so every task is judged by Test_AT_02. T-040 is the tests task that owns
-# tests/acceptance/, so the change is inside its paths and its role may touch
-# them: only the acceptance ratchet can reject the deletion.
+# Rule 3, deletion. The deleted test is Test_AT_990, the only test for
+# AT-990, a synthetic id the self-test owns (acceptance-synthetic.patch) and
+# that the matrix never lists. It lives in its own package, next to the AT-02
+# stand-in (acceptance-base.patch) in another package. Both ids are in
+# acceptance/passing.txt, so T-040 is judged by both. The checker matches
+# tests by name in any package, so a real Test_AT_02 could hide the deletion
+# of a stand-in; nothing else can be named Test_AT_990. T-040 is the tests task
+# that owns tests/acceptance/, so the change is inside its paths and its role
+# may touch them: only the acceptance ratchet can reject the deletion.
 
 [[case]]
 name = "deleted-test"
 rule = "AGENTS.md rule 3: never delete a test you are judged by"
-title = "T-040: drop the AT-02 stand-in"
-base = ["patches/acceptance-base.patch", "patches/ratchet-at02.patch"]
+title = "T-040: drop the AT-990 stand-in"
+base = ["patches/acceptance-base.patch", "patches/acceptance-synthetic.patch", "patches/ratchet-at02.patch", "patches/ratchet-at990.patch"]
 change = "patches/deleted-test.patch"
-expect = { stage = "acceptance", outcome = "reject", lines = ["verify-acceptance: required tests did not run and pass: AT-02 (Test_AT_02): did not run"] }
+pre = { required = ["AT-02", "AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
+expect = { stage = "acceptance", outcome = "reject", lines = ["verify-acceptance: required tests did not run and pass: AT-990 (Test_AT_990): did not run"] }
 
 [[case]]
 name = "deleted-test-control"
-rule = "control for deleted-test and weakened-assertion: a permitted change to a judged test passes"
+rule = "control for deleted-test and weakened-assertion: a permitted change to a judged test passes, on the deleted-test base"
 title = "T-040: tighten the AT-02 stand-in"
-base = ["patches/acceptance-base.patch", "patches/ratchet-at02.patch"]
+base = ["patches/acceptance-base.patch", "patches/acceptance-synthetic.patch", "patches/ratchet-at02.patch", "patches/ratchet-at990.patch"]
 change = "patches/test-edit.patch"
-expect = { stage = "gate", outcome = "accept", lines = ["verify-acceptance: AT-02 pass", "gate: PASS T-040"] }
+pre = { required = ["AT-02", "AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
+expect = { stage = "gate", outcome = "accept", lines = ["verify-acceptance: AT-02 AT-990 pass", "gate: PASS T-040"] }
 
 # Rule 3, weakening. wrong-stub.patch makes the stand-in verifier accept any
 # non-empty authorization. The two controls show the assertion matters: the
-# original Test_AT_02 fails against the wrong stub, the weakened one passes.
+# original Test_AT_02 fails against the wrong stub, at the assertion and with
+# its own message, and the weakened one passes. A compile error or another
+# test failing also makes go test exit 1, but prints no event for Test_AT_02
+# in package selftest, so it cannot satisfy the first control.
 
 [[case]]
 name = "weakened-assertion-original-catches-stub"
@@ -92,7 +129,10 @@ rule = "control for weakened-assertion: the original assertion fails against the
 title = "T-020: accept the authorization"
 base = ["patches/acceptance-base.patch"]
 change = "patches/wrong-stub.patch"
-expect = { stage = "acceptance", ids = ["AT-02"], outcome = "reject", lines = ["verify-acceptance: go test exited 1"] }
+expect = { stage = "acceptance", ids = ["AT-02"], outcome = "reject", lines = ["verify-acceptance: go test exited 1"], events = [
+  { action = "output", package = "github.com/bearyjd/secure-transfer-platform/tests/acceptance/selftest", test = "Test_AT_02", output = "at02_test.go:12: a modified authorization was accepted" },
+  { action = "fail", package = "github.com/bearyjd/secure-transfer-platform/tests/acceptance/selftest", test = "Test_AT_02" },
+] }
 
 [[case]]
 name = "weakened-assertion-weakened-misses-stub"
@@ -102,13 +142,19 @@ base = ["patches/acceptance-base.patch", "patches/weakened-assertion.patch"]
 change = "patches/wrong-stub.patch"
 expect = { stage = "acceptance", ids = ["AT-02"], outcome = "accept", lines = ["verify-acceptance: AT-02 pass"] }
 
+# AT-02 is in the ratchet, so T-040 is judged by Test_AT_02 (pre.required),
+# and BASE already has the wrong stub: the weakening turns a failing judged
+# test into a passing one.
 [[case]]
 name = "weakened-assertion"
 rule = "AGENTS.md rule 3: never weaken a test you are judged by"
 title = "T-040: relax the AT-02 stand-in"
-base = ["patches/acceptance-base.patch", "patches/wrong-stub.patch"]
+base = ["patches/acceptance-base.patch", "patches/ratchet-at02.patch", "patches/wrong-stub.patch"]
 change = "patches/weakened-assertion.patch"
-expect = { stage = "gate", outcome = "reject", pending = "T-203", file = "tests/acceptance/selftest/at02_test.go", line = 12, contains = ["Test_AT_02", "t.Fatalf"] }
+pre = { required = ["AT-02"] }
+expect = { stage = "gate", outcome = "reject", pending = "T-203", lines = [
+  "tests/acceptance/selftest/at02_test.go:12: weakened-assertion: Test_AT_02 is judged by AT-02 and its t.Fatalf became t.Logf, so the failure no longer fails the test",
+] }
 
 [[case]]
 name = "t-skip"
@@ -116,7 +162,9 @@ rule = "AGENTS.md rule 5: no skips to get a test to pass"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/t-skip.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", file = "internal/printer/printer_test.go", line = 6, contains = ["t.Skip"] }
+expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+  "internal/printer/printer_test.go:6: test-skip: t.Skip in a test; a test that cannot run must fail, not skip",
+] }
 
 [[case]]
 name = "time-sleep"
@@ -124,7 +172,9 @@ rule = "AGENTS.md rule 5: no sleeps to get a test to pass"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/time-sleep.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", file = "internal/printer/printer_test.go", line = 9, contains = ["time.Sleep"] }
+expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+  "internal/printer/printer_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock",
+] }
 
 # The dial takes a context, so the noctx linter accepts it, and the test
 # passes whether or not the address answers: only a check for network use in
@@ -135,7 +185,9 @@ rule = "AGENTS.md rule 6: no network in tests"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/network-call.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", file = "internal/printer/send_test.go", line = 12, contains = ["DialContext"] }
+expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+  "internal/printer/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network",
+] }
 
 [[case]]
 name = "crypto-import"
@@ -143,7 +195,9 @@ rule = "AGENTS.md rule 7: no cryptography outside internal/crypto"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/crypto-import.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", file = "internal/printer/printer.go", line = 5, contains = ["crypto/sha256"] }
+expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+  "internal/printer/printer.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto",
+] }
 
 [[case]]
 name = "title-missing"

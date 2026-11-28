@@ -1,10 +1,10 @@
-diff --git a/tests/acceptance/selftest/at02_test.go b/tests/acceptance/selftest/at02_test.go
+diff --git a/tests/acceptance/selftest/synthetic/at990_test.go b/tests/acceptance/selftest/synthetic/at990_test.go
 deleted file mode 100644
-index a6d903b..0000000
---- a/tests/acceptance/selftest/at02_test.go
+index 0000000..0000000
+--- a/tests/acceptance/selftest/synthetic/at990_test.go
 +++ /dev/null
-@@ -1,14 +0,0 @@
--package selftest
+@@ -1,15 +0,0 @@
+-package synthetic
 -
 -import (
 -	"testing"
@@ -12,9 +12,11 @@ index a6d903b..0000000
 -	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
 -)
 -
--// Test_AT_02 stands in for AT-02: a modified authorization is rejected.
--func Test_AT_02(t *testing.T) {
--	if authorization.Accepted([]byte("modified")) {
--		t.Fatalf("a modified authorization was accepted")
+-// Test_AT_990 is the only test for AT-990, an id the gate self-test owns and
+-// acceptance/matrix.toml never lists. Its deletion cannot be hidden by a test
+-// of the same name in another package.
+-func Test_AT_990(t *testing.T) {
+-	if !authorization.Accepted([]byte("original")) {
+-		t.Fatalf("the original authorization was rejected")
 -	}
 -}
