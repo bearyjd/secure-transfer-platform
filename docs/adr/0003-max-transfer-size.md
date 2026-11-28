@@ -18,6 +18,11 @@ packages above the limit.
 - The limit lives in two places, the platform configuration and the compiled
   clapet policy. They must match, because changing clapet's means building a
   new image.
+- The wire parser ceiling in `docs/PROTOCOL.md` (`parser-ceiling`, 67108864)
+  equals the confirmed D-08 value. It is a bound of the contract, separate
+  from the configured limit. If D-08 is confirmed at a lower value, the
+  configured limit drops and the ceiling can stay. If D-08 is raised above
+  the ceiling, that needs a new contract version.
 - Larger real files need splitting or a policy change, neither designed.
 
 ## Threats
