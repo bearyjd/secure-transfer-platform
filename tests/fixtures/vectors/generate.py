@@ -1038,17 +1038,53 @@ class Schema:
 
     def check_resolve(self, t, env):
         """Like resolve(), but stops at an unbound formal parameter."""
+        return self.follow(t, env, stop_unbound=True)
+
+    @classmethod
+    def substitute(cls, t, env):
+        """t with every bound parameter replaced by its argument, as a string.
+
+        Each lookup moves to an older environment, so this terminates."""
+        def walk(t, env):
+            if isinstance(t, tuple) and t and t[0] == "name":
+                if t[1] in env and env[t[1]] is not None:
+                    return walk(*env[t[1]])
+                return ("name", t[1], tuple(walk(a, env) for a in t[2]))
+            if isinstance(t, (tuple, list)):
+                return tuple(walk(x, env) for x in t)
+            return t
+        return repr(walk(t, env))
+
+    def follow(self, t, env, stop_unbound=False):
+        """Follow plain names (and generic parameters) to a type.
+
+        Fails on a cycle instead of looping. Resolution is deterministic, so
+        meeting the same instantiation twice (same rule, same substituted
+        arguments) is a cycle. A rule met twice with no parameter lookup in
+        between is one too, since the chain of rule heads repeats whatever
+        the arguments are; this catches a generic cycle whose arguments grow,
+        such as g<x> = g<[x]>."""
+        seen = set()
+        chain = []
+        run = set()
         while t[0] == "name" and t[1] not in self.PRELUDE:
             if t[1] in env:
-                if env[t[1]] is None:
+                if env[t[1]] is None and stop_unbound:
                     return t, env
                 t, env = env[t[1]]
+                run = set()
                 continue
             if t[1] not in self.rules:
                 raise CddlError(f"{self.name}.cddl: undefined rule {t[1]}")
             params, body = self.rules[t[1]]
             if len(params) != len(t[2]):
                 raise CddlError(f"{self.name}.cddl: {t[1]} takes {len(params)} arguments")
+            key = (t[1], self.substitute(("array", t[2]), env))
+            chain.append(t[1])
+            if key in seen or t[1] in run:
+                raise CddlError(f"{self.name}.cddl: cyclic rule reference: {' -> '.join(chain)}")
+            seen.add(key)
+            run.add(t[1])
             env = {p: (a, env) for p, a in zip(params, t[2])}
             t = body
         return t, env
@@ -1140,18 +1176,7 @@ class Schema:
 
     def resolve(self, t, env):
         """Follow plain names (and generic parameters) to a type."""
-        while t[0] == "name" and t[1] not in self.PRELUDE:
-            if t[1] in env:
-                t, env = env[t[1]]
-                continue
-            if t[1] not in self.rules:
-                raise CddlError(f"{self.name}.cddl: undefined rule {t[1]}")
-            params, body = self.rules[t[1]]
-            if len(params) != len(t[2]):
-                raise CddlError(f"{self.name}.cddl: {t[1]} takes {len(params)} arguments")
-            env = {p: (a, env) for p, a in zip(params, t[2])}
-            t = body
-        return t, env
+        return self.follow(t, env)
 
     def literal(self, t, env):
         t, _ = self.resolve(t, env)
@@ -1267,6 +1292,10 @@ CDDL_SELF_TESTS = [
      "a range bound or size must be an integer"),
     ("root = uint / matching<7>\nmatching<p> = tstr .regexp p", "root", b"\x00",
      ".regexp needs a text pattern"),
+    ("root = uint / sized<loop>\nsized<n> = bstr .size n\nloop = loop", "root", b"\x00",
+     "cyclic rule reference: loop -> loop"),
+    ("root = uint / sized<grow<uint>>\nsized<n> = bstr .size n\ngrow<x> = grow<[x]>", "root", b"\x00",
+     "cyclic rule reference: grow -> grow"),
 ]
 
 
