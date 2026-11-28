@@ -4,23 +4,25 @@
 // See docs/spikes/factory.md.
 //
 // No polling and no sleeps: every wait resolves on the RunStore's own change
-// notifications, and a hang is caught by the runner's test timeout.
+// notifications, and a hang is caught by the runner's test timeout. The clock
+// is controlled: `Date` is faked to a fixed instant (timers stay real), so every
+// timestamp the plugin persists is that instant, and the tests assert it.
 import { execFile } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const checkout = process.env.PLUGIN_CHECKOUT!;
 const repo = path.resolve(__dirname, "../../..");
 const scripts = path.join(repo, ".paseo/plugins/playbooks/scripts");
-/** Gate decisions carry a fixed time: the run's history never depends on the clock. */
-const DECIDED_AT = "2026-11-28T12:00:00.000Z";
+/** The controlled clock's fixed instant; gate decisions carry it too. */
+const CLOCK = "2026-11-28T12:00:00.000Z";
 
 type Loaded = { id: string; hidden: boolean; errors: string[]; playbook?: unknown };
 type Step = { status: string; attempts: Array<{ report?: { outcome: string } | null }>; outputs?: Record<string, unknown>; summary?: string | null; loop: number };
-type Entry = { seq: number; type: string; stepId: string | null; detail: string };
+type Entry = { seq: number; at: string; type: string; stepId: string | null; detail: string };
 type Gate = { id: string; kind: string; status: string; summary: string };
 type Run = { id: string; status: string; failure?: string | null; steps: Record<string, Step>; gates: Gate[]; history: Entry[] };
 type Store = { init(): Promise<void>; get(id: string): Run | undefined; onChange(listener: (before: Run, after: Run) => void): void };
@@ -40,6 +42,8 @@ let runs = 0;
 const runtimes: Array<{ dispose(): Promise<void> }> = [];
 
 beforeAll(async () => {
+  // Only Date is faked: the plugin's own timers and the runner's timeout stay real.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(CLOCK) });
   ({ loadPlaybooks } = await import(path.join(checkout, "server/loader.ts")));
   ({ Runtime } = await import(path.join(checkout, "server/runtime.ts")));
   ({ RunStore } = await import(path.join(checkout, "server/store.ts")));
@@ -51,6 +55,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  vi.useRealTimers();
   await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
   if (scratch) await rm(scratch, { recursive: true, force: true });
 });
@@ -107,7 +112,10 @@ const events = (run: Run, type: string, stepId?: string, afterSeq = 0) =>
 const stepDef = (playbook: string, step: string) =>
   (entries.get(playbook)!.playbook as { steps: Array<{ id: string; on: Record<string, { kind: string }> }> }).steps.find((candidate) => candidate.id === step)!;
 
-const pendingLoopGates =(run: Run) => run.gates.filter((gate) => gate.kind === "loop_limit" && gate.status === "pending");
+/** Every timestamp the plugin persisted in the run's history is the controlled clock's instant. */
+const expectClock = (run: Run) => expect([...new Set(run.history.map((entry) => entry.at))]).toEqual([CLOCK]);
+
+const pendingLoopGates = (run: Run) => run.gates.filter((gate) => gate.kind === "loop_limit" && gate.status === "pending");
 
 async function start(id: string, inputs: Record<string, unknown> = {}) {
   const entry = entries.get(id);
@@ -159,7 +167,7 @@ describe("T-200 spike, question 1: a goto loop over a worklist script", () => {
     expect(events(first, "step_reported", "work")).toHaveLength(3);
 
     const approvedAt = first.history.at(-1)!.seq;
-    await runtime.decideGate(runId, firstGate.id, { decision: "approved", comment: "spike: one more", by: "spike", via: "panel", now: DECIDED_AT });
+    await runtime.decideGate(runId, firstGate.id, { decision: "approved", comment: "spike: one more", by: "spike", via: "panel", now: CLOCK });
 
     const second = await until((run) => pendingLoopGates(run).some((gate) => gate.id !== firstGate.id));
     const secondGate = pendingLoopGates(second).find((gate) => gate.id !== firstGate.id)!;
@@ -174,12 +182,39 @@ describe("T-200 spike, question 1: a goto loop over a worklist script", () => {
     // Nothing starts while the new gate is pending.
     expect(events(second, "step_started", undefined, secondOpened.seq)).toEqual([]);
 
-    await runtime.decideGate(runId, secondGate.id, { decision: "rejected", comment: "spike: stop here", by: "spike", via: "panel", now: DECIDED_AT });
+    await runtime.decideGate(runId, secondGate.id, { decision: "rejected", comment: "spike: stop here", by: "spike", via: "panel", now: CLOCK });
     const final = await until(ended);
     print("spike_loop_gate items=a,b,c,d,e (second gate rejected)", final);
     expect(final.status).toBe("failed");
-    expect(events(final, "step_started", undefined, secondOpened.seq)).toEqual([]);
     expect(events(final, "goto")).toHaveLength(3);
+    // From the final history: each loop-limit gate's pending interval, from gate_opened to its
+    // gate_decided, holds no step start.
+    const loopGates = final.gates.filter((gate) => gate.kind === "loop_limit");
+    expect(loopGates.map((gate) => [gate.id, gate.status])).toEqual([
+      [firstGate.id, "approved"],
+      [secondGate.id, "rejected"],
+    ]);
+    const decided: Entry[] = [];
+    for (const gate of loopGates) {
+      const opened = events(final, "gate_opened").filter((entry) => entry.detail === gate.id);
+      const decision = events(final, "gate_decided").filter((entry) => entry.detail.startsWith(`${gate.id}: `));
+      expect(opened, gate.id).toHaveLength(1);
+      expect(decision, gate.id).toHaveLength(1);
+      expect(opened[0]!.seq).toBeLessThan(decision[0]!.seq);
+      const startsWhilePending = final.history.filter((entry) => entry.type === "step_started" && entry.seq > opened[0]!.seq && entry.seq < decision[0]!.seq);
+      expect(startsWhilePending, `${gate.id} pending`).toEqual([]);
+      decided.push(decision[0]!);
+    }
+    expect(decided.map((entry) => entry.detail)).toEqual([`${firstGate.id}: approved via panel`, `${secondGate.id}: rejected via panel`]);
+    // The run fails with the loop-limit rejection itself, after the second decision, and nothing follows.
+    const loopRejected = 'loop limit for "work" → "next" rejected';
+    expect(final.failure).toBe(loopRejected);
+    const failed = events(final, "run_failed");
+    expect(failed.map((entry) => entry.detail)).toEqual([loopRejected]);
+    expect(failed[0]!.seq).toBeGreaterThan(decided[1]!.seq);
+    expect(events(final, "step_started", undefined, decided[1]!.seq)).toEqual([]);
+    expect(final.history.at(-1)).toEqual(failed[0]);
+    expectClock(final);
   });
 
   it("a worklist that runs out first ends the run through `on: { empty: end }`, before work runs again", async () => {
@@ -187,6 +222,7 @@ describe("T-200 spike, question 1: a goto loop over a worklist script", () => {
     const { until } = await start("spike_loop_gate", { items: 'q"1,b\\2' });
     const final = await until(ended);
     print("spike_loop_gate items=q\"1,b\\2", final);
+    expectClock(final);
     expect(final.status).toBe("completed");
     expect(final.gates).toEqual([]);
     expect(events(final, "goto")).toHaveLength(2);
@@ -217,6 +253,7 @@ describe("T-200 spike, question 1: a goto loop over a worklist script", () => {
     const { until } = await start("spike_loop_bounded", { items: "a,b,c,d,e" });
     const final = await until(ended);
     print("spike_loop_bounded items=a,b,c,d,e", final);
+    expectClock(final);
     expect(final.status).toBe("completed");
     expect(final.gates).toEqual([]);
     expect(events(final, "goto")).toHaveLength(2);
@@ -231,6 +268,7 @@ describe("T-200 spike, question 2: roles played by scripted stubs", () => {
     const { until } = await start("spike_stub", { item });
     const final = await until(ended);
     print("spike_stub", final);
+    expectClock(final);
     expect(final.status).toBe("completed");
     expect(outcome(final.steps.review)).toBe("approved");
     expect(final.steps.review!.attempts).toHaveLength(2);
@@ -290,36 +328,74 @@ describe("T-200 spike, question 3: `end: <outcome>` inside a block that is loope
       ["again", "again->round.pick (loop 1)"],
       ["again", "again->round.pick (loop 2)"],
     ]);
-    expect(outcome(final.steps["round.pick"])).toBe("empty");
+    // Every step start of the run, in order: two full passes, then the third pass starts only round.pick.
+    expect(events(final, "step_started").map((entry) => entry.stepId)).toEqual([
+      "round.pick", "round.work", "again",
+      "round.pick", "round.work", "again",
+      "round.pick",
+    ]);
     expect(final.steps["round.pick"]!.attempts).toHaveLength(3);
+    expect(final.steps["round.work"]!.attempts).toHaveLength(2);
+    expect(final.steps.again!.attempts).toHaveLength(2);
+    expect(outcome(final.steps["round.pick"])).toBe("empty");
     expect(final.steps["round.work"]!.status).toBe("skipped");
-    const lastPick = events(final, "step_outcome", "round.pick").at(-1)!;
-    expect(events(final, "step_started", "round.work", lastPick.seq)).toEqual([]);
-    expect(events(final, "step_started", "again", lastPick.seq)).toEqual([]);
-    // The block's outcome is mapped to end, and that comes before the run completes.
-    const blockOutcome = events(final, "block_outcome");
-    expect(blockOutcome.map((entry) => entry.detail)).toEqual(["round: empty → end"]);
-    const completed = events(final, "run_completed");
-    expect(completed).toHaveLength(1);
-    expect(blockOutcome[0]!.seq).toBeLessThan(completed[0]!.seq);
+    // The third pass, from its only step start to the end of the history, in order: the pick's
+    // `empty` outcome, the block skipping round.work, the block's outcome mapped to end, run_completed.
+    const lastStart = events(final, "step_started").at(-1)!;
+    const thirdPass = final.history.filter((entry) => entry.seq >= lastStart.seq).map((entry) => [entry.type, entry.stepId, entry.detail]);
+    expect(thirdPass.map(([type, stepId]) => `${type} ${stepId ?? "-"}`)).toEqual([
+      "step_started round.pick",
+      "step_reported round.pick",
+      "step_turn_ended round.pick",
+      "step_outcome round.pick",
+      "step_completed round.pick",
+      "step_skipped round.work",
+      "block_outcome -",
+      "run_completed -",
+    ]);
+    expect(thirdPass.slice(1).map(([, , detail]) => detail)).toEqual([
+      "empty: worklist empty after 2 item(s)",
+      "completed",
+      "empty",
+      "empty",
+      'block "round" ended by "round.pick"',
+      "round: empty → end",
+      "",
+    ]);
+    expect(events(final, "block_outcome")).toHaveLength(1);
+    expect(events(final, "run_completed")).toHaveLength(1);
     // Ending the run leaves the step after the block pending: it is never marked skipped.
     expect(final.steps.again!.status).toBe("pending");
+    expectClock(final);
   });
 });
 
-describe("T-200 spike: the toy scripts' default state directory", () => {
+describe("T-200 spike: the toy scripts' state handling", () => {
   const run = promisify(execFile);
   const env = (base: string, step: string, extra: Record<string, string> = {}) => {
     const { SPIKE_STATE_DIR: _ignored, ...rest } = process.env;
     return { ...rest, XDG_RUNTIME_DIR: base, PLAYBOOK_RUN_ID: "run_default", PLAYBOOK_STEP_ID: step, ...extra };
   };
   const report = async (script: string, vars: Record<string, string>) => JSON.parse((await run(path.join(scripts, script), [], { env: vars })).stdout.trim().split("\n").at(-1)!);
+  /** Runs a script that must refuse: exit code 1, nothing on stdout (no report), and the reason on stderr. */
   const refused = async (script: string, vars: Record<string, string>) => {
-    const error = await run(path.join(scripts, script), [], { env: vars }).then(() => null, (failure: { code: number; stderr: string }) => failure);
+    const error = await run(path.join(scripts, script), [], { env: vars }).then(() => null, (failure: { code: number; stdout: string; stderr: string }) => failure);
     expect(error, `${script} refuses`).not.toBeNull();
     expect(error!.code).toBe(1);
+    expect(error!.stdout).toBe("");
     return error!.stderr.trim();
   };
+  /** Every entry of a directory with its bytes (or its link target), to show a refusal changed nothing. */
+  const snapshot = async (dir: string) =>
+    Object.fromEntries(
+      await Promise.all(
+        (await readdir(dir)).sort().map(async (name) => {
+          const file = path.join(dir, name);
+          const info = await lstat(file);
+          return [name, info.isSymbolicLink() ? `-> ${await readlink(file)}` : (await readFile(file)).toString("base64")] as const;
+        }),
+      ),
+    );
 
   it("without SPIKE_STATE_DIR, state goes to a private per-user directory, and anything unexpected is refused", async () => {
     const base = await mkdtemp(path.join(scratch, "default-"));
@@ -340,10 +416,26 @@ describe("T-200 spike: the toy scripts' default state directory", () => {
       outputs: { result: 'success:i"\\' },
     });
 
-    // A counter that is not a bounded decimal is refused, not guessed at.
-    for (const [value, why] of [["junk", "does not hold a counter"], ["-1", "does not hold a counter"], ["01", "does not hold a counter"], ["99999", "does not hold a counter"], ["1001", "is above 1000"]] as const) {
-      await writeFile(path.join(dir, "spike-stub-run_default-work"), value);
-      expect(await refused("spike-stub", env(base, "work"))).toContain(why);
+    // A counter whose raw bytes are not exactly a bounded decimal is refused, not guessed at: no
+    // report, and the state directory is left byte for byte as it was (no staging file left over).
+    const counter = path.join(dir, "spike-stub-run_default-work");
+    const malformed: Array<[string, Buffer, string]> = [
+      ["junk", Buffer.from("junk"), "does not hold a counter"],
+      ["-1", Buffer.from("-1"), "does not hold a counter"],
+      ["01", Buffer.from("01"), "does not hold a counter"],
+      ["99999", Buffer.from("99999"), "does not hold a counter"],
+      ["1001", Buffer.from("1001"), "is above 1000"],
+      ["a trailing newline", Buffer.from("1\n"), "does not hold a counter"],
+      ["a NUL", Buffer.from("1\0"), "does not hold a counter"],
+      ["a NUL inside", Buffer.from("1\x002"), "does not hold a counter"],
+      ["oversized content", Buffer.from("1".repeat(64 * 1024)), "does not hold a counter"],
+      ["an empty file", Buffer.alloc(0), "does not hold a counter"],
+    ];
+    for (const [what, bytes, why] of malformed) {
+      await writeFile(counter, bytes);
+      const before = await snapshot(dir);
+      expect(await refused("spike-stub", env(base, "work")), what).toContain(why);
+      expect(await snapshot(dir), what).toEqual(before);
     }
 
     // A state directory others can open is refused.
@@ -352,5 +444,50 @@ describe("T-200 spike: the toy scripts' default state directory", () => {
     // So is a step id that would leave the directory.
     await chmod(dir, 0o700);
     expect(await refused("spike-stub", env(base, "../escape"))).toContain("unexpected step id");
+  });
+
+  it("writes stage in a fresh file: a planted staging symlink is never followed", async () => {
+    const base = await mkdtemp(path.join(scratch, "staging-"));
+    const dir = path.join(base, `spike-t200-${process.getuid!()}`);
+    await mkdir(dir, { mode: 0o700 });
+    const counter = path.join(dir, "spike-stub-run_default-work");
+    const sentinel = path.join(base, "sentinel");
+    await writeFile(sentinel, "sentinel bytes");
+    await writeFile(counter, "1");
+    // The fixed staging name an earlier version used, planted as a link to the sentinel.
+    await symlink(sentinel, `${counter}.new`);
+
+    expect((await report("spike-stub", env(base, "work"))).summary).toBe("stub work call 2: success on none (feedback: none)");
+    expect(await readFile(sentinel, "utf8")).toBe("sentinel bytes");
+    expect(await snapshot(dir)).toEqual({
+      "spike-stub-run_default-work": Buffer.from("2").toString("base64"),
+      "spike-stub-run_default-work.new": `-> ${sentinel}`,
+    });
+  });
+
+  it("concurrent calls of one step are serialized: each call number is handed out once", async () => {
+    const base = await mkdtemp(path.join(scratch, "burst-"));
+    const calls = 24;
+    const reports = await Promise.all(Array.from({ length: calls }, () => report("spike-stub", env(base, "burst"))));
+    const numbers = reports.map((entry) => Number(/^stub burst call (\d+):/.exec(entry.summary)![1])).sort((a, b) => a - b);
+    expect(numbers).toEqual(Array.from({ length: calls }, (_, index) => index + 1));
+    expect(await snapshot(path.join(base, `spike-t200-${process.getuid!()}`))).toEqual({ "spike-stub-run_default-burst": Buffer.from(String(calls)).toString("base64") });
+  });
+
+  it("a state directory inside the checkout is refused, and nothing is created there", async () => {
+    const uid = process.getuid!();
+    const missing = path.join(repo, "docs/spikes/spike-state-missing");
+    // An override that exists, one that does not, and a default that would land in the checkout.
+    expect(await refused("spike-stub", env(scratch, "work", { SPIKE_STATE_DIR: path.join(repo, "docs/spikes") }))).toContain("is inside the checkout");
+    expect(await refused("spike-stub", env(scratch, "work", { SPIKE_STATE_DIR: missing }))).toContain("is inside the checkout");
+    expect(await refused("spike-worklist", env(path.join(repo, "docs"), "pick"))).toContain("is inside the checkout");
+    // Through a symlink from outside, too.
+    const link = path.join(scratch, "into-checkout");
+    await symlink(path.join(repo, "docs/spikes"), link);
+    expect(await refused("spike-stub", env(scratch, "work", { SPIKE_STATE_DIR: link }))).toContain("is inside the checkout");
+    for (const never of [missing, path.join(repo, `docs/spike-t200-${uid}`)]) {
+      await expect(lstat(never), never).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect((await readdir(path.join(repo, "docs/spikes"))).filter((name) => name.startsWith("spike-"))).toEqual([]);
   });
 });

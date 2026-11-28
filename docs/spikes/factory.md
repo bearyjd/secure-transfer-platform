@@ -11,7 +11,7 @@ installed on the host. Spike date: 2026-11-28.
 
 | # | Question | Answer |
 | --- | --- | --- |
-| 1 | Does a `goto` loop over a worklist script end on `max_loops`? | **Not by itself.** At the limit the plugin opens a `loop_limit` gate, and the run waits in `waiting_gate`. Approving the gate allows exactly one more loop: one more `goto`, one more pass, then a new pending `loop_limit` gate before any further step starts. Rejecting a gate **fails** the run. A clean end needs one of two things: the worklist says `empty` and that outcome routes to `end` (the run completes straight after that outcome; downstream steps do not run on that pass), or the loop-back step carries `when: { loop: "<N>" }`. In the second case the step is skipped on pass N+1 and the run completes with no gate. |
+| 1 | Does a `goto` loop over a worklist script end on `max_loops`? | **Not by itself.** At the limit the plugin opens a `loop_limit` gate, and the run waits in `waiting_gate`. Approving the gate allows exactly one more loop: one more `goto`, one more pass, then a new pending `loop_limit` gate before any further step starts. Rejecting a gate **fails** the run, with failure `loop limit for "work" → "next" rejected`, logged after the decision and as the last history entry. A clean end needs one of two things: the worklist says `empty` and that outcome routes to `end` (the run completes straight after that outcome; downstream steps do not run on that pass), or the loop-back step carries `when: { loop: "<N>" }`. In the second case the step is skipped on pass N+1 and the run completes with no gate. |
 | 2 | Can the plugin run a role as a scripted stub? | **Yes, as a `script:` step, not as a `role:` step.** `role:` has no stub option: the same role step that loads cleanly is refused once a `stub` key is added, with `steps.0.role: Unrecognized key: "stub"`. A script step can declare the same id, `outcomes`, `outputs`, `on` and `goto` as the role step it stands for. It reports through its last stdout line (`{"outcome", "summary", "outputs"}`), takes non-first outcomes into a `goto`, and receives the loop's feedback in `PLAYBOOK_FEEDBACK`. No agent and no manager is needed (`manager: { mode: none }`). |
 | 3 | Does `end: <outcome>` work inside a block that is looped around? | **Yes.** The block's own steps run again on each pass of the outer `goto` (a `goto` to a block restarts it at its first step). On the pass where the inner step takes `{ end: empty }`, the block's other steps are `skipped` and do not start, the block ends with `empty`, the plugin logs `block_outcome round: empty → end`, and only then does the run complete. The outer loop counter keeps counting across passes (two real outer `goto`s here). |
 
@@ -62,9 +62,14 @@ manager). They stay in the repository for T-212, which reuses the toy task.
 
 The scripts keep their counters in a private directory: `SPIKE_STATE_DIR` if
 the caller sets one, else `${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/spike-t200-<uid>`,
-created mode 0700. They refuse a directory that is a symlink, owned by someone
-else or open to group or others, a run or step id that is not a plain name,
-and a state file that does not hold a decimal counter from 0 to 1000.
+created mode 0700. They refuse a directory that resolves inside the checkout
+the scripts live in (checked before anything is created), is a symlink, is
+owned by someone else or is open to group or others; a run or step id that is
+not a plain name; and a state file whose raw bytes are not exactly a decimal
+counter from 0 to 1000 (the byte count comes from the file, so a trailing
+newline, a NUL or extra content is refused). Each call holds an `flock` on the
+state directory across its read and write, and stages the new value in a fresh
+`mktemp` file before renaming it over the counter.
 
 `validate_playbooks` (the live plugin) reports all five toys valid and hidden.
 `task` and `milestone` are unchanged and still valid.
@@ -80,9 +85,12 @@ behind a fake daemon API, the way the plugin's own `server/script.test.ts`
 does it. Script steps really run the scripts above, in this repository's
 directory. The harness asserts each answer and prints the run histories.
 It never polls or sleeps: each wait resolves on the `RunStore`'s change
-notifications, gate decisions carry a fixed timestamp, and a hang is caught by
-the runner's test timeout. It also runs the two scripts directly, without
-`SPIKE_STATE_DIR`, to cover the default state directory and its refusals.
+notifications, and a hang is caught by the runner's test timeout. The clock is
+controlled: the harness fakes only `Date` (timers stay real) at a fixed
+instant, gate decisions carry the same instant, and each run's history is
+asserted to hold only that timestamp. It also runs the two scripts directly to
+cover the default state directory, malformed counters, a planted staging
+symlink, concurrent calls and a state directory inside the checkout.
 
 From the repository root, with the two paths set for your host:
 
@@ -97,20 +105,24 @@ node "$SPIKE_NODE_MODULES/vitest/vitest.mjs" run --config vitest.config.mjs --si
 `~/.paseo/plugins/paseo-playbooks/59ebf5a1-b927-4888-a1eb-23ecd736790d/checkout`).
 The installed plugin ships without `zod` and `vitest`, so `SPIKE_NODE_MODULES`
 points at another local install holding vitest 4 and zod 4. Checked in a fresh
-`bash --noprofile --norc` shell. Result: `Tests 9 passed (9)`.
+`bash --noprofile --norc` shell. Result: `Tests 12 passed (12)`. Vite leaves a
+`node_modules/.vite*` cache next to the config; delete it, do not commit it.
 
 ## Run evidence
 
 Lines below are history entries (`seq type step detail`) from the harness
 run. Except in 1b, which shows the end of its history in full, repeated
 `step_started`, `step_turn_ended` and `step_outcome` lines are removed, and
-the agent part of `step_started` details is cut.
+the agent part of `step_started` details is cut. Every entry's `at` is the
+harness's fixed clock instant (asserted, not shown).
 
 ### 1a. `spike_loop_gate`, items `a,b,c,d,e`: the limit opens a gate; approval buys one loop
 
 The first gate is approved, the second rejected. Between the approval and the
-second gate there is exactly one `goto` and one pass (item `d`); no step
-starts while either gate is pending.
+second gate there is exactly one `goto` and one pass (item `d`). In the final
+history, each gate's interval from `gate_opened` to its `gate_decided` holds no
+`step_started`; `run_failed` with the loop-limit rejection comes after the
+second decision, and nothing starts after it.
 
 ```text
  3 step_reported next item: next item a (1 of 5)
@@ -204,14 +216,27 @@ A role step `implement` with `when: { mode: real }`, a script variant
 
 Run directly, without `SPIKE_STATE_DIR`: the directory
 `$XDG_RUNTIME_DIR/spike-t200-<uid>` is created mode 0700 and the counters
-advance. The state file holding `junk`, `-1`, `01`, `99999` or `1001`, the
-directory at mode 0755, and the step id `../escape` are each refused with exit
-code 1 and a message on stderr.
+advance. A state file holding `junk`, `-1`, `01`, `99999`, `1001`, `1` plus a
+newline, `1` plus a NUL, `1`, NUL, `2`, 64 KiB of `1`s, or nothing is refused
+with exit code 1, nothing on stdout (no report) and a message on stderr, and
+the state directory is byte for byte unchanged. So are the directory at mode
+0755 and the step id `../escape`.
+
+A symlink planted at the old fixed staging name (`<counter>.new`) pointing to
+a sentinel file is not followed: the call succeeds, the sentinel and the link
+are unchanged. 24 concurrent calls of one step hand out call numbers 1 to 24
+once each and leave the counter at 24 with no staging file left over. A state
+directory inside the checkout (an existing one, a missing one, the default
+under an `XDG_RUNTIME_DIR` in the checkout, or a symlink from outside into it)
+is refused, and nothing is created in the checkout.
 
 ### 3. `spike_block_loop`, items `a,b`: `end: empty` inside the looped block
 
-Exactly two outer `goto`s; on the third pass neither `round.work` nor `again`
-starts; the single `block_outcome` comes before `run_completed`.
+Exactly two outer `goto`s. The step starts, in order, are `round.pick`,
+`round.work`, `again` twice, then `round.pick` alone; `round.work` has exactly
+two attempts. The third pass is shown in full below and asserted entry by
+entry: the pick's `empty` outcome, the block's skip of `round.work`, the single
+`block_outcome`, then `run_completed`.
 
 ```text
  3 step_reported round.pick item: next item a (1 of 2)
@@ -219,7 +244,10 @@ starts; the single `block_outcome` comes before `run_completed`.
 16 goto again again->round.pick (loop 1)
 18 step_reported round.pick item: next item b (2 of 2)
 31 goto again again->round.pick (loop 2)
+32 step_started round.pick attempt 3
 33 step_reported round.pick empty: worklist empty after 2 item(s)
+34 step_turn_ended round.pick completed
+35 step_outcome round.pick empty
 36 step_completed round.pick empty
 37 step_skipped round.work block "round" ended by "round.pick"
 38 block_outcome - round: empty → end

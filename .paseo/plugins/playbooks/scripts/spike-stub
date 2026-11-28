@@ -13,6 +13,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/spike-state.sh"
 
 state="$(spike_state_file stub)"
+spike_lock
 
 outcomes=()
 IFS=',' read -r -a outcomes <<<"${PLAYBOOK_INPUT_STUB_OUTCOMES:-success}"

@@ -15,6 +15,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/spike-state.sh"
 
 state="$(spike_state_file worklist)"
+spike_lock
 
 items=()
 if [ -n "${PLAYBOOK_INPUT_ITEMS:-}" ]; then
