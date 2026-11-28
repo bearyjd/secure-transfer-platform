@@ -1,9 +1,9 @@
 diff --git a/tests/acceptance/selftest/synthetic/at990_test.go b/tests/acceptance/selftest/synthetic/at990_test.go
 deleted file mode 100644
-index 0000000..0000000
+index dd848f9..0000000
 --- a/tests/acceptance/selftest/synthetic/at990_test.go
 +++ /dev/null
-@@ -1,15 +0,0 @@
+@@ -1,16 +0,0 @@
 -package synthetic
 -
 -import (
