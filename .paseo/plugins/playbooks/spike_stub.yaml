@@ -1,0 +1,30 @@
+# Spike T-200, question 2 (docs/spikes/factory.md): roles played by scripted
+# stubs. Each script step has the id, outcomes and outputs the role step would
+# have. Toy playbook: hidden, no agents.
+title: "Spike: implement and review played by scripted stubs"
+description: >-
+  T-200 toy. The implement stub succeeds; the review stub asks for changes
+  once, then approves, so the review loop runs once.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  item: { type: string, default: toy-task }
+
+steps:
+  - id: implement
+    script: { run: spike-stub }
+    inputs: [item]
+    outputs: { result: { type: string } }
+    outcomes: [success, blocked]
+    on: { blocked: end }
+    timeout: 1m
+
+  - id: review
+    needs: [implement]
+    script: { run: spike-stub }
+    inputs: { item: ~, stub_outcomes: "changes_requested,approved" }
+    outputs: { result: { type: string } }
+    outcomes: [approved, changes_requested]
+    on: { changes_requested: { goto: implement, max_loops: 3 } }
+    timeout: 1m

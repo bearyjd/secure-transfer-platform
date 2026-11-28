@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Spike T-200 (docs/spikes/factory.md): hands out the next item of a
+# comma-separated worklist, one item per call.
+#
+# Outcome "item" with output item=<next>, or "empty" once every item was given.
+# The count of items handed out lives outside the checkout, keyed by run and
+# step, so a goto back to this step sees the next item. A toy only: a real
+# worklist must derive "next" from durable state (git), because a rerun check
+# after a daemon restart would skip an item here.
+set -euo pipefail
+
+state_dir="${SPIKE_STATE_DIR:-${TMPDIR:-/tmp}}"
+state="$state_dir/spike-worklist-${PLAYBOOK_RUN_ID:?}-${PLAYBOOK_STEP_ID:?}"
+
+items=()
+if [ -n "${PLAYBOOK_INPUT_ITEMS:-}" ]; then
+    IFS=',' read -r -a items <<<"$PLAYBOOK_INPUT_ITEMS"
+fi
+
+taken=0
+if [ -f "$state" ]; then
+    taken="$(cat "$state")"
+fi
+
+if [ "$taken" -ge "${#items[@]}" ]; then
+    printf '{"outcome":"empty","summary":"worklist empty after %s item(s)","outputs":{"item":"none"}}\n' "$taken"
+    exit 0
+fi
+
+item="${items[$taken]}"
+printf '%s\n' "$((taken + 1))" >"$state"
+printf '{"outcome":"item","summary":"next item %s (%s of %s)","outputs":{"item":"%s"}}\n' \
+    "$item" "$((taken + 1))" "${#items[@]}" "$item"

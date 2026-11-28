@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Spike T-200 (docs/spikes/factory.md): a scripted stand-in for an agent role.
+#
+# Reports outcomes from a script: PLAYBOOK_INPUT_STUB_OUTCOMES is a
+# comma-separated list; the Nth call of this step in the run reports the Nth
+# outcome, and the last one repeats (default: success). The output "result"
+# names the outcome and the item, and the summary carries any goto feedback,
+# so a run shows what the stub was given.
+set -euo pipefail
+
+state_dir="${SPIKE_STATE_DIR:-${TMPDIR:-/tmp}}"
+state="$state_dir/spike-stub-${PLAYBOOK_RUN_ID:?}-${PLAYBOOK_STEP_ID:?}"
+
+outcomes=()
+IFS=',' read -r -a outcomes <<<"${PLAYBOOK_INPUT_STUB_OUTCOMES:-success}"
+
+calls=0
+if [ -f "$state" ]; then
+    calls="$(cat "$state")"
+fi
+printf '%s\n' "$((calls + 1))" >"$state"
+
+index="$calls"
+if [ "$index" -ge "${#outcomes[@]}" ]; then
+    index=$((${#outcomes[@]} - 1))
+fi
+outcome="${outcomes[$index]}"
+item="${PLAYBOOK_INPUT_ITEM:-none}"
+feedback="$(printf '%s' "${PLAYBOOK_FEEDBACK:-none}" | tr -d '"\\' | tr '\n' ' ')"
+
+printf '{"outcome":"%s","summary":"stub %s call %s: %s on %s (feedback: %s)","outputs":{"result":"%s:%s"}}\n' \
+    "$outcome" "$PLAYBOOK_STEP_ID" "$((calls + 1))" "$outcome" "$item" "$feedback" "$outcome" "$item"

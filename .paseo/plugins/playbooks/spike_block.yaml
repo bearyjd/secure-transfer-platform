@@ -1,0 +1,29 @@
+# Spike T-200, question 3 (docs/spikes/factory.md): the block that
+# spike_block_loop loops around. It ends itself with `end: empty` when the
+# worklist is empty. Toy playbook: hidden, no agents.
+title: "Spike: one pass over the worklist, as a block"
+description: >-
+  T-200 toy. Picks the next item and works it; with nothing left it ends the
+  block with the outcome empty.
+hidden: true
+
+outcomes: [success, empty]
+
+inputs:
+  items: { type: string, required: true, description: Comma-separated worklist }
+
+steps:
+  - id: pick
+    script: { run: spike-worklist }
+    inputs: [items]
+    outputs: { item: { type: string } }
+    outcomes: [item, empty]
+    on: { empty: { end: empty } }
+    timeout: 1m
+
+  - id: work
+    needs: [pick]
+    script: { run: spike-stub }
+    inputs: [item]
+    outputs: { result: { type: string } }
+    timeout: 1m
