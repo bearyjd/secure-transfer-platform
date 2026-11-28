@@ -38,8 +38,11 @@ jobs:
             fi
           fi
       # make verify builds the pinned toolchain image (deploy/dev/Containerfile)
-      # and runs every check inside it. Each run builds the image afresh, so
-      # the vulnerability database snapshot is current.
+      # and runs every check inside it, by the image ID it built. The runner
+      # starts with no image or layer cache, so each run fetches a new
+      # vulnerability database snapshot; verify prints its fetch time,
+      # database modified time and archive SHA-256, and rejects a snapshot
+      # older than VULNDB_MAX_AGE_DAYS.
       - name: Container engine
         run: podman --version
       - name: Gate
