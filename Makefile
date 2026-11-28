@@ -1,33 +1,175 @@
 # The gate's commands. Everything here must be deterministic and offline.
+#
+# Every check runs inside the pinned toolchain image (deploy/dev/Containerfile)
+# with networking disabled. The host needs only make, git, python3 and podman
+# (or docker). Two steps use the network, before any check runs, and both are
+# verified: building the image (base pinned by digest, tools checked against
+# the Go checksum database) and downloading modules listed in go.sum.
+#
+#   make verify                       format, vet, lint, vulnerability scan, tests
+#   make verify-acceptance IDS="AT-01 AT-02"
+#   make verify-repeat BASE=origin/main
+#   make dev-shell                    a shell inside the image
+#   make dev-image-refresh            rebuild the image, new vulnerability snapshot
 
 REPEAT ?= 20
 
-verify:
+GOLANGCI_CONFIG := deploy/dev/golangci.yml
+VULNDB          := file:///opt/vulndb
+# A vulnerability database snapshot fetched longer ago than this fails verify.
+VULNDB_MAX_AGE_DAYS ?= 7
+
+ifneq ($(STP_DEV_CONTAINER),1)
+ifneq ($(STP_DEV_CONTAINER),)
+$(error STP_DEV_CONTAINER='$(STP_DEV_CONTAINER)' is set but not to 1; unset it on the host)
+endif
+# ---------------------------------------------------------------- host side
+
+ENGINE    ?= $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null)
+DEV_DIR   := deploy/dev
+DEV_FILE  := $(DEV_DIR)/Containerfile
+# The hash of every file in deploy/dev, names included, the image's whole
+# build context. If deploy/dev cannot be read, make stops here, before any
+# engine call.
+DEV_INPUTS := $(shell python3 -I scripts/dev-inputs.py $(DEV_DIR))
+ifneq ($(.SHELLSTATUS),0)
+$(error could not hash $(DEV_DIR))
+endif
+ifneq ($(words $(DEV_INPUTS)),1)
+$(error could not hash $(DEV_DIR): got '$(DEV_INPUTS)')
+endif
+DEV_TAG   := localhost/stp-dev:$(shell printf '%.16s' '$(DEV_INPUTS)')
+DEV_CACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/stp-dev
+# The immutable ID (sha256:<64 hex>) of the image built from DEV_INPUTS,
+# written by the build. Checks run by this ID, never by the tag, so a retagged
+# or replaced image is not used.
+DEV_IID   := $(DEV_CACHE)/image-$(DEV_INPUTS).id
+# Read the record once and validate it (scripts/dev-image-id.sh); each launch
+# then uses that same ID, so a concurrent refresh cannot swap the image.
+DEV_ID    := id=$$(bash scripts/dev-image-id.sh check '$(ENGINE)' '$(DEV_IID)' '$(DEV_INPUTS)') || exit 1;
+DEV_COMMIT := bash scripts/dev-image-id.sh commit '$(ENGINE)' '$(DEV_IID)' '$(DEV_INPUTS)' '$(DEV_IID).tmp'
+
+ifeq ($(notdir $(ENGINE)),podman)
+DEV_USER := --userns=keep-id
+else
+DEV_USER := --user $(shell id -u):$(shell id -g)
+endif
+
+DEV_MOUNTS := -v "$(CURDIR):/src:z" -w /src \
+	-v "$(DEV_CACHE)/mod:/go/pkg/mod:z" -v "$(DEV_CACHE)/build:/cache:z" \
+	-e STP_DEV_INPUTS=$(DEV_INPUTS)
+# Checks: no network, no module proxy, no toolchain download.
+DEV_RUN := $(DEV_ID) $(ENGINE) run --rm --network=none $(DEV_USER) $(DEV_MOUNTS) \
+	-e GOPROXY=off -e GOTOOLCHAIN=local "$$id"
+# Module download only: network on, everything checked against go.sum.
+DEV_FETCH := $(DEV_ID) $(ENGINE) run --rm $(DEV_USER) $(DEV_MOUNTS) "$$id"
+
+DEV_BUILD := $(ENGINE) build --build-arg STP_DEV_INPUTS=$(DEV_INPUTS) \
+	--iidfile '$(DEV_IID).tmp' -t $(DEV_TAG) -f $(DEV_FILE) $(DEV_DIR)
+
+verify: dev-deps
+	$(DEV_RUN) make verify
+
+verify-acceptance: dev-deps
+	$(DEV_RUN) make verify-acceptance IDS='$(IDS)'
+
+# The changed packages are worked out here, where git is, and passed in.
+# A base ref that does not resolve fails the target.
+verify-repeat: dev-deps
+	@if [ -f go.mod ] && [ -n "$(BASE)" ]; then \
+		files=$$(git diff --name-only "$(BASE)...HEAD" -- '*.go') || exit 1; \
+		pkgs=$$(printf '%s\n' $$files | xargs -r -n1 dirname | sort -u | \
+			while read -r d; do if [ -d "$$d" ]; then echo "./$$d"; fi; done); \
+		if [ -n "$$pkgs" ]; then \
+			echo "verify-repeat:" $$pkgs; \
+			$(DEV_RUN) make verify-repeat PKGS="$$(echo $$pkgs)" REPEAT='$(REPEAT)'; \
+		else echo "verify-repeat: no changed Go packages"; fi; \
+	else echo "verify-repeat: nothing to repeat"; fi
+
+dev-check-host:
+	@test -n "$(ENGINE)" || { echo "need podman or docker"; exit 1; }
+	@echo '$(DEV_INPUTS)' | grep -qxE '[0-9a-f]{64}' || { echo "could not hash $(DEV_DIR)"; exit 1; }
+	@mkdir -p "$(DEV_CACHE)/mod" "$(DEV_CACHE)/build"
+
+# Reuse the recorded image only if the record holds an immutable ID that
+# inspects as itself and carries the label for these inputs; otherwise build
+# it and record the new ID.
+dev-image: dev-check-host
+	@if id=$$(bash scripts/dev-image-id.sh check '$(ENGINE)' '$(DEV_IID)' '$(DEV_INPUTS)'); then \
+		echo "dev-image: $$id ($(DEV_INPUTS))"; \
+	else \
+		echo "dev-image: building for inputs $(DEV_INPUTS)"; \
+		rm -f '$(DEV_IID)' '$(DEV_IID).tmp'; \
+		$(DEV_BUILD) && $(DEV_COMMIT); \
+	fi
+
+dev-image-refresh: dev-check-host
+	rm -f '$(DEV_IID)' '$(DEV_IID).tmp'
+	$(DEV_BUILD) --no-cache
+	$(DEV_COMMIT)
+
+dev-deps: dev-image
+	@if [ -s go.sum ]; then $(DEV_FETCH) go mod download -x; fi
+
+dev-shell: dev-deps
+	$(DEV_ID) $(ENGINE) run --rm -it --network=none $(DEV_USER) $(DEV_MOUNTS) \
+		-e GOPROXY=off -e GOTOOLCHAIN=local "$$id" bash
+
+.PHONY: dev-check-host dev-image dev-image-refresh dev-deps dev-shell
+
+else
+# ----------------------------------------------- inside the toolchain image
+
+# STP_DEV_CONTAINER alone is not trusted. Refuse to run any check unless this
+# is the image built from the inputs the host expects, and it has no network
+# interface but loopback.
+in-image:
+	@test -r /etc/stp-dev/inputs || { echo "STP_DEV_CONTAINER=1 but this is not the toolchain image; unset it and run make on the host"; exit 1; }
+	@test -n "$(STP_DEV_INPUTS)" && [ "$$(cat /etc/stp-dev/inputs)" = "$(STP_DEV_INPUTS)" ] || { echo "toolchain image was built from inputs $$(cat /etc/stp-dev/inputs), expected '$(STP_DEV_INPUTS)'"; exit 1; }
+	@nets=$$(ls /sys/class/net) || exit 1; [ "$$nets" = "lo" ] || { echo "checks must run with networking disabled; interfaces:" $$nets; exit 1; }
+
+# Fails unless /opt/vulndb/SNAPSHOT has a well-formed fetch time, database
+# modified time and archive SHA-256, and was fetched within
+# VULNDB_MAX_AGE_DAYS (and not in the future).
+vulndb-fresh:
+	@python3 -I scripts/check-vulndb-snapshot.py /opt/vulndb/SNAPSHOT '$(VULNDB_MAX_AGE_DAYS)'
+
+# `go list` failing fails the gate. An empty module is reported, not hidden.
+verify: in-image vulndb-fresh
 	$(MAKE) -C clapet test
 	python3 tools/plan.py check
-	@if [ -f go.mod ]; then \
-		test -z "$$(gofmt -l . | tee /dev/stderr)" && \
-		go vet ./... && \
-		go test -race -count=1 ./... ; \
-	else echo "verify: no Go module yet (T-003)"; fi
+	@echo "== format"
+	@out=$$(gofmt -l . 2>&1); status=$$?; \
+	if [ "$$status" -ne 0 ] || [ -n "$$out" ]; then echo "gofmt: exit $$status; failed or needs formatting:"; echo "$$out"; exit 1; fi
+	@pkgs=$$(go list ./...) || exit 1; \
+	if [ -z "$$pkgs" ]; then echo "verify: no Go packages yet; vet, lint, vulnerability scan and tests have nothing to check"; exit 0; fi; \
+	set -e; \
+	echo "== vet"; go vet ./...; \
+	echo "== lint"; golangci-lint run --config $(GOLANGCI_CONFIG) ./...; \
+	echo "== vulnerabilities"; govulncheck -db $(VULNDB) ./...; \
+	echo "== test"; go test -race -count=1 ./...
 
 # Run the named acceptance tests (space-separated ids such as "AT-01 AT-02").
-# Test functions are named Test_AT_NN.
-verify-acceptance:
-	@if [ -d tests/acceptance ] && [ -n "$(IDS)" ]; then \
-		pattern="^Test_($$(echo $(IDS) | tr '-' '_' | tr ' ' '|'))$$"; \
-		out=$$(go test -count=1 -v -run "$$pattern" ./tests/acceptance/... 2>&1) || { echo "$$out"; exit 1; }; \
-		for id in $(IDS); do \
-			echo "$$out" | grep -q -- "--- PASS: Test_$$(echo $$id | tr '-' '_') " || { echo "verify-acceptance: $$id did not run and pass"; exit 1; }; \
-		done; echo "verify-acceptance: $(IDS) pass"; \
-	else echo "verify-acceptance: nothing required yet"; fi
+# Test functions are named Test_AT_NN. Every named id must run and pass: the
+# go test -json events must hold a "pass" for exactly that test name, and no
+# "skip" or "fail" (scripts/check-acceptance.py).
+verify-acceptance: in-image
+	@if [ -z "$(IDS)" ]; then echo "verify-acceptance: nothing required yet"; exit 0; fi; \
+	if [ ! -d tests/acceptance ]; then echo "verify-acceptance: $(IDS) required but tests/acceptance is missing"; exit 1; fi; \
+	pattern="^Test_($$(echo $(IDS) | tr '-' '_' | tr ' ' '|'))$$"; \
+	events=$$(mktemp) || exit 1; trap 'rm -f "$$events"' EXIT; \
+	go test -json -count=1 -run "$$pattern" ./tests/acceptance/... >"$$events"; status=$$?; \
+	if [ "$$status" -ne 0 ]; then cat "$$events"; echo "verify-acceptance: go test exited $$status"; exit 1; fi; \
+	python3 -I scripts/check-acceptance.py "$$events" $(IDS)
 
-# Run the tests of every package changed since BASE many times. A test that
-# fails once in REPEAT runs is a failing test.
-verify-repeat:
-	@if [ -f go.mod ] && [ -n "$(BASE)" ]; then \
-		pkgs=$$(git diff --name-only $(BASE)...HEAD -- '*.go' | xargs -r -n1 dirname | sort -u | sed 's|^|./|'); \
-		if [ -n "$$pkgs" ]; then go test -race -count=$(REPEAT) $$pkgs; fi; \
+# Run the tests of the given packages many times. A test that fails once in
+# REPEAT runs is a failing test.
+verify-repeat: in-image
+	@if [ -n "$(PKGS)" ]; then go test -race -count=$(REPEAT) $(PKGS); \
 	else echo "verify-repeat: nothing to repeat"; fi
+
+.PHONY: in-image vulndb-fresh
+
+endif
 
 .PHONY: verify verify-acceptance verify-repeat

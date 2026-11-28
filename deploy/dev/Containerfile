@@ -1,0 +1,60 @@
+# The pinned toolchain image. `make verify` builds it once per change to
+# deploy/dev, records the image ID it built, and runs every Go check inside
+# that image, by ID, with networking disabled. Build it through the Makefile
+# (`make dev-image`), which passes the STP_DEV_INPUTS build argument.
+#
+# The base image is pinned by the digest of its multi-architecture index
+# (amd64 and arm64 both resolve from it). The tools are pinned by version and
+# checked against the Go checksum database when they are installed.
+#
+# To move to a newer toolchain, change the tag and the digest together:
+#
+#   podman pull docker.io/library/golang:<version>-bookworm
+#   podman image inspect --format '{{.RepoDigests}}' docker.io/library/golang:<version>-bookworm
+#
+# and take the digest whose `podman manifest inspect` is an image index.
+
+FROM docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+
+ARG GOLANGCI_LINT_VERSION=v2.15.0
+ARG GOVULNCHECK_VERSION=v1.10.0
+
+ENV GOTOOLCHAIN=local \
+    GOBIN=/usr/local/bin \
+    CGO_ENABLED=1
+
+RUN go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" \
+    && go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}" \
+    && go clean -cache -modcache
+
+# A snapshot of the Go vulnerability database, taken when the image is built,
+# so the scan in `make verify` needs no network. fetch-vulndb.py bounds the
+# download size, entry count and expanded size, and writes
+# /opt/vulndb/SNAPSHOT (fetch time, database modified time, archive SHA-256).
+# `make verify` rejects a snapshot older than VULNDB_MAX_AGE_DAYS; CI builds
+# a fresh one on every run, and locally `make dev-image-refresh` takes one.
+COPY fetch-vulndb.py /usr/local/lib/stp-dev/fetch-vulndb.py
+RUN python3 -I /usr/local/lib/stp-dev/fetch-vulndb.py https://vuln.go.dev/vulndb.zip /opt/vulndb \
+    && chmod -R a+rX /opt/vulndb
+
+# Writable locations for whichever user the container runs as.
+RUN mkdir -p /go/pkg/mod /cache && chmod 1777 /go /go/pkg /go/pkg/mod /cache
+
+# The hash of deploy/dev that this image was built from. The Makefile passes
+# the hash it expects in STP_DEV_INPUTS and refuses to run checks when the two
+# differ, when this file is absent, or when the container has a network.
+ARG STP_DEV_INPUTS
+RUN test -n "${STP_DEV_INPUTS}" \
+    && mkdir -p /etc/stp-dev \
+    && printf '%s\n' "${STP_DEV_INPUTS}" > /etc/stp-dev/inputs
+LABEL stp.dev.inputs="${STP_DEV_INPUTS}"
+
+# The Makefile checks this, and the three conditions above, to know it is
+# inside the image.
+ENV STP_DEV_CONTAINER=1 \
+    HOME=/tmp \
+    GOCACHE=/cache/go-build \
+    GOLANGCI_LINT_CACHE=/cache/golangci-lint \
+    GOFLAGS="-mod=readonly -buildvcs=false"
+
+WORKDIR /src

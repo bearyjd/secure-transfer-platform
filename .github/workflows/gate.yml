@@ -4,6 +4,8 @@
 # Pull request titles must start with the task id, for example "T-020: ...".
 # Not yet exercised on GitHub; treat the first run as a test of this file.
 name: gate
+permissions:
+  contents: read
 on:
   pull_request:
     branches: [main]
@@ -30,6 +32,18 @@ jobs:
           echo "role: $role"
           if [ "$role" != "lead" ] && [ "$role" != "tests" ]; then
             git checkout "$BASE" -- scripts tools Makefile acceptance tasks clapet
+            # The toolchain image and lint configuration judge the change too.
+            if git cat-file -e "$BASE:deploy/dev"; then
+              git checkout "$BASE" -- deploy/dev
+            fi
           fi
+      # make verify builds the pinned toolchain image (deploy/dev/Containerfile)
+      # and runs every check inside it, by the image ID it built. The runner
+      # starts with no image or layer cache, so each run fetches a new
+      # vulnerability database snapshot; verify prints its fetch time,
+      # database modified time and archive SHA-256, and rejects a snapshot
+      # older than VULNDB_MAX_AGE_DAYS.
+      - name: Container engine
+        run: podman --version
       - name: Gate
         run: scripts/gate.sh "${{ steps.task.outputs.id }}" "origin/${{ github.base_ref }}"
