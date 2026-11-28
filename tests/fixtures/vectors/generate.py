@@ -278,7 +278,12 @@ class Decoder:
                 ib = self.take(1)[0]
                 if ib >> 5 != major or ib & 31 == 31:
                     raise Reject("MALFORMED", "bad chunk in indefinite string")
-                parts.append(self.take(self.arg(ib & 31)))
+                chunk = self.take(self.arg(ib & 31))
+                if major == 3:
+                    # Each chunk must be valid UTF-8 on its own (RFC 8949
+                    # section 3.2.3): a character split across chunks is malformed.
+                    self.text(chunk)
+                parts.append(chunk)
             self.take(1)
             b = b"".join(parts)
             return b if major == 2 else self.text(b)
@@ -1011,8 +1016,90 @@ def load_schema(name):
 class Schema:
     PRELUDE = ("bstr", "tstr", "uint", "nint", "int", "any")
 
-    def __init__(self, name):
-        self.name, self.rules = name, load_schema(name)
+    def __init__(self, name, rules=None):
+        self.name = name
+        self.rules = load_schema(name) if rules is None else rules
+        self.check()
+
+    # Static checks, independent of any vector: match() stops at the first
+    # choice alternative that fits, so an error in a later alternative would
+    # otherwise never be seen.
+
+    def check(self):
+        for rule, (params, body) in self.rules.items():
+            self.check_type(body, set(params), rule)
+
+    def check_name(self, t, params, where):
+        name, args = t[1], t[2]
+        for a in args:
+            self.check_type(a, params, where)
+        if name in params or name in self.PRELUDE:
+            if args:
+                raise CddlError(f"{self.name}.cddl: {where}: {name} takes no arguments")
+            return
+        if name not in self.rules:
+            raise CddlError(f"{self.name}.cddl: {where}: undefined rule {name}")
+        if len(self.rules[name][0]) != len(args):
+            raise CddlError(f"{self.name}.cddl: {where}: {name} takes {len(self.rules[name][0])} arguments")
+
+    def check_bound(self, t, params, where):
+        """A range bound or size: an integer, or a rule that resolves to one."""
+        if t[0] == "name" and t[1] in params:
+            return
+        self.check_type(t, params, where)
+        self.literal(t, {})
+
+    def check_type(self, t, params, where):
+        kind = t[0]
+        if kind == "name":
+            self.check_name(t, params, where)
+        elif kind in ("int", "text"):
+            pass
+        elif kind == "choice":
+            for a in t[1]:
+                self.check_type(a, params, where)
+        elif kind == "range":
+            self.check_bound(t[1], params, where)
+            self.check_bound(t[2], params, where)
+        elif kind == "size":
+            self.check_type(t[1], params, where)
+            bound = t[2]
+            if bound[0] == "name" and bound[1] not in params:
+                self.check_type(bound, params, where)
+                bound, _ = self.resolve(bound, {})
+            if bound[0] == "range":
+                self.check_bound(bound[1], params, where)
+                self.check_bound(bound[2], params, where)
+            else:
+                self.check_bound(bound, params, where)
+        elif kind == "regexp":
+            self.check_type(t[1], params, where)
+            rx = t[2]
+            if not (rx[0] == "name" and rx[1] in params):
+                self.check_type(rx, params, where)
+                rx, _ = self.resolve(rx, {})
+                if rx[0] != "text":
+                    raise CddlError(f"{self.name}.cddl: {where}: .regexp needs a text pattern")
+                try:
+                    re.compile(rx[1])
+                except re.error as e:
+                    raise CddlError(f"{self.name}.cddl: {where}: bad .regexp pattern: {e}") from None
+        elif kind == "cbor":
+            self.check_type(t[1], params, where)
+            self.check_type(t[2], params, where)
+        elif kind == "tag":
+            self.check_type(t[2], params, where)
+        elif kind in ("map", "array"):
+            for _lo, _hi, key, value in t[1]:
+                if kind == "map" and key is None:
+                    raise CddlError(f"{self.name}.cddl: {where}: map member without a key")
+                if kind == "array" and key is not None:
+                    raise CddlError(f"{self.name}.cddl: {where}: array member with a key")
+                if key is not None:
+                    self.check_type(key, params, where)
+                self.check_type(value, params, where)
+        else:
+            raise CddlError(f"{self.name}.cddl: {where}: unsupported construct {kind}")
 
     def resolve(self, t, env):
         """Follow plain names (and generic parameters) to a type."""
@@ -1127,6 +1214,31 @@ class Schema:
         if not self.match(("name", root, []), value):
             return f"does not match rule {root} of schemas/{self.name}.cddl"
         return None
+
+
+# In-memory schemas that the static checks must reject, with the error each
+# must report. Each would match its valid value if only match() were used.
+CDDL_SELF_TESTS = [
+    ("root = uint / undefined-rule", "root", b"\x00", "undefined rule undefined-rule"),
+    ("root = uint / [* missing]", "root", b"\x00", "undefined rule missing"),
+    ("root = uint / { 0 => bstr .size undefined-size }", "root", b"\x00", "undefined rule undefined-size"),
+    ("root = uint / pair<uint>\npair<a, b> = [a, b]", "root", b"\x00", "pair takes 2 arguments"),
+    ("root = uint / tstr .regexp 7", "root", b"\x00", ".regexp needs a text pattern"),
+]
+
+
+def cddl_self_test():
+    problems = []
+    for src, root, data, expected in CDDL_SELF_TESTS:
+        rules = CddlParser(cddl_tokens(src)).rules()
+        try:
+            why = Schema("self-test", rules).validate(data, root)
+            problems.append(f"cddl self-test {src!r}: expected {expected!r}, but the schema was accepted"
+                            + (f" ({why})" if why else f" and {data.hex()} matched"))
+        except CddlError as e:
+            if expected not in str(e):
+                problems.append(f"cddl self-test {src!r}: expected {expected!r}, got {e}")
+    return problems
 
 
 # --------------------------------------------------------------------------
@@ -1680,6 +1792,7 @@ def bundle_vectors():
     ra = sign(K_LOW_RECEIPT, low_receipt(TA))
     rc_ = sign(K_LOW_RECEIPT, low_receipt(TC))
     quarantined = sign(K_LOW_RECEIPT, low_receipt(TB, "QUARANTINED") | {13: "CONFLICTING_CONTENT"})
+    receipt_tc_id = sign(K_LOW_RECEIPT, low_receipt(TB) | {2: TC.id})
     other_receiver = sign(K_LOW_RECEIPT_2, low_receipt(TB) | {3: "low-drop-02"})
     high = sign(K_HIGH_RECEIPT, high_receipt(TB, "PROMOTED", promotion=PROMOTION_B))
     valid = [
@@ -1701,6 +1814,9 @@ def bundle_vectors():
           promo(TB, rb, k2=TC.id), "BUNDLE_MISMATCH"),
         B("receipt-other-transfer", "LOW receipt and promotion of transfer 3 with transfer 2's package",
           pb, rc_, promo(TC, rc_), "BUNDLE_MISMATCH"),
+        B("receipt-transfer-id-only", "only the LOW receipt names transfer 3; its digests, the package "
+          "and the promotion (signed over this receipt's digest) are transfer 2's",
+          pb, receipt_tc_id, promo(TB, receipt_tc_id), "BUNDLE_MISMATCH"),
         B("promoter-not-receiver", "receipt signed by low-drop-02, promotion by low-drop-01", pb,
           other_receiver, promo(TB, other_receiver), "BUNDLE_MISMATCH"),
         B("receipt-manifest-digest", "receipt manifest_digest is transfer 3's",
@@ -1800,12 +1916,18 @@ def profile_vectors():
         V("depth-8-with-integer", "eight nested arrays around the integer 0", b"\x81" * 8 + b"\x00"),
         V("depth-8-tag-and-arrays", "tag 18 around seven nested arrays: eight levels", b"\xd2" + nest(7)),
         V("depth-8-maps", "eight nested maps {0: {0: ... {}}}", b"\xa1\x00" * 7 + b"\xa0"),
+        V("depth-8-innermost-tag", "seven nested arrays around tag 18 around the integer 0: eight levels",
+          b"\x81" * 7 + b"\xd2\x00"),
     ]
     invalid = [
         X("depth-9-empty-arrays", "nine nested arrays, the innermost empty", nest(9), "MALFORMED"),
         X("depth-9-with-integer", "nine nested arrays around the integer 0", b"\x81" * 9 + b"\x00", "MALFORMED"),
         X("depth-9-tag-and-arrays", "tag 18 around eight nested arrays: nine levels; tags count",
           b"\xd2" + nest(8), "MALFORMED"),
+        X("depth-9-innermost-tag", "eight nested arrays around tag 18 around the integer 0: "
+          "the tag is the ninth level", b"\x81" * 8 + b"\xd2\x00", "MALFORMED"),
+        X("text-chunk-split-utf8", "indefinite text whose two chunks split the two-byte character U+00A2",
+          bytes.fromhex("7f61c261a2ff"), "MALFORMED"),
         X("depth-9-maps", "nine nested maps", b"\xa1\x00" * 8 + b"\xa0", "MALFORMED"),
         X("depth-9-indefinite", "nine nested arrays, the innermost of indefinite length",
           b"\x81" * 8 + b"\x9f\xff", "MALFORMED"),
@@ -1951,6 +2073,11 @@ def check_all(files, schemas):
 
 def main(argv):
     files = vectors()
+    self_test = cddl_self_test()
+    if self_test:
+        for p in self_test:
+            print(p, file=sys.stderr)
+        return 1
     try:
         schemas = {name: Schema(name) for name in CDDL_FILES}
     except CddlError as e:

@@ -27,6 +27,12 @@
       "description": "eight nested maps {0: {0: ... {}}}",
       "hex": "a100a100a100a100a100a100a100a0",
       "diag": "{0: {0: {0: {0: {0: {0: {0: {}}}}}}}}"
+    },
+    {
+      "name": "depth-8-innermost-tag",
+      "description": "seven nested arrays around tag 18 around the integer 0: eight levels",
+      "hex": "81818181818181d200",
+      "diag": "[[[[[[[18(0)]]]]]]]"
     }
   ],
   "invalid": [
@@ -46,6 +52,18 @@
       "name": "depth-9-tag-and-arrays",
       "description": "tag 18 around eight nested arrays: nine levels; tags count",
       "hex": "d28181818181818180",
+      "error": "MALFORMED"
+    },
+    {
+      "name": "depth-9-innermost-tag",
+      "description": "eight nested arrays around tag 18 around the integer 0: the tag is the ninth level",
+      "hex": "8181818181818181d200",
+      "error": "MALFORMED"
+    },
+    {
+      "name": "text-chunk-split-utf8",
+      "description": "indefinite text whose two chunks split the two-byte character U+00A2",
+      "hex": "7f61c261a2ff",
       "error": "MALFORMED"
     },
     {
