@@ -6,13 +6,17 @@ Run while the toolchain image is built:
 
 Fails, and leaves nothing behind in DEST, if the server redirects (no
 request is made to the redirect target), the download is larger than
-MAX_DOWNLOAD bytes, the archive's end-of-central-directory record declares
-more than MAX_ENTRIES entries or a central directory larger than its entry
-count allows (both checked before the archive is parsed), an entry uses a
-compression method other than stored or deflated, any entry or the whole
+MAX_DOWNLOAD bytes, the archive's tail holds other than exactly one
+end-of-central-directory signature, its comment does not end the file
+exactly, its central directory does not end exactly where the record
+starts, the record declares more than MAX_ENTRIES entries or a central
+directory larger than its entry count allows (all checked before the
+archive is parsed), an entry uses a compression method other than stored
+or deflated, a stored entry's compressed and expanded sizes differ, an
+entry expands to other than its declared size, any entry or the whole
 expands past MAX_ENTRY or MAX_EXPANDED bytes, an entry name contains a NUL
 byte or is not a plain relative path, or the database index is larger than
-MAX_INDEX bytes, missing or malformed.
+MAX_INDEX bytes, missing, malformed or holds a duplicate key.
 
 On success DEST/SNAPSHOT records what was fetched, as key=value lines:
 source, fetched_at, fetched_at_unix, db_modified and zip_sha256. The
@@ -99,8 +103,9 @@ def central_directory_entries(archive):
     Read before ZipFile parses the central directory, so an archive that
     declares too many entries, or a central directory too large for its
     entry count, is refused without building a list of them.
-    Refuses multi-disk and ZIP64 archives, and any trailing data after the
-    record's comment.
+    Refuses multi-disk and ZIP64 archives, more than one record signature
+    in the searched tail, any trailing data after the record's comment, and
+    any gap between the central directory and the record.
     """
     size = os.path.getsize(archive)
     if size < EOCD_SIZE:
@@ -109,17 +114,18 @@ def central_directory_entries(archive):
         tail_len = min(size, EOCD_SIZE + MAX_COMMENT)
         f.seek(size - tail_len)
         tail = f.read(tail_len)
-    # The record is the last signature whose comment ends exactly at the end
-    # of the file.
-    pos = tail.rfind(EOCD)
-    while pos >= 0:
-        if pos + EOCD_SIZE <= len(tail):
-            (comment_len,) = struct.unpack_from("<H", tail, pos + 20)
-            if pos + EOCD_SIZE + comment_len == len(tail):
-                break
-        pos = tail.rfind(EOCD, 0, pos)
-    if pos < 0:
-        fail("archive has no end-of-central-directory record")
+    # Exactly one signature may appear in the searched tail, so this check
+    # and ZipFile cannot pick different records.
+    count = tail.count(EOCD)
+    if count != 1:
+        fail(f"archive has {count} end-of-central-directory signatures in its tail, want exactly 1")
+    pos = tail.find(EOCD)
+    if pos + EOCD_SIZE > len(tail):
+        fail("end-of-central-directory record is truncated")
+    (comment_len,) = struct.unpack_from("<H", tail, pos + 20)
+    if pos + EOCD_SIZE + comment_len != len(tail):
+        fail("end-of-central-directory comment does not end the archive exactly")
+    eocd_at = size - tail_len + pos
     disk, cd_disk, disk_entries, entries, cd_size, cd_offset = struct.unpack_from("<HHHHII", tail, pos + 4)
     if disk != 0 or cd_disk != 0 or disk_entries != entries:
         fail("multi-disk archives are not accepted")
@@ -131,8 +137,8 @@ def central_directory_entries(archive):
         fail(f"archive declares {entries} entries, limit {MAX_ENTRIES}")
     if cd_size < entries * CD_HEADER_SIZE or cd_size > entries * MAX_CD_HEADER:
         fail(f"central directory is {cd_size} bytes, not plausible for {entries} entries")
-    if cd_offset + cd_size > size - (tail_len - pos):
-        fail("central directory lies outside the archive")
+    if cd_offset + cd_size != eocd_at:
+        fail("central directory does not end exactly at the end-of-central-directory record")
     with open(archive, "rb") as f:
         f.seek(cd_offset)
         cd = f.read(cd_size)
@@ -181,6 +187,8 @@ def extract(archive, dest):
                 fail("unsafe entry name " + repr(info.filename))
             if info.compress_type not in METHODS:
                 fail(f"entry {info.filename} uses compression method {info.compress_type}; only stored and deflated are accepted")
+            if info.compress_type == zipfile.ZIP_STORED and info.compress_size != info.file_size:
+                fail(f"stored entry {info.filename} has compressed size {info.compress_size}, expanded size {info.file_size}")
             if info.flag_bits & 0x1:
                 fail(f"entry {info.filename} is encrypted")
             mode = (info.external_attr >> 16) & 0o170000
@@ -212,6 +220,8 @@ def extract(archive, dest):
                     if written > MAX_EXPANDED:
                         fail(f"archive expands past {MAX_EXPANDED} bytes")
                     dst.write(chunk)
+            if entry != info.file_size:
+                fail(f"entry {info.filename} expanded to {entry} bytes, declares {info.file_size}")
 
 
 MAX_INDEX = 1 << 16  # bytes for index/db.json
@@ -222,6 +232,16 @@ def reject_constant(name):
     raise ValueError(f"non-standard JSON constant {name}")
 
 
+def unique_keys(pairs):
+    """Build a JSON object, rejecting a key that appears twice (at any level)."""
+    doc = {}
+    for key, value in pairs:
+        if key in doc:
+            raise ValueError(f"duplicate key {key!r}")
+        doc[key] = value
+    return doc
+
+
 def db_modified(dest):
     try:
         with open(os.path.join(dest, "index", "db.json"), "rb") as f:
@@ -229,7 +249,7 @@ def db_modified(dest):
         if len(raw) > MAX_INDEX:
             fail(f"index/db.json is larger than {MAX_INDEX} bytes")
         # json.loads rejects trailing data after the one top-level value.
-        doc = json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+        doc = json.loads(raw.decode("utf-8"), parse_constant=reject_constant, object_pairs_hook=unique_keys)
         modified = doc["modified"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         fail(f"index/db.json missing or malformed: {e}")
