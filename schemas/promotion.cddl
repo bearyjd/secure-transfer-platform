@@ -1,0 +1,21 @@
+; Record 8: promotion record. Signed by LOW-DROP (purpose promotion-signing)
+; and sent with the unchanged original package to HIGH-DROP.
+; Read with common.cddl. Rules: docs/PROTOCOL.md, "8. Promotion record".
+
+signed-promotion = signed<promotion>   ; at most 1024 bytes in total
+
+promotion = {
+  0 => type-promotion,
+  1 => schema-version,
+  2 => uuid7,            ; transfer_id
+  3 => appliance-id,     ; promoter; must be the appliance the signing key belongs to
+  4 => appliance-id,     ; destination; must differ from promoter
+  5 => mode,             ; mode
+  6 => time,             ; promoted_at
+  7 => digest,           ; authorization_digest, from the manifest
+  8 => digest,           ; manifest_digest
+  9 => digest,           ; low_receipt_digest: SHA-256 of LOW-DROP's signed collection receipt
+  ? 10 => operator-id,   ; approver; required for MANUAL, absent for AUTOMATIC
+}
+
+mode = "AUTOMATIC" / "MANUAL" / "SELECTIVE"

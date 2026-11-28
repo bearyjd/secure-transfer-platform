@@ -1,0 +1,21 @@
+; Record 5: CDS submission record. Written by SOURCE, unsigned, local only.
+; It records what SOURCE did. It is never evidence of delivery.
+; Read with common.cddl. Rules: docs/PROTOCOL.md, "5. CDS submission record".
+
+submission = {
+  0 => type-submission,
+  1 => schema-version,
+  2 => uuid7,            ; transfer_id
+  3 => appliance-id,     ; source
+  4 => route,            ; route
+  5 => flow,             ; flow directory written; must match route
+  6 => digest,           ; package_digest: SHA-256 of the whole .pkg file
+  7 => size,             ; package_size
+  8 => time,             ; submitted_at
+  9 => 1..16,            ; attempt: 1 for the first copy, 2 for the second
+  10 => status,          ; status
+  ? 11 => reason-code,   ; reason; only with TRANSFER_FAILED
+}
+
+flow   = "route-high" / "route-low"
+status = "CDS_SUBMITTED" / "TRANSFER_FAILED"

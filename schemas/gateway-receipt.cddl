@@ -1,0 +1,20 @@
+; Record 6: gateway receipt. A gateway's own, unsigned, local record of
+; what it found in its CDS spool. It is a local observation, not an
+; authenticated downstream event.
+; Read with common.cddl. Rules: docs/PROTOCOL.md, "6. Gateway receipt".
+
+gateway-receipt = {
+  0 => type-gateway-receipt,
+  1 => schema-version,
+  2 => uuid7,            ; transfer_id, from the spool file name
+  3 => appliance-id,     ; gateway
+  4 => route,            ; route: the gateway's own configured route
+  5 => digest,           ; package_digest
+  6 => size,             ; package_size
+  7 => time,             ; received_at
+  8 => outcome,          ; outcome
+  ? 9 => digest,         ; manifest_digest; required unless QUARANTINED
+  ? 10 => reason-code,   ; reason; only with WRONG_ROUTE or QUARANTINED
+}
+
+outcome = "GATEWAY_RECEIVED" / "WRONG_ROUTE" / "DUPLICATE" / "QUARANTINED"

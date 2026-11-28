@@ -1,0 +1,13 @@
+; Record 2: five Ws provenance. Never stands alone on the wire: it is
+; embedded in an authorization and covered by that signature.
+; Read with common.cddl. Rules: docs/PROTOCOL.md, "2. Five Ws provenance".
+
+provenance = {
+  0 => type-provenance,
+  1 => schema-version,
+  2 => text-128,   ; who
+  3 => text-128,   ; what
+  4 => time,       ; when
+  5 => text-128,   ; where
+  6 => text-128,   ; why
+}

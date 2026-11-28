@@ -1,0 +1,21 @@
+; Record 3: source processing manifest. Signed by SOURCE (purpose manifest-signing).
+; The cleartext, signed part of every package.
+; Read with common.cddl. Rules: docs/PROTOCOL.md, "3. Source processing manifest".
+
+signed-manifest = signed<manifest>   ; at most 1024 bytes in total
+
+manifest = {
+  0 => type-manifest,
+  1 => schema-version,
+  2 => uuid7,          ; transfer_id; equals the authorization's and the spool file name
+  3 => appliance-id,   ; source; must be the appliance the signing key belongs to
+  4 => route,          ; route: the signed route every gateway and receiver checks
+  5 => digest,         ; authorization_digest: SHA-256 of the signed authorization's bytes
+  6 => time,           ; processed_at
+  7 => digest,         ; ciphertext_digest: SHA-256 of the package's ciphertext
+  8 => size,           ; ciphertext_size
+  9 => recipients,     ; recipient sets the ciphertext is encrypted to
+}
+
+; Must contain route. A HIGH transfer is encrypted to HIGH only.
+recipients = ["HIGH"] / ["LOW"] / ["HIGH", "LOW"]

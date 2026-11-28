@@ -1,0 +1,67 @@
+; Common definitions for every record schema in this directory (RFC 8610 CDDL).
+;
+; Each record file is read together with this one. The encoding rules that
+; CDDL cannot express (deterministic encoding, size limits, verification
+; order, cross-field rules, error codes) are in docs/PROTOCOL.md, which is
+; normative. Golden vectors: tests/fixtures/vectors/.
+;
+; Contract version 1. Changing anything here is a contract change.
+
+; ---- Record type codes (key 0 of every record) ----
+type-authorization      = 1
+type-provenance         = 2
+type-manifest           = 3
+type-package            = 4
+type-submission         = 5
+type-gateway-receipt    = 6
+type-collection-receipt = 7
+type-promotion          = 8
+type-audit-event        = 9
+type-appliance          = 10
+type-sealed             = 11   ; inside a package's ciphertext; not one of the ten records
+
+schema-version = 1
+
+; ---- Scalars ----
+max-time    = 253402300799     ; 9999-12-31T23:59:59Z
+; Parser ceiling: no size field, ciphertext or content above it is
+; well-typed, whatever an appliance is configured to accept. It is NOT the
+; configured maximum transfer size (D-08: the flow's max_size and record
+; 10's max_package_size), which is policy, may be lower, and is checked
+; after the contract's steps. Its value is an open point: PROTOCOL.md,
+; "Parser ceiling and configured limit", and docs/requests/T-002.md.
+parser-ceiling = 67108864
+max-uint53  = 9007199254740991
+
+time        = 0..max-time      ; seconds since 1970-01-01T00:00:00Z, UTC, no leap seconds
+uuid7       = bstr .size 16    ; RFC 9562 UUIDv7: version nibble 7, variant bits 10 (PROTOCOL.md)
+digest      = bstr .size 32    ; SHA-256
+kid         = bstr .size 16    ; first 16 bytes of SHA-256(raw 32-byte public key)
+public-key  = bstr .size 32    ; raw Ed25519 or X25519 public key
+size        = 1..parser-ceiling
+
+appliance-id = tstr .regexp "[a-z][a-z0-9-]{0,31}"
+operator-id  = tstr .regexp "[a-z0-9][a-z0-9._-]{0,31}"
+reason-code  = tstr .regexp "[A-Z][A-Z0-9_]{0,47}"
+
+; Free text: 1 to 128 bytes of UTF-8, no C0 or C1 control characters and no DEL.
+text-128 = tstr .size (1..128)
+
+route = "HIGH" / "LOW"
+
+; ---- Signed records: COSE_Sign1 (RFC 9052) with Ed25519 ----
+;
+; COSE_Sign1_Tagged, with exactly this protected header and an empty
+; unprotected header. The payload is the deterministic encoding of the
+; record named by the including schema.
+signed<payload> = #6.18([
+  protected:   bstr .cbor protected-header,
+  unprotected: {},
+  payload:     bstr .cbor payload,
+  signature:   bstr .size 64,
+])
+
+protected-header = {
+  1 => -8,     ; alg: EdDSA (Ed25519)
+  4 => kid,    ; kid
+}

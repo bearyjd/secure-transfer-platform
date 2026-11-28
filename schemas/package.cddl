@@ -1,0 +1,12 @@
+; Record 4: encrypted package descriptor. The whole content of a
+; <transfer-id>.pkg file in the CDS spool. Unsigned container; its manifest
+; is signed and binds the ciphertext by digest and size.
+; Read with common.cddl and manifest.cddl.
+; Rules: docs/PROTOCOL.md, "4. Encrypted package descriptor".
+
+package = {                ; at most parser-ceiling bytes in total
+  0 => type-package,
+  1 => schema-version,
+  2 => signed-manifest,    ; manifest, embedded as a COSE_Sign1 item (not wrapped in a bstr)
+  3 => bstr .size size,    ; ciphertext: age encryption of a `sealed` map (sealed.cddl)
+}

@@ -1,0 +1,26 @@
+; Record 7: cloud collection receipt. Signed by HIGH-DROP (purpose
+; receipt-signing-high) or LOW-DROP (purpose receipt-signing-low). The only
+; record that can show a transfer was collected.
+; Read with common.cddl. Rules: docs/PROTOCOL.md, "7. Cloud collection receipt".
+
+signed-collection-receipt = signed<collection-receipt>   ; at most 1024 bytes in total
+
+collection-receipt = {
+  0 => type-collection-receipt,
+  1 => schema-version,
+  2 => uuid7,            ; transfer_id
+  3 => appliance-id,     ; receiver; must be the appliance the signing key belongs to
+  4 => route,            ; collection: HIGH or LOW; must match the signing key's purpose
+  5 => ingest,           ; ingest
+  6 => route,            ; original_route: the route in the signed manifest
+  7 => digest,           ; authorization_digest, from the manifest
+  8 => digest,           ; manifest_digest: SHA-256 of the signed manifest's bytes
+  9 => digest,           ; ciphertext_digest, from the manifest
+  10 => time,            ; received_at
+  11 => outcome,         ; outcome
+  ? 12 => digest,        ; promotion_digest; present exactly when ingest is PROMOTED
+  ? 13 => reason-code,   ; reason; only with QUARANTINED
+}
+
+ingest  = "DIRECT" / "PROMOTED"
+outcome = "COLLECTED" / "DUPLICATE" / "QUARANTINED"
