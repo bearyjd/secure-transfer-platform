@@ -7,6 +7,7 @@
   plan.py done                      list task ids found in commit subjects on origin/main
   plan.py prompt TASK               print the brief to hand an agent for TASK
   plan.py changes TASK BASE_REF     fail if the diff from BASE_REF touches paths TASK may not touch
+  plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py promote TASK              add TASK's acceptance ids to acceptance/passing.txt (merge step only)
 
@@ -21,6 +22,10 @@ import tomllib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ROLES = {"lead", "tests", "implementer", "infra", "human"}
 LEVELS = {"L2", "L3", "L4", "L6"}
+
+# A decision pull request (title "D-NN: ...") records an owner decision. It may
+# touch only these paths. Anything else is a task's work and needs a task id.
+DECISION_PATHS = ("docs/DECISIONS.md", "docs/adr/", "docs/requests/")
 
 
 def load():
@@ -201,6 +206,25 @@ def changes(task_id, base):
     return 1 if bad else 0
 
 
+def decision_changes(base):
+    """Fail closed: an empty diff, a git error or any path outside DECISION_PATHS fails."""
+    out = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=ROOT,
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        print("plan: " + out.stderr.strip(), file=sys.stderr)
+        return 1
+    files = [f for f in out.stdout.splitlines() if f]
+    if not files:
+        print("plan: a decision change must change at least one decision record", file=sys.stderr)
+        return 1
+    bad = [f for f in files if not any(f == p or (p.endswith("/") and f.startswith(p)) for p in DECISION_PATHS)]
+    for f in bad:
+        print(f"plan: {f}: not a decision record; this change needs a task id", file=sys.stderr)
+    if not bad:
+        print(f"plan: {len(files)} changed file(s), all decision records")
+    return 1 if bad else 0
+
+
 def passing():
     f = ROOT / "acceptance/passing.txt"
     return [x.strip() for x in f.read_text().split() if x.strip()] if f.exists() else []
@@ -251,6 +275,8 @@ def main(argv):
         return promote(argv[2])
     if len(argv) == 4 and argv[1] == "changes":
         return changes(argv[2], argv[3])
+    if len(argv) == 3 and argv[1] == "decision-changes":
+        return decision_changes(argv[2])
     print(__doc__, file=sys.stderr)
     return 2
 
