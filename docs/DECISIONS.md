@@ -1,6 +1,6 @@
 # Decision register
 
-The handoff listed 26 unresolved decisions. None is silently assumed. Each is
+The handoff listed 26 unresolved decisions; D-27 was added after T-003. None is silently assumed. Each is
 **decided**, **provisional** (a default for synthetic-data development that
 a person must confirm before real use), or **open**.
 
@@ -16,12 +16,12 @@ Agents never change a status. To propose a change, write
 | D-05 | Network interface assignments and wire leg | Open | Needed only for profiles B and C; designed in clapet |
 | D-06 | CDS integration contract | Decided | File spool, clapet contract version 1 |
 | D-07 | Source-data ingestion mechanism | Provisional | A watched local directory fed with synthetic files; removable media later |
-| D-08 | Maximum transfer size | Provisional | 64 MiB |
+| D-08 | Maximum transfer size | Provisional | 64 MiB. The wire parser ceiling in the contract equals the confirmed D-08 value (ADR 0003) |
 | D-09 | Daily transfer volume | Open | Needed to size queues and storage |
 | D-10 | Throughput | Provisional | About 6 MB/s per route is accepted for now |
 | D-11 | Retry and redundancy | Provisional | Each transfer sent twice; no acknowledgement path |
 | D-12 | Persistent storage | Provisional | SD card for development; external SSD decision after soak results |
-| D-13 | Exact HIGH and LOW handling policies | Open | Must be written by the owner before any real data |
+| D-13 | Exact HIGH and LOW handling policies | Open | Must be written by the owner before any real data. Includes how sensitive provenance appears on the printed label; contract version 1 defines only the plaintext label for synthetic data |
 | D-14 | Independent release authority | Provisional | SOURCE's local policy file, changed only by reimaging |
 | D-15 | Physical enforcement of cloud promotion | Decided | Logical only; described as such everywhere |
 | D-16 | LOW-to-HIGH encryption compatibility | Provisional | SOURCE encrypts promotable LOW packages to both recipient sets |
@@ -35,3 +35,4 @@ Agents never change a status. To propose a change, write
 | D-24 | Project and repository name | Open | `secure-transfer-platform` is a placeholder |
 | D-25 | License | Provisional | AGPL-3.0-or-later, as the handoff proposed; no LICENSE file added until confirmed |
 | D-26 | Retention, deletion and backup | Open | None defined; test environments are destroyed after each run |
+| D-27 | Vulnerability database used by the gate | Decided | Latest database, no older than 7 days at scan time (`VULNDB_MAX_AGE_DAYS`). A stale or future-dated snapshot fails the gate. Not pinned. |
