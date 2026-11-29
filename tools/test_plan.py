@@ -327,6 +327,14 @@ class Changes(PlanCase):
             "plan: go.mod.orig: outside the paths of T-002",
             "plan: go.sumx/a.go: outside the paths of T-002"])
 
+    def test_a_rename_into_the_tasks_paths_shows_where_it_came_from(self):
+        self.git("config", "diff.renames", "true")
+        (self.repo / "internal/q").mkdir(parents=True)
+        self.git("mv", "tools/plan.py", "internal/q/plan.txt")
+        self.git("commit", "-q", "-m", "move")
+        shutil.copy(PLAN, self.repo / "tools/plan.py")
+        self.assert_rejected("T-002", "plan: tools/plan.py: outside the paths of T-002")
+
 
 if __name__ == "__main__":
     unittest.main()

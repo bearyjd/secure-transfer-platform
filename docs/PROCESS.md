@@ -49,7 +49,8 @@ task.
 `scripts/gate.sh TASK BASE` runs, in order:
 
 1. the plan is consistent;
-2. the change touches only the task's paths, and no protected path. A path ending in `/` covers what is under it;
+2. the change touches only the task's paths, and no protected path, with a
+   rename counted at both ends. A path ending in `/` covers what is under it;
    any other path is that one file. Outside a lead task, only the `require`
    lines of `go.mod` may change, and no other `go.mod` may be added or
    changed;

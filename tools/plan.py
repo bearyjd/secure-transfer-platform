@@ -283,7 +283,8 @@ def changes(task_id, base):
     if not t:
         print(f"plan: no task {task_id}", file=sys.stderr)
         return 1
-    out = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=ROOT,
+    # --no-renames: a file moved into the task's paths is also a deletion where it was.
+    out = subprocess.run(["git", "diff", "--name-only", "--no-renames", f"{base}...HEAD"], cwd=ROOT,
                          capture_output=True, text=True)
     if out.returncode != 0:
         print("plan: " + out.stderr.strip(), file=sys.stderr)
