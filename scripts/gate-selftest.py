@@ -1571,7 +1571,10 @@ def gate_rejection(status, output, calls, counterfactual, earlier, root):
         raise CaseError(f"{what} printed lines the Gate step did not print (is its output redirected?): "
                         + "; ".join(hidden[:5]))
     nth = sum(same_invocation(c, call, root) for c in [*earlier, *calls[:at]])
-    cf, _calls, _i = counterfactual(call, nth, FORCED_STATUS)
+    cf, _calls, i = counterfactual(call, nth, FORCED_STATUS)
+    if i is None:
+        raise CaseError(f"{what} did not run again when forced to exit {FORCED_STATUS}; "
+                        "Gate's rejection cannot be judged")
     if cf != FORCED_STATUS:
         raise CaseError(f"the Gate step exits {cf} when {what} exits {FORCED_STATUS}; "
                         f"Gate's exit {status} is not that command's rejection")
