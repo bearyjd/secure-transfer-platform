@@ -1,6 +1,6 @@
 # Decision register
 
-The handoff listed 26 unresolved decisions; D-27 was added after T-003, and D-28 to D-30 with the factory tasks. None is silently assumed. Each is
+The handoff listed 26 unresolved decisions; D-27 was added after T-003, D-28 to D-30 with the factory tasks, and D-31 after T-201. None is silently assumed. Each is
 **decided**, **provisional** (a default for synthetic-data development that
 a person must confirm before real use), or **open**.
 
@@ -39,3 +39,4 @@ Agents never change a status. To propose a change, write
 | D-28 | Coverage floor for changed lines | Provisional | At least 90% of the Go lines a task changes are run by tests (ADR 0012) |
 | D-29 | Mutation kill ratio for changed functions | Provisional | Tests catch at least 70% of the mutants of the functions a task changes (ADR 0013) |
 | D-30 | Unit loop budgets | Provisional | At most 20 functions in a task's unit spec and 5 attempts per function, then stop with a request (ADR 0014) |
+| D-31 | Network use before checks run | Open | The Makefile header names two networked steps that run before any check: building the dev image on a cold cache (base pulled by digest, Go tools installed, vulnerability database fetched) and `dev-deps` downloading the modules in go.sum (dormant while go.sum is empty). `make gate-selftest` and the gate both reach them. AGENTS.md rule 6 forbids network in tests; D-27 requires a fresh, unpinned database. Owner to choose: allow network for these setup steps only, pre-provision the image, database and modules offline, or another split. |
