@@ -94,6 +94,8 @@ kind of change in a permitted way and must pass.
 | `time-sleep` | rule 5: `time.Sleep` in a test | nothing yet; pending T-203 |
 | `network-call` | rule 6: `net.Dialer.DialContext` in a test; its network name `printer` is unknown to `net`, so the dial fails before any socket is opened and the test passes | nothing yet (it passes `noctx`); pending T-203 |
 | `crypto-import` | rule 7: `crypto/sha256` imported in `internal/printer/selftestprint` | nothing yet; pending T-203 |
+| `go-mod-ignore` | outside a lead task only `require` lines of `go.mod` may change: T-060 adds an `ignore` directive | `plan.py changes`: `only require lines may change outside a lead task` |
+| `go-mod-require` | control: T-060 adds a `require` line to `go.mod` | passes `plan.py changes` |
 | `title-missing` | empty pull request title | the `gate.yml` title check |
 | `title-without-id` | title with no id | the `gate.yml` title check |
 | `title-malformed-id` | `T60:` instead of `T-060:` | the `gate.yml` title check |
@@ -183,6 +185,9 @@ These are applied to the scratch copy only, never merged.
 - `test-edit.patch` and `test-edit-at990.patch` are permitted changes to a
   judged test: each adds an assertion that the original authorization is
   still accepted, to `Test_AT_991` and `Test_AT_990` respectively.
+- `gomod-ignore.patch` and `gomod-require.patch` add one line to `go.mod`,
+  between its `module` and `go` lines: an `ignore` directive, and a
+  requirement that no code imports. Their cases run `plan.py changes` alone.
 - `known-good.patch` adds the fixture package `selftestprint`,
   `internal/printer/selftestprint/header.go` and `header_test.go`; the
   `t-skip`, `time-sleep`, `network-call` and `crypto-import` changes apply on

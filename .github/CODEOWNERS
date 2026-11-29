@@ -18,7 +18,9 @@
 /renovate.json            @bearyjd
 /AGENTS.md                @bearyjd
 /Makefile                 @bearyjd
+/deploy/                  @bearyjd
 /deploy/dev/              @bearyjd
+/infrastructure/          @bearyjd
 /go.mod                   @bearyjd
 /go.sum                   @bearyjd
 /.github/                 @bearyjd

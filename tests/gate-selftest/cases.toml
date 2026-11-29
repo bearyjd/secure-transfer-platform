@@ -310,3 +310,24 @@ title = "D-99: record the gate self-test decision"
 base = []
 change = "patches/decision-touches-gate.patch"
 expect = { stage = "decision-changes", outcome = "reject", lines = ["plan: scripts/gate.sh: not a decision record; this change needs a task id"] }
+
+# go.mod. T-060 lists go.mod in its paths, so only the content check can reject
+# the directive; the control makes a change to the same file that is permitted.
+
+[[case]]
+name = "go-mod-ignore"
+rule = "outside a lead task only the require lines of go.mod may change: ignore hides packages from ./..."
+title = "T-060: format the print job header"
+base = []
+change = "patches/gomod-ignore.patch"
+expect = { stage = "changes", outcome = "reject", lines = [
+  "plan: go.mod: added 'ignore ./internal/printer/selftestprint'; only require lines may change outside a lead task",
+] }
+
+[[case]]
+name = "go-mod-require"
+rule = "control for go-mod-ignore: a require line in go.mod passes"
+title = "T-060: format the print job header"
+base = []
+change = "patches/gomod-require.patch"
+expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file(s), all within T-060"] }

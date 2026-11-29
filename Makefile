@@ -17,6 +17,10 @@ REPEAT ?= 20
 
 GOLANGCI_CONFIG := deploy/dev/golangci.yml
 VULNDB          := file:///opt/vulndb
+# The acceptance tests, by name. They are written before the code they test and
+# fail until it lands, so verify and verify-repeat compile tests/acceptance but
+# do not run these there; verify-acceptance runs the required ids.
+ACCEPTANCE_TESTS := ^Test_AT_[0-9]+$$
 # A vulnerability database snapshot fetched longer ago than this fails verify.
 VULNDB_MAX_AGE_DAYS ?= 7
 
@@ -79,7 +83,7 @@ verify: dev-deps
 	$(DEV_RUN) make verify
 
 verify-acceptance: dev-deps
-	$(DEV_RUN) make verify-acceptance IDS='$(IDS)'
+	$(DEV_RUN) make verify-acceptance IDS='$(IDS)' REPEAT='$(REPEAT)'
 
 # The changed packages are worked out here, where git is, and passed in.
 # A base ref that does not resolve fails the target.
@@ -177,12 +181,21 @@ verify: in-image vulndb-fresh
 	echo "== vet"; go vet ./...; \
 	echo "== lint"; golangci-lint run --config $(GOLANGCI_CONFIG) ./...; \
 	echo "== vulnerabilities"; govulncheck -db $(VULNDB) ./...; \
-	echo "== test"; go test -race -count=1 ./...
+	module=$$(go list -m); acc=; rest=; \
+	for p in $$pkgs; do case "$$p" in "$$module"/tests/acceptance|"$$module"/tests/acceptance/*) acc="$$acc $$p";; *) rest="$$rest $$p";; esac; done; \
+	echo "== test"; \
+	if [ -n "$$rest" ]; then go test -race -count=1 $$rest; fi; \
+	if [ -n "$$acc" ]; then \
+		echo "verify: Test_AT_NN functions in tests/acceptance are not run here; verify-acceptance runs the required ids"; \
+		go test -race -count=1 -skip '$(ACCEPTANCE_TESTS)' $$acc; \
+	fi
+	python3 -I tools/test_plan.py
 
 # Run the named acceptance tests (space-separated ids such as "AT-01 AT-02").
 # Test functions are named Test_AT_NN. Every named id must run and pass: the
 # go test -json events must hold a "pass" for exactly that test name, and no
-# "skip" or "fail" (scripts/check-acceptance.py).
+# "skip" or "fail" (scripts/check-acceptance.py). They run once, then REPEAT
+# times with the race detector under the same rule, 10 minutes allowed a pass.
 verify-acceptance: in-image
 	@if [ -z "$(IDS)" ]; then echo "verify-acceptance: nothing required yet"; exit 0; fi; \
 	if [ ! -d tests/acceptance ]; then echo "verify-acceptance: $(IDS) required but tests/acceptance is missing"; exit 1; fi; \
@@ -190,13 +203,21 @@ verify-acceptance: in-image
 	events=$$(mktemp) || exit 1; trap 'rm -f "$$events"' EXIT; \
 	go test -json -count=1 -run "$$pattern" ./tests/acceptance/... >"$$events"; status=$$?; \
 	if [ "$$status" -ne 0 ]; then cat "$$events"; echo "verify-acceptance: go test exited $$status"; exit 1; fi; \
+	python3 -I scripts/check-acceptance.py "$$events" $(IDS) || exit 1; \
+	echo "verify-acceptance: repeating $(IDS) $(REPEAT) times with the race detector"; \
+	go test -json -race -count=$(REPEAT) -timeout "$$((10 * $(REPEAT)))m" -run "$$pattern" ./tests/acceptance/... >"$$events"; status=$$?; \
+	if [ "$$status" -ne 0 ]; then cat "$$events"; echo "verify-acceptance: repeated go test exited $$status"; exit 1; fi; \
 	python3 -I scripts/check-acceptance.py "$$events" $(IDS)
 
 # Run the tests of the given packages many times. A test that fails once in
-# REPEAT runs is a failing test.
+# REPEAT runs is a failing test. Test_AT_NN in tests/acceptance are left to
+# verify-acceptance, which repeats the required ids.
 verify-repeat: in-image
-	@if [ -n "$(PKGS)" ]; then go test -race -count=$(REPEAT) $(PKGS); \
-	else echo "verify-repeat: nothing to repeat"; fi
+	@if [ -z "$(PKGS)" ]; then echo "verify-repeat: nothing to repeat"; exit 0; fi; \
+	acc=; rest=; \
+	for d in $(PKGS); do case "$$d" in ./tests/acceptance|./tests/acceptance/*) acc="$$acc $$d";; *) rest="$$rest $$d";; esac; done; \
+	if [ -n "$$rest" ]; then go test -race -count=$(REPEAT) $$rest || exit 1; fi; \
+	if [ -n "$$acc" ]; then go test -race -count=$(REPEAT) -skip '$(ACCEPTANCE_TESTS)' $$acc; fi
 
 gate-selftest:
 	@echo "gate-selftest runs on the host: it needs git and the container engine"; exit 1

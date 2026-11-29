@@ -6,15 +6,18 @@
   plan.py ready --git               the same, taking done tasks from commit subjects on origin/main
   plan.py done                      list task ids found in commit subjects on origin/main
   plan.py prompt TASK               print the brief to hand an agent for TASK
-  plan.py changes TASK BASE_REF     fail if the diff from BASE_REF touches paths TASK may not touch
+  plan.py changes TASK BASE_REF     fail if the diff from BASE_REF touches paths TASK may not touch, or
+                                    (non-lead) changes more of go.mod than its require lines
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
-  plan.py promote TASK              add TASK's acceptance ids to acceptance/passing.txt (merge step only)
+  plan.py cloud                     print the L4 ids, which the offline gate does not prove
+  plan.py promote TASK             add TASK's acceptance ids to acceptance/passing.txt (merge step only)
 
 No third-party packages. Exit status is non-zero on any problem.
 """
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tomllib
@@ -22,10 +25,26 @@ import tomllib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ROLES = {"lead", "tests", "implementer", "infra", "human"}
 LEVELS = {"L2", "L3", "L4", "L6"}
+# The offline gate cannot prove an L4 test, which needs the cloud environment,
+# or an L6 test, which a person does. It neither requires nor promotes them.
+CLOUD_LEVEL = "L4"
+OFFLINE_UNPROVABLE = {CLOUD_LEVEL, "L6"}
 
 # A decision pull request (title "D-NN: ...") records an owner decision. It may
 # touch only these paths. Anything else is a task's work and needs a task id.
 DECISION_PATHS = ("docs/DECISIONS.md", "docs/adr/", "docs/requests/")
+
+# Merged tasks, read from commit subjects. A task is done, so that tasks
+# depending on it are ready, only when a subject starts "T-NNN: ". The ratchet
+# counts every subject the CI title step accepts, colon or not: it errs towards
+# requiring more.
+DONE_SUBJECT = r"(T-[0-9]{3}): "
+RATCHET_SUBJECT = r"(T-[0-9]{3})"
+
+# One requirement as go writes it: a module path, whose first element holds a
+# dot (no go.mod verb does), and a version.
+REQUIREMENT = (r"[A-Za-z0-9-]+\.[A-Za-z0-9.-]*(?:/[A-Za-z0-9._~+-]+)*[ \t]+"
+               r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
 
 
 def load():
@@ -124,18 +143,31 @@ def check():
         print("plan: " + e, file=sys.stderr)
     if not errors:
         print(f"plan: ok ({len(tasks)} tasks, {len(tests)} acceptance tests)")
+        if cloud_ids(tests):
+            print(unproven(tests))
     return 1 if errors else 0
 
 
-def merged():
-    """Task ids that have landed: commit subjects on origin/main starting 'T-NNN: '."""
-    import re
-    out = subprocess.run(["git", "log", "--format=%s", "origin/main"], cwd=ROOT,
-                         capture_output=True, text=True)
+def history(*args):
+    """git's answer to a question about history. Exits 1 if git cannot give one."""
+    out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
     if out.returncode != 0:
         print("plan: " + out.stderr.strip(), file=sys.stderr)
         sys.exit(1)
-    return {m.group(1) for line in out.stdout.splitlines() if (m := re.match(r"(T-[0-9]{3}): ", line))}
+    return out.stdout
+
+
+def merged(subject=DONE_SUBJECT):
+    """Task ids that have landed: commit subjects on origin/main starting as
+    `subject` says. Exits 1 without origin/main, on a git error, or in a
+    shallow clone, whose log stops short without saying so."""
+    if history("rev-parse", "--is-shallow-repository").strip() != "false":
+        print("plan: shallow repository: cannot tell which tasks are merged; fetch the full history",
+              file=sys.stderr)
+        sys.exit(1)
+    # The full ref name, so a local branch or tag called origin/main cannot stand in.
+    out = history("log", "--format=%s", "refs/remotes/origin/main", "--")
+    return {m.group(1) for line in out.splitlines() if (m := re.match(subject, line))}
 
 
 def ready(from_git=False):
@@ -166,9 +198,14 @@ def prompt(task_id):
         f"  - {t['done']}",
         "  - `scripts/gate.sh " + t["id"] + " origin/main` exits 0.",
     ]
-    if mine:
+    offline = [x for x in mine if x["level"] != CLOUD_LEVEL]
+    if offline:
         lines += ["  - These acceptance tests pass (they exist already and fail today):"]
-        lines += [f"      {x['id']}  {x['name']}: {x['expect']}" for x in mine]
+        lines += [f"      {x['id']}  {x['name']}: {x['expect']}" for x in offline]
+    in_cloud = [x for x in mine if x["level"] == CLOUD_LEVEL]
+    if in_cloud:
+        lines += ["", "The offline gate does not judge these L4 tests; they stay unproven until a cloud run:"]
+        lines += [f"      {x['id']}  {x['name']}: {x['expect']}" for x in in_cloud]
     lines += [
         "",
         "If you cannot finish without changing a contract, a test you are judged by, or an",
@@ -179,13 +216,75 @@ def prompt(task_id):
     return 0
 
 
+def within(path, entries):
+    """An entry ending in "/" is a directory and covers what is under it; any
+    other entry is one file and covers only itself."""
+    return any(path == e or (e.endswith("/") and path.startswith(e)) for e in entries)
+
+
+def other_lines(text):
+    """The lines of a go.mod that are not requirements, without comments and
+    blank lines. A line this does not recognise as a requirement is kept."""
+    kept, block = [], False
+    # Split on newlines only, as go does.
+    for raw in text.split("\n"):
+        line = raw.split("//", 1)[0].strip(" \t\r")
+        if not line:
+            continue
+        if block and line == ")":
+            block = False
+        elif block:
+            if not re.fullmatch(REQUIREMENT, line):
+                kept.append(line)
+        elif re.fullmatch(r"require[ \t]*\(", line):
+            block = True
+        elif not re.fullmatch(r"require[ \t]+" + REQUIREMENT, line):
+            kept.append(line)
+    if block:
+        kept.append("require (")  # never closed
+    return kept
+
+
+def gomod_other_lines(rev):
+    """other_lines of go.mod at rev; empty if rev has no go.mod. Exits 1 if
+    go.mod cannot be read."""
+    entry = history("ls-tree", rev, "--", "go.mod")
+    if not entry:
+        return []
+    # Bytes: text mode would turn a carriage return into a newline.
+    out = subprocess.run(["git", "cat-file", "blob", f"{rev}:go.mod"], cwd=ROOT, capture_output=True)
+    try:
+        text = out.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    if out.returncode != 0 or text is None or entry.split()[0] not in ("100644", "100755"):
+        print("plan: go.mod: not a readable UTF-8 regular file", file=sys.stderr)
+        sys.exit(1)
+    return other_lines(text)
+
+
+def gomod_problems(base):
+    """What a non-lead change does to go.mod beyond its require lines. Other
+    directives change what the gate compiles and tests: ignore hides packages
+    from ./..., replace swaps a module's code, go and godebug change behaviour."""
+    fork = history("merge-base", base, "HEAD").strip()
+    old, new = gomod_other_lines(fork), gomod_other_lines("HEAD")
+    if old == new:
+        return []
+    why = "only require lines may change outside a lead task"
+    found = [f"go.mod: added {x!r}; {why}" for x in new if x not in old]
+    found += [f"go.mod: removed {x!r}; {why}" for x in old if x not in new]
+    return found or [f"go.mod: lines reordered or repeated; {why}"]
+
+
 def changes(task_id, base):
     protected, tasks, _ = load()
     t = next((x for x in tasks if x["id"] == task_id), None)
     if not t:
         print(f"plan: no task {task_id}", file=sys.stderr)
         return 1
-    out = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=ROOT,
+    # --no-renames: a file moved into the task's paths is also a deletion where it was.
+    out = subprocess.run(["git", "diff", "--name-only", "--no-renames", f"{base}...HEAD"], cwd=ROOT,
                          capture_output=True, text=True)
     if out.returncode != 0:
         print("plan: " + out.stderr.strip(), file=sys.stderr)
@@ -193,12 +292,16 @@ def changes(task_id, base):
     files = [f for f in out.stdout.splitlines() if f]
     bad = []
     for f in files:
-        allowed = any(f == p or f.startswith(p) for p in t["paths"]) or f == f"docs/requests/{task_id}.md"
+        allowed = within(f, t["paths"]) or f == f"docs/requests/{task_id}.md"
         guarded = any(f == q or f.startswith(q) for q in protected)
         if not allowed:
             bad.append(f"{f}: outside the paths of {task_id}")
         elif guarded and t["role"] not in ("lead", "tests"):
             bad.append(f"{f}: protected; only the lead may change it")
+        elif f.endswith("/go.mod") and t["role"] != "lead":
+            bad.append(f"{f}: a nested go.mod hides its directory from ./...; only a lead task may change one")
+    if t["role"] != "lead":
+        bad += gomod_problems(base)
     for b in bad:
         print("plan: " + b, file=sys.stderr)
     if not bad:
@@ -232,7 +335,7 @@ def decision_changes(base):
     if not files:
         print("plan: a decision change must change at least one decision record", file=sys.stderr)
         return 1
-    bad = [f for f in files if not any(f == p or (p.endswith("/") and f.startswith(p)) for p in DECISION_PATHS)]
+    bad = [f for f in files if not within(f, DECISION_PATHS)]
     for f in bad:
         print(f"plan: {f}: not a decision record; this change needs a task id", file=sys.stderr)
     # 000000 is a deletion; anything else must be a regular file.
@@ -250,17 +353,44 @@ def passing():
     return [x.strip() for x in f.read_text().split() if x.strip()] if f.exists() else []
 
 
+def offline_unprovable(tests):
+    return {x["id"] for x in tests if x["level"] in OFFLINE_UNPROVABLE}
+
+
+def cloud_ids(tests):
+    return sorted(x["id"] for x in tests if x["level"] == CLOUD_LEVEL)
+
+
+def unproven(tests):
+    """What a passing offline run leaves unproven."""
+    return (f"plan: NOT PROVEN: {' '.join(cloud_ids(tests))} (L4, cloud system test). The offline gate does "
+            "not require them; they are unproven until a cloud run exists (plan.py cloud).")
+
+
 def required(task_id):
-    """The ratchet: everything that already passes on main, plus this task's own tests.
-    Tests owned by unmerged tasks are allowed to fail. L6 tests are done by people."""
+    """The ratchet: the ids in acceptance/passing.txt, those of every task with a
+    commit subject on origin/main starting with its id, and this task's own. Tests owned by unmerged tasks are allowed
+    to fail. L4 tests need a cloud run and L6 tests a person: neither is required.
+    Prints the ids and nothing else, on either stream, so that a caller that
+    joins the two still reads only ids; check says what is left unproven."""
     _, tasks, tests = load()
     t = next((x for x in tasks if x["id"] == task_id), None)
     if not t:
         print(f"plan: no task {task_id}", file=sys.stderr)
         return 1
-    manual = {x["id"] for x in tests if x["level"] == "L6"}
-    ids = sorted((set(passing()) | set(t["acceptance"])) - manual)
+    landed = merged(RATCHET_SUBJECT)
+    ratchet = set(passing()) | {a for x in tasks if x["id"] in landed for a in x["acceptance"]}
+    ids = sorted((ratchet | set(t["acceptance"])) - offline_unprovable(tests))
     print(" ".join(ids))
+    return 0
+
+
+def cloud():
+    """The ids a cloud run has to prove. Nothing runs them today."""
+    _, _, tests = load()
+    if cloud_ids(tests):
+        print(unproven(tests), file=sys.stderr)
+    print(" ".join(cloud_ids(tests)))
     return 0
 
 
@@ -270,8 +400,9 @@ def promote(task_id):
     if not t:
         print(f"plan: no task {task_id}", file=sys.stderr)
         return 1
-    manual = {x["id"] for x in tests if x["level"] == "L6"}
-    ids = sorted((set(passing()) | set(t["acceptance"])) - manual)
+    ids = sorted((set(passing()) | set(t["acceptance"])) - offline_unprovable(tests))
+    if cloud_ids(tests):
+        print(unproven(tests))
     (ROOT / "acceptance/passing.txt").write_text("\n".join(ids) + ("\n" if ids else ""))
     print(f"plan: {len(ids)} acceptance test(s) now required on main")
     return 0
@@ -291,6 +422,8 @@ def main(argv):
         return prompt(argv[2])
     if len(argv) == 3 and argv[1] == "required":
         return required(argv[2])
+    if len(argv) == 2 and argv[1] == "cloud":
+        return cloud()
     if len(argv) == 3 and argv[1] == "promote":
         return promote(argv[2])
     if len(argv) == 4 and argv[1] == "changes":

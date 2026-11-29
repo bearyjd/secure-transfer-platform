@@ -4,7 +4,9 @@
 #
 # role        who may take the task: lead, tests, implementer, infra, human
 # depends     tasks that must be merged first
-# paths       the only paths this task's change may touch (prefix match)
+# paths       the only paths this task's change may touch: a directory ending in
+#             "/" covers what is under it, anything else is one file
+# go.mod      outside a lead task, only its require lines may change
 # acceptance  acceptance tests this task must turn green
 # done        what "done" means beyond a green gate, in one line
 
@@ -45,7 +47,7 @@ id = "T-010"
 title = "Cryptographic wrappers: Ed25519, age recipients, SHA-256"
 role = "implementer"
 depends = ["T-002", "T-003"]
-paths = ["internal/crypto/"]
+paths = ["internal/crypto/", "go.mod", "go.sum"]
 acceptance = []
 done = "Wrappers reproduce every crypto golden vector; no primitive is implemented here."
 
@@ -56,14 +58,14 @@ role = "tests"
 depends = ["T-002", "T-003"]
 paths = ["tests/acceptance/", "tests/end-to-end/"]
 acceptance = []
-done = "One test per acceptance id at L2 or L3, named Test_AT_NN, failing for the right reason."
+done = "One test per acceptance id at L2 or L3, named Test_AT_NN, failing for the right reason; the tests compile on a base without the implementation."
 
 [[task]]
 id = "T-020"
 title = "Authorization: create, sign, verify, expire; QR payload encode and decode"
 role = "implementer"
 depends = ["T-010", "T-040"]
-paths = ["internal/authorization/", "internal/provenance/"]
+paths = ["internal/authorization/", "internal/provenance/", "go.mod", "go.sum"]
 acceptance = ["AT-01", "AT-02", "AT-03", "AT-04", "AT-05"]
 done = "A signed authorization round-trips through a real QR encoder and decoder within scanner limits."
 
@@ -81,7 +83,7 @@ id = "T-050"
 title = "SOURCE service: validate, apply policy, encrypt, package, submit"
 role = "implementer"
 depends = ["T-020", "T-030"]
-paths = ["cmd/source/", "internal/policy/", "internal/routing/", "internal/manifest/", "internal/ingestion/", "config/source.example.yaml"]
+paths = ["cmd/source/", "internal/policy/", "internal/routing/", "internal/manifest/", "internal/ingestion/", "config/source.example.yaml", "go.mod", "go.sum"]
 acceptance = ["AT-06", "AT-07", "AT-08", "AT-10", "AT-22"]
 done = "A HIGH transfer is never written to any LOW flow directory under any failure injected by the tests."
 
@@ -90,7 +92,7 @@ id = "T-060"
 title = "CONTROL service: five Ws, authorization issue, label rendering"
 role = "implementer"
 depends = ["T-020"]
-paths = ["cmd/control/", "internal/printer/", "web/control/", "config/control.example.yaml"]
+paths = ["cmd/control/", "internal/printer/", "web/control/", "config/control.example.yaml", "go.mod", "go.sum"]
 acceptance = []
 done = "A label image is produced at 62 mm width whose QR decodes to the signed authorization."
 
@@ -99,7 +101,7 @@ id = "T-070"
 title = "Gateway service: verify, enforce route, persistent queue, upload"
 role = "implementer"
 depends = ["T-030", "T-010"]
-paths = ["cmd/gateway/", "internal/queue/", "config/gateway-high.example.yaml", "config/gateway-low.example.yaml"]
+paths = ["cmd/gateway/", "internal/queue/", "config/gateway-high.example.yaml", "config/gateway-low.example.yaml", "go.mod", "go.sum"]
 acceptance = ["AT-09", "AT-11", "AT-16", "AT-17"]
 done = "Killing the process at any point and restarting loses nothing and uploads nothing twice."
 
@@ -108,7 +110,7 @@ id = "T-080"
 title = "Receiver service: ingest, validate, store, quarantine, signed receipts"
 role = "implementer"
 depends = ["T-010", "T-040"]
-paths = ["cmd/receiver/", "internal/receipts/", "internal/storage/", "internal/api/", "config/receiver-high.example.yaml", "config/receiver-low.example.yaml"]
+paths = ["cmd/receiver/", "internal/receipts/", "internal/storage/", "internal/api/", "config/receiver-high.example.yaml", "config/receiver-low.example.yaml", "go.mod", "go.sum"]
 acceptance = ["AT-13", "AT-14", "AT-21"]
 done = "The promotion identity can call the promotion endpoint and nothing else."
 
@@ -332,6 +334,15 @@ depends = ["T-231"]
 paths = [".paseo/plugins/playbooks/", "scripts/", "tools/", "docs/PROCESS.md"]
 acceptance = []
 done = "Each run records attempts per task, flake count, mutation score and escapes; escape_fix adds the lower-level test before the fix."
+
+[[task]]
+id = "T-300"
+title = "Virtual test environment, first slice: local bench around clapet, DigitalOcean definition and expiry reaper"
+role = "infra"
+depends = ["T-003"]
+paths = ["infrastructure/", "deploy/virtual/", "deploy/digitalocean/"]
+acceptance = []
+done = "One command runs the bench on one host and passes its routing and no-network checks against the real clapet-sim; the DigitalOcean definition passes validate and mocked-provider tests; the reaper deletes only expired resources of this environment, proven by offline tests. No live cloud run is claimed."
 
 [[task]]
 id = "T-250"
