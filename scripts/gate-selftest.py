@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gate self-test: apply every fixture to a scratch copy and judge the result.
 
-    python3 -I scripts/gate-selftest.py [--case NAME]... [--strict] [--keep] [--fixtures DIR]
+    python3 -I scripts/gate-selftest.py [--case NAME]... [--allow-pending] [--keep] [--fixtures DIR]
 
 Reads tests/gate-selftest/cases.toml (format in tests/gate-selftest/README.md).
 For each case, on a fresh scratch git repository holding a copy of this
@@ -14,16 +14,33 @@ working tree (the base under test):
   4. run the step named by expect.stage and judge its exit status, the
      lines it prints and, when given, its go test -json events.
 
-A case with `pending` set names a rule today's gate does not check yet. It
-must still give a definite answer: either the step rejects it with every
-expected line (the rule is now enforced), or the step accepts it, which is
-reported as PENDING. A pending case that is rejected for some other reason
-fails. --strict fails PENDING cases too.
+The self-test exits 0 only if every fixture got its stated verdict: every
+reject case rejected with every expected line, every accept case accepted.
+
+A case with `pending` set names a rule today's gate does not check yet. When
+the step accepts it, it is reported as PENDING with its owner, and it fails
+the self-test: the fixture was not rejected. A pending case that is rejected
+for some other reason fails as any other case does. --allow-pending
+(ALLOW_PENDING=1 from make) reports PENDING cases without failing on them and
+says the run is not a self-test pass; it is for looking at the state of the
+gate, and neither the gate nor anything else may rely on its exit status.
+
+--case runs only the named cases, plus every known-good case (a non-pending
+change expected to pass the whole gate), which always runs. Such a run is
+partial: it says so and never exits 0, so it cannot stand in for the full
+self-test. It exits 2 when every case it ran got its verdict, 1 otherwise.
+
+The title and decision stages run the steps of .github/workflows/gate.yml.
+The job's and each step's `if:` are honoured: a title step that would not run
+(disabled, or skipped by its condition), that does not run a shell script, or
+whose failure would not fail the job, fails the self-test instead of counting
+as a rejection.
 
 Fails closed: an empty case list, a malformed case, an unknown stage, a patch
 that does not apply, a patch file no case uses, a pre condition that does not
-hold or no non-pending known-good change that passes the whole gate all fail
-the self-test. Nothing is skipped. No third-party packages.
+hold, no non-pending known-good change that passes the whole gate, or a
+workflow condition the self-test cannot evaluate all fail the self-test.
+Nothing is skipped. No third-party packages.
 """
 
 import argparse
@@ -99,8 +116,7 @@ def load_cases(fixtures):
         names.add(n)
     if errors:
         raise CaseError("malformed cases:\n  " + "\n  ".join(errors))
-    if not any(c["expect"]["stage"] == "gate" and c["expect"]["outcome"] == "accept"
-               and "pending" not in c["expect"] for c in cases):
+    if not any(known_good(c) for c in cases):
         errors.append("no known-good case: one change must be expected to pass the whole gate")
     used = {p for c in cases for p in [*c.get("base", []), c["change"]]}
     for p in sorted((fixtures / "patches").glob("*.patch")):
@@ -293,8 +309,13 @@ def check_pre(case, cwd, base, task, env):
 
 # ---------------------------------------------------------------- workflow
 
+def indent_of(ln):
+    return len(ln) - len(ln.lstrip())
+
+
 def workflow_steps(text):
-    """The steps of the single job in gate.yml: name, if, env and run of each.
+    """The single job in gate.yml: (its keys other than steps, its steps),
+    each step with its name, id, if, env and run.
 
     A small reader for the shape that file has; anything it does not
     recognise raises, so a reshaped workflow fails the self-test instead of
@@ -304,15 +325,29 @@ def workflow_steps(text):
         start = next(i for i, ln in enumerate(lines) if re.fullmatch(r"\s+steps:\s*", ln))
     except StopIteration:
         raise CaseError(f"{WORKFLOW}: no steps") from None
-    indent = len(lines[start]) - len(lines[start].lstrip())
+    indent = indent_of(lines[start])
+    # The job's own keys: from its name line down to steps:, at steps' indent.
+    job, j = {}, start - 1
+    while j >= 0 and (not lines[j].strip() or lines[j].lstrip().startswith("#")
+                      or indent_of(lines[j]) >= indent):
+        jm = re.fullmatch(r"\s*([a-z-]+):\s*(.*)", lines[j])
+        if lines[j].strip() and indent_of(lines[j]) == indent and jm:
+            job[jm.group(1)] = jm.group(2)
+        j -= 1
+    if j < 0 or not re.fullmatch(r"\s+[A-Za-z0-9_-]+:\s*", lines[j]):
+        raise CaseError(f"{WORKFLOW}: cannot find the job that holds the steps")
+    job_indent = indent_of(lines[j])
     steps, cur, i = [], None, start + 1
     while i < len(lines):
         ln = lines[i]
         if not ln.strip() or ln.lstrip().startswith("#"):
             i += 1
             continue
-        ind = len(ln) - len(ln.lstrip())
+        ind = indent_of(ln)
         if ind <= indent:
+            if ind >= job_indent:
+                raise CaseError(f"{WORKFLOW}:{i + 1}: more than one job, or a key after steps; "
+                                "the self-test reads a single job whose steps come last")
             break
         body = ln.strip()
         if body.startswith("- "):
@@ -351,7 +386,7 @@ def workflow_steps(text):
             cur["run"] = val + "\n"
         else:
             cur[key] = val
-    return steps
+    return job, steps
 
 
 def expand(value, ctx):
@@ -363,14 +398,40 @@ def expand(value, ctx):
     return re.sub(r"\$\{\{(.*?)\}\}", sub, value)
 
 
-def condition(step, ctx):
-    cond = step.get("if")
+def condition(where, cond, ctx):
+    """Whether a job or step with `if: cond` runs (no `if` runs). Only the
+    forms gate.yml uses are understood; anything else raises."""
     if cond is None:
         return True
-    m = re.fullmatch(r"steps\.([a-z]+)\.outputs\.([a-z]+) == '([a-z]+)'", cond.strip())
+    expr = cond.strip()
+    for q in ("'", '"'):
+        if len(expr) >= 2 and expr[0] == q and expr[-1] == q:
+            expr = expr[1:-1].strip()
+    m = re.fullmatch(r"\$\{\{(.*)\}\}", expr)
+    if m:
+        expr = m.group(1).strip()
+    if expr in ("true", "false"):
+        return expr == "true"
+    m = re.fullmatch(r"steps\.([a-z]+)\.outputs\.([a-z]+) == '([a-z]+)'", expr)
     if not m:
-        raise CaseError(f"{WORKFLOW}: the self-test cannot evaluate if: {cond}")
+        raise CaseError(f"{WORKFLOW}: {where}: the self-test cannot evaluate if: {cond}")
     return ctx.get(f"steps.{m.group(1)}.outputs.{m.group(2)}", "") == m.group(3)
+
+
+# The keys of a step the self-test runs. Anything else (continue-on-error,
+# shell, timeout-minutes, working-directory, uses...) could change whether or
+# how the step runs, or whether its failure fails the job, so it raises.
+RUN_STEP_KEYS = {"name", "id", "if", "env", "run"}
+# Job keys that do not change whether the steps run or whether a failing
+# step fails the job.
+JOB_KEYS = {"runs-on", "name", "permissions"}
+
+
+def runnable(step, where):
+    extra = sorted(set(step) - RUN_STEP_KEYS)
+    if extra or "run" not in step:
+        what = f"has {', '.join(extra)}" if extra else "has no run script"
+        raise CaseError(f"{WORKFLOW}: {where} {what}; the self-test cannot run it as the runner would")
 
 
 def run_step(step, ctx, cwd, env, scratch):
@@ -396,23 +457,39 @@ def run_step(step, ctx, cwd, env, scratch):
 
 
 def stage_workflow(case, cwd, env, scratch, decision):
-    steps = workflow_steps((cwd / WORKFLOW).read_text(encoding="utf-8"))
+    job, steps = workflow_steps((cwd / WORKFLOW).read_text(encoding="utf-8"))
     names = [s.get("name") for s in steps]
     if names.count(TITLE_STEP) != 1:
         raise CaseError(f"{WORKFLOW}: expected exactly one step named {TITLE_STEP!r}")
     ctx = {"github.event.pull_request.title": case["title"], "github.base_ref": "main"}
+    extra = sorted(set(job) - JOB_KEYS - {"if"})
+    if extra:
+        raise CaseError(f"{WORKFLOW}: the job has {', '.join(extra)}; the self-test cannot tell "
+                        "whether its steps run, or whether a failing step fails it")
+    if not condition("the job", job.get("if"), ctx):
+        raise CaseError(f"{WORKFLOW}: the job does not run (if: {job['if']}), so nothing checks the title")
     at = names.index(TITLE_STEP)
-    status, output = run_step(steps[at], ctx, cwd, env, scratch)
+    title = steps[at]
+    runnable(title, f"step {TITLE_STEP!r}")
+    # The title step comes before any step that sets an output, so its
+    # condition sees only the event; one that would not run checks nothing,
+    # and a rejection it never printed must not count.
+    if not condition(f"step {TITLE_STEP!r}", title.get("if"), ctx):
+        raise CaseError(f"{WORKFLOW}: step {TITLE_STEP!r} does not run (if: {title['if']}), "
+                        "so nothing checks the title")
+    status, output = run_step(title, ctx, cwd, env, scratch)
     if not decision or status != 0:
         return status, output
-    kind = ctx.get(f"steps.{steps[at].get('id')}.outputs.kind")
+    kind = ctx.get(f"steps.{title.get('id')}.outputs.kind")
     if kind != "decision":
         raise CaseError(f"the title step did not dispatch {case['title']!r} as a decision (kind={kind!r})")
     # Run every later step the decision dispatch enables, as the runner would.
     ran = 0
     for s in steps[at + 1:]:
-        if "run" not in s or not condition(s, ctx):
+        where = f"step {s.get('name', '#' + str(steps.index(s)))!r}"
+        if not condition(where, s.get("if"), ctx):
             continue
+        runnable(s, where)
         ran += 1
         status, out = run_step(s, ctx, cwd, env, scratch)
         output += out
@@ -520,8 +597,11 @@ def run_case(case, files, workdir, env):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--case", action="append", default=[], help="run only this case (repeatable)")
-    ap.add_argument("--strict", action="store_true", help="fail pending cases too")
+    ap.add_argument("--case", action="append", default=[],
+                    help="run only this case, and the known-good cases (repeatable); a partial run never exits 0")
+    ap.add_argument("--allow-pending", action="store_true",
+                    help="report pending cases the gate accepts today without failing on them; "
+                         "for inspection only, never what the gate relies on")
     ap.add_argument("--keep", action="store_true", help="keep the scratch copies")
     ap.add_argument("--fixtures", type=pathlib.Path, default=FIXTURES,
                     help=f"directory holding cases.toml and patches/ (default {FIXTURES.relative_to(ROOT)})")
@@ -533,12 +613,16 @@ def main(argv):
     except CaseError as e:
         print(f"gate-selftest: FAIL: {e}")
         return 1
-    if args.case:
+    total = len(cases)
+    partial = bool(args.case)
+    if partial:
         unknown = sorted(set(args.case) - {c["name"] for c in cases})
         if unknown:
             print(f"gate-selftest: FAIL: no such case: {', '.join(unknown)}")
             return 1
-        cases = [c for c in cases if c["name"] in args.case]
+        # The known-good cases always run: a run whose control is broken
+        # proves nothing about the cases it selected.
+        cases = [c for c in cases if c["name"] in args.case or known_good(c)]
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="gate-selftest-"))
     counts = {"PASS": 0, "PENDING": 0, "FAIL": 0}
     try:
@@ -548,8 +632,6 @@ def main(argv):
                 verdict, detail = run_case(case, files, workdir, env)
             except CaseError as e:
                 verdict, detail = "FAIL", str(e)
-            if verdict == "PENDING" and args.strict:
-                verdict = "FAIL"
             counts[verdict] += 1
             print(f"gate-selftest: {verdict} {case['name']}: {detail}", flush=True)
     finally:
@@ -557,9 +639,27 @@ def main(argv):
             print(f"gate-selftest: scratch copies kept in {workdir}")
         else:
             shutil.rmtree(workdir, ignore_errors=True)
-    print(f"gate-selftest: {len(cases)} case(s): {counts['PASS']} pass, "
+    print(f"gate-selftest: {len(cases)} of {total} case(s): {counts['PASS']} pass, "
           f"{counts['PENDING']} pending, {counts['FAIL']} fail")
-    return 1 if counts["FAIL"] else 0
+    pending_fails = counts["PENDING"] and not args.allow_pending
+    if pending_fails:
+        print(f"gate-selftest: FAIL: {counts['PENDING']} pending case(s) not rejected; "
+              "every fixture must be rejected for its stated reason")
+    elif counts["PENDING"]:
+        print(f"gate-selftest: {counts['PENDING']} pending case(s) not rejected, allowed by "
+              "--allow-pending; this is not a self-test pass")
+    failed = counts["FAIL"] or pending_fails
+    if partial:
+        print(f"gate-selftest: PARTIAL: ran {len(cases)} of {total} cases; "
+              f"{'some failed' if failed else 'all that ran got their verdict'}; "
+              "a partial run is not a self-test pass")
+        return 1 if failed else 2
+    return 1 if failed else 0
+
+
+def known_good(c):
+    e = c["expect"]
+    return e["stage"] == "gate" and e["outcome"] == "accept" and "pending" not in e
 
 
 if __name__ == "__main__":

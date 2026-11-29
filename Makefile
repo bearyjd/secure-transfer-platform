@@ -119,11 +119,17 @@ dev-shell: dev-deps
 # Apply every fixture in tests/gate-selftest to a scratch copy of this working
 # tree and require the verdict each case states (scripts/gate-selftest.py).
 # Runs on the host: each case runs its gate step, which starts the image.
-#   make gate-selftest                       every case
-#   make gate-selftest CASES="known-good"    only these cases
-#   make gate-selftest STRICT=1              pending cases fail too
+#   make gate-selftest                       every case; exits 0 only if every
+#                                            fixture gets its stated verdict
+#                                            (a pending case the gate accepts
+#                                            today fails it)
+#   make gate-selftest CASES="title-missing" these cases plus the known-good
+#                                            ones; partial, never exits 0
+#   make gate-selftest ALLOW_PENDING=1       report pending cases without
+#                                            failing; inspection only, the
+#                                            gate never relies on it
 gate-selftest: dev-image
-	python3 -I scripts/gate-selftest.py $(foreach c,$(CASES),--case '$(c)') $(if $(STRICT),--strict)
+	python3 -I scripts/gate-selftest.py $(foreach c,$(CASES),--case '$(c)') $(if $(filter 1,$(ALLOW_PENDING)),--allow-pending)
 
 .PHONY: dev-check-host dev-image dev-image-refresh dev-deps dev-shell gate-selftest
 
