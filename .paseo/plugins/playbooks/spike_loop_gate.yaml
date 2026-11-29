@@ -1,0 +1,28 @@
+# Spike T-200, question 1 (docs/spikes/factory.md): a goto loop over a
+# worklist script, bounded by max_loops. Toy playbook: hidden, no agents.
+title: "Spike: worklist loop bounded by max_loops"
+description: >-
+  T-200 toy. A worklist script hands out one item per pass, a scripted stub
+  works it, and the stub loops back with goto and max_loops 2.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  items: { type: string, default: "a,b,c,d,e", description: Comma-separated worklist }
+
+steps:
+  - id: next
+    script: { run: spike-worklist }
+    inputs: [items]
+    outputs: { item: { type: string } }
+    outcomes: [item, empty]
+    on: { empty: end }
+    timeout: 1m
+
+  - id: work
+    needs: [next]
+    script: { run: spike-stub }
+    inputs: [item]
+    outputs: { result: { type: string } }
+    on: { success: { goto: next, max_loops: 2 } }
+    timeout: 1m

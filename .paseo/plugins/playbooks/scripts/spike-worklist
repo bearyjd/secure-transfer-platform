@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Spike T-200 (docs/spikes/factory.md): hands out the next item of a
+# comma-separated worklist, one item per call.
+#
+# Outcome "item" with output item=<next>, or "empty" once every item was given.
+# The count of items handed out lives outside the checkout, in a private
+# directory (see spike-state.sh), keyed by run and step, so a goto back to
+# this step sees the next item. A toy only: a real worklist must derive "next"
+# from durable state (git), because a rerun check after a daemon restart would
+# skip an item here.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=spike-state.sh
+. "$here/spike-state.sh"
+
+state="$(spike_state_file worklist)"
+spike_lock
+
+items=()
+if [ -n "${PLAYBOOK_INPUT_ITEMS:-}" ]; then
+    IFS=',' read -r -a items <<<"$PLAYBOOK_INPUT_ITEMS"
+fi
+
+taken="$(spike_read_counter "$state")"
+
+if [ "$taken" -ge "${#items[@]}" ]; then
+    spike_report empty "worklist empty after $taken item(s)" item none
+    exit 0
+fi
+
+item="${items[$taken]}"
+spike_write_counter "$state" "$((taken + 1))"
+spike_report item "next item $item ($((taken + 1)) of ${#items[@]})" item "$item"

@@ -1,0 +1,23 @@
+# Spike T-200, question 3 (docs/spikes/factory.md): `end: <outcome>` inside a
+# block that a goto loops around. Toy playbook: hidden, no agents.
+title: "Spike: loop around a block that ends itself"
+description: >-
+  T-200 toy. Runs the spike_block block, then loops back to it, until the
+  block ends with empty; that outcome ends this playbook.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  items: { type: string, default: "a,b", description: Comma-separated worklist }
+
+steps:
+  - id: round
+    playbook: { name: spike_block }
+    on: { empty: end }
+
+  - id: again
+    needs: [round]
+    script: { run: spike-stub }
+    outputs: { result: { type: string } }
+    on: { success: { goto: round, max_loops: 5 } }
+    timeout: 1m
