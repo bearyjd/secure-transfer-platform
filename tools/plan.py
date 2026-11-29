@@ -8,6 +8,8 @@
   plan.py prompt TASK               print the brief to hand an agent for TASK
   plan.py changes TASK BASE_REF     fail if the diff from BASE_REF touches paths TASK may not touch
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
+  plan.py plan-changes BASE_REF     fail if the diff from BASE_REF touches anything but the plan, changes
+                                    the protected list, or leaves a plan that fails check
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py promote TASK              add TASK's acceptance ids to acceptance/passing.txt (merge step only)
 
@@ -26,6 +28,11 @@ LEVELS = {"L2", "L3", "L4", "L6"}
 # A decision pull request (title "D-NN: ...") records an owner decision. It may
 # touch only these paths. Anything else is a task's work and needs a task id.
 DECISION_PATHS = ("docs/DECISIONS.md", "docs/adr/", "docs/requests/")
+
+# A plan pull request (title "plan: ...") adds or edits tasks and acceptance
+# tests. It may touch only these files, may not change the protected list, and
+# the plan it leaves must pass check().
+PLAN_PATHS = ("tasks/tasks.toml", "acceptance/matrix.toml")
 
 
 def load():
@@ -225,6 +232,43 @@ def decision_changes(base):
     return 1 if bad else 0
 
 
+def plan_changes(base):
+    """Fail closed: an empty diff, a git error, any path outside PLAN_PATHS, a
+    changed protected list or a plan that fails check() fails."""
+    out = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=ROOT,
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        print("plan: " + out.stderr.strip(), file=sys.stderr)
+        return 1
+    files = [f for f in out.stdout.splitlines() if f]
+    if not files:
+        print("plan: a plan change must change the plan", file=sys.stderr)
+        return 1
+    bad = [f for f in files if f not in PLAN_PATHS]
+    for f in bad:
+        print(f"plan: {f}: not part of the plan; this change needs a task id", file=sys.stderr)
+    if bad:
+        return 1
+    old = subprocess.run(["git", "show", f"{base}:tasks/tasks.toml"], cwd=ROOT,
+                         capture_output=True, text=True)
+    if old.returncode != 0:
+        print("plan: " + old.stderr.strip(), file=sys.stderr)
+        return 1
+    try:
+        before = tomllib.loads(old.stdout).get("protected")
+        after = tomllib.loads((ROOT / "tasks/tasks.toml").read_text()).get("protected")
+    except tomllib.TOMLDecodeError as e:
+        print(f"plan: tasks/tasks.toml: {e}", file=sys.stderr)
+        return 1
+    if before != after:
+        print("plan: the protected list changed; a plan change may not change it", file=sys.stderr)
+        return 1
+    if check() != 0:
+        return 1
+    print(f"plan: {len(files)} changed file(s), all plan records")
+    return 0
+
+
 def passing():
     f = ROOT / "acceptance/passing.txt"
     return [x.strip() for x in f.read_text().split() if x.strip()] if f.exists() else []
@@ -277,6 +321,8 @@ def main(argv):
         return changes(argv[2], argv[3])
     if len(argv) == 3 and argv[1] == "decision-changes":
         return decision_changes(argv[2])
+    if len(argv) == 3 and argv[1] == "plan-changes":
+        return plan_changes(argv[2])
     print(__doc__, file=sys.stderr)
     return 2
 

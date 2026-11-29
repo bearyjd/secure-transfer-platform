@@ -3,7 +3,8 @@
 #
 # Pull request titles must start with the task id, for example "T-020: ...",
 # or with a decision id, for example "D-27: ...", for a change that touches
-# only decision records (see DECISION_PATHS in tools/plan.py).
+# only decision records (see DECISION_PATHS in tools/plan.py), or with
+# "plan: " for a change that touches only the plan (see PLAN_PATHS).
 # Not yet exercised on GitHub; treat the first run as a test of this file.
 name: gate
 permissions:
@@ -27,6 +28,10 @@ jobs:
             echo "kind=decision" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          if printf '%s' "$TITLE" | grep -qE '^plan: '; then
+            echo "kind=plan" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           id="$(printf '%s' "$TITLE" | grep -oE '^T-[0-9]{3}')" || { echo "title must start with a task id, or with a decision id such as \"D-27: \""; exit 1; }
           echo "kind=task" >> "$GITHUB_OUTPUT"
           echo "id=$id" >> "$GITHUB_OUTPUT"
@@ -41,6 +46,18 @@ jobs:
         run: |
           git checkout "$BASE" -- tools
           python3 tools/plan.py decision-changes "$BASE"
+      # A plan pull request adds or edits tasks and acceptance tests. It passes
+      # only if it touches nothing but tasks/tasks.toml and
+      # acceptance/matrix.toml, leaves the protected list alone and leaves a
+      # plan that the base branch's check accepts. A person still approves it:
+      # CODEOWNERS covers tasks/ and acceptance/.
+      - name: Plan records only
+        if: steps.task.outputs.kind == 'plan'
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          git checkout "$BASE" -- tools
+          python3 tools/plan.py plan-changes "$BASE"
       - name: Use the base branch's gate unless this is a lead or tests task
         if: steps.task.outputs.kind == 'task'
         env:
