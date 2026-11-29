@@ -536,6 +536,35 @@ func TestGoldenRecordDigests(t *testing.T) {
 	}
 }
 
+// Each valid package's own ciphertext is the one its own manifest names. A
+// bundle holds a second copy of a package, so a search for any matching bytes
+// would not notice a damaged one.
+func TestGoldenPackageCiphertexts(t *testing.T) {
+	files := readVectors(t)
+	for _, file := range []string{"package.json", bundleFile} {
+		for _, v := range files[file].Valid {
+			encoded := v.Hex
+			if file == bundleFile {
+				encoded = v.Package
+			}
+			pkg := decode(t, unhex(t, encoded))
+			signed, ok := pkg.field(2)
+			if !ok || signed.major != majorTag {
+				t.Fatalf("%s/%s: no embedded manifest", file, v.Name)
+			}
+			manifest := decode(t, envelopes(t, signed)[0].payload)
+			ciphertext, haveCiphertext := pkg.field(3)
+			digest, haveDigest := manifest.field(7)
+			if !haveCiphertext || !haveDigest {
+				t.Fatalf("%s/%s: no ciphertext or no ciphertext digest", file, v.Name)
+			}
+			if err := crypto.CheckDigest(ciphertext.str, digest.str); err != nil {
+				t.Errorf("%s/%s: ciphertext: %v", file, v.Name, err)
+			}
+		}
+	}
+}
+
 // The invalid vectors whose fault is a digest or key identifier that does not
 // match its bytes.
 func TestGoldenMismatches(t *testing.T) {

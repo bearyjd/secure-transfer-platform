@@ -276,6 +276,29 @@ func TestRecipientForms(t *testing.T) {
 		_, err := crypto.NewRecipient(crypto.PurposeRecipientHigh, alg, public)
 		wantError(t, err, crypto.ErrRecipient, "algorithm "+alg)
 	}
+	// Every value from p = 2^255 - 19 up to 2^255 - 1 has the top bit clear
+	// and is another writing of a smaller one.
+	for low := 0xed; low <= 0xff; low++ {
+		unreduced := bytes.Repeat([]byte{0xff}, crypto.PublicKeySize)
+		unreduced[0], unreduced[31] = byte(low), 0x7f
+		r, err := crypto.NewRecipient(crypto.PurposeRecipientHigh, crypto.AlgX25519, unreduced)
+		wantError(t, err, crypto.ErrKey, fmt.Sprintf("p + %d", low-0xed))
+		if r.PublicKey() != nil {
+			t.Errorf("p + %d: a recipient came with the error", low-0xed)
+		}
+	}
+	// Values just below p are canonical: each differs from the refused ones in
+	// one byte.
+	for _, at := range []int{0, 1, 15, 30, 31} {
+		below := bytes.Repeat([]byte{0xff}, crypto.PublicKeySize)
+		below[31] = 0x7f
+		if at == 0 {
+			below[0] = 0xec
+		} else {
+			below[at]--
+		}
+		recipient(t, crypto.LevelLow, below)
+	}
 	topBit := bytes.Clone(public)
 	topBit[crypto.PublicKeySize-1] |= 0x80
 	for name, bad := range map[string][]byte{
@@ -357,8 +380,9 @@ func TestCeiling(t *testing.T) {
 		plaintext []byte
 		want      error
 	}{
-		"empty": {nil, crypto.ErrEmpty},
-		"above": {over, crypto.ErrTooLarge},
+		"empty":         {nil, crypto.ErrEmpty},
+		"empty non-nil": {[]byte{}, crypto.ErrEmpty},
+		"above":         {over, crypto.ErrTooLarge},
 		// The plaintext fits and the ciphertext does not.
 		"at": {over[:crypto.ParserCeiling], crypto.ErrTooLarge},
 	} {
@@ -386,6 +410,7 @@ func TestDecryptRefusesDamage(t *testing.T) {
 	short := encryptTo(t, id, []byte("synthetic"))
 
 	refused(t, nil, id, crypto.ErrEmpty, "nil")
+	refused(t, []byte{}, id, crypto.ErrEmpty, "empty non-nil")
 	refused(t, short, crypto.Identity{}, crypto.ErrKey, "zero identity")
 	refused(t, short, newIdentity(t), crypto.ErrDecrypt, "another identity")
 	// A change in a stanza's type is refused as a recipient form, any other
@@ -489,15 +514,34 @@ func TestDecryptRefusesOtherForms(t *testing.T) {
 // No error repeats the bytes of the file.
 func TestDecryptErrorsQuoteNothing(t *testing.T) {
 	id := newIdentity(t)
-	for _, bad := range []string{
-		"MARKER\n",
-		"age-encryption.org/v1\nMARKER\n",
-		"age-encryption.org/v1\n-> X25519 MARKER\nMARKER\n--- MARKER\n",
-		"age-encryption.org/v1\n-> MARKER\n\n--- AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n",
+	const header = "decrypt: header: cannot decrypt"
+	for bad, want := range map[string]string{
+		"MARKER\n":                        header,
+		"age-encryption.org/v1\nMARKER\n": header,
+		"age-encryption.org/v1\n-> X25519 MARKER\nMARKER\n--- MARKER\n":                         header,
+		"age-encryption.org/v1\n-> MARKER\n\n--- AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n": "decrypt: recipient stanza that is not X25519: invalid recipient",
 	} {
 		_, err := crypto.Decrypt([]byte(bad), id)
-		if err == nil || strings.Contains(err.Error(), "MARKER") {
+		if err == nil || err.Error() != want {
 			t.Errorf("%q: error %v", bad, err)
+		}
+	}
+}
+
+// A file whose payload is damaged after chunks that did authenticate gives the
+// same fixed message: nothing of the plaintext is in it.
+func TestDecryptErrorsCarryNoPlaintext(t *testing.T) {
+	id := newIdentity(t)
+	plaintext := bytes.Repeat([]byte("MARKER"), chunk/3)
+	out := encryptTo(t, id, plaintext)
+	for name, bad := range map[string][]byte{
+		"last chunk damaged": flip(out, len(out)-1),
+		"last chunk cut":     out[:len(out)-1],
+		"trailing byte":      append(bytes.Clone(out), 0),
+	} {
+		got, err := crypto.Decrypt(bad, id)
+		if got != nil || err == nil || err.Error() != "decrypt: payload: cannot decrypt" {
+			t.Errorf("%s: %d bytes of plaintext, error %.200q", name, len(got), fmt.Sprint(err))
 		}
 	}
 }
@@ -553,19 +597,49 @@ func TestIdentityText(t *testing.T) {
 		if got.PublicKey() != nil || got.SecretText() != "" {
 			t.Errorf("%s: an identity came with the error", name)
 		}
-		if len(bad) > 24 && err != nil && strings.Contains(err.Error(), bad[16:24]) {
-			t.Errorf("%s: the error quotes the input: %v", name, err)
+		// The message is one of two fixed ones, so it quotes no input.
+		if err != nil && err.Error() != "parse identity: invalid key" &&
+			err.Error() != "parse identity: not one X25519 identity: invalid key" {
+			t.Errorf("%s: unexpected message: %v", name, err)
 		}
 	}
 }
 
 func TestIdentityIsNotPrinted(t *testing.T) {
-	id := newIdentity(t)
-	secret := strings.ToLower(strings.TrimPrefix(id.SecretText(), "AGE-SECRET-KEY-1"))
+	// A golden identity, whose private bytes the test knows.
+	const name = "recipient-high-01"
+	id := goldenIdentity(t, name)
+	// Where package fmt can call the identity's Format method, it says what it
+	// is.
 	for _, value := range []any{id, &id, []crypto.Identity{id}, struct{ I crypto.Identity }{id}} {
-		for _, text := range formatted(value) {
-			if !strings.Contains(text, "Identity(private)") || strings.Contains(strings.ToLower(text), secret) {
-				t.Errorf("formatted as %q", text)
+		for _, format := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d"} {
+			if text := fmt.Sprintf(format, value); !strings.Contains(text, "Identity(private)") {
+				t.Errorf("%s: formatted as %q", format, text)
+			}
+		}
+	}
+	// It cannot in an unexported field, or under %p: neither the private bytes
+	// nor their text form is shown.
+	type holder struct {
+		id      crypto.Identity
+		pointer *crypto.Identity
+		list    []crypto.Identity
+		held    any
+	}
+	full := holder{id, &id, []crypto.Identity{id}, id}
+	values := []any{
+		id, &id, []crypto.Identity{id}, [1]crypto.Identity{id},
+		map[string]crypto.Identity{"i": id}, struct{ I crypto.Identity }{id},
+		struct{ i crypto.Identity }{id}, &struct{ i crypto.Identity }{id},
+		full, &full, []holder{full}, struct{ h holder }{full},
+	}
+	neverShows(t, goldenSeed(t, name), values...)
+	text := strings.ToLower(strings.TrimPrefix(id.SecretText(), "AGE-SECRET-KEY-1"))
+	for i, value := range values {
+		for _, out := range written(value) {
+			if strings.Contains(strings.ToLower(out), text[:16]) {
+				t.Errorf("value %d shows the key text in %q", i, out)
+				break
 			}
 		}
 	}

@@ -79,10 +79,11 @@ func NewRecipient(purpose, alg string, publicKey []byte) (Recipient, error) {
 	if len(publicKey) != PublicKeySize {
 		return Recipient{}, fmt.Errorf("recipient: key of %d bytes, want %d: %w", len(publicKey), PublicKeySize, ErrKey)
 	}
-	// X25519 ignores the top bit but age binds the bytes as written, so a file
-	// encrypted to such a key could not be opened. Key generation never sets
-	// it.
-	if publicKey[PublicKeySize-1]&0x80 != 0 {
+	// X25519 ignores the top bit and reduces the rest modulo p = 2^255 - 19,
+	// but age binds the bytes as written, so a file encrypted to a second
+	// writing of a key could not be opened. Key generation writes only values
+	// below p.
+	if !belowP([PublicKeySize]byte(publicKey)) {
 		return Recipient{}, fmt.Errorf("recipient: key is not canonically encoded: %w", ErrKey)
 	}
 	point, err := ecdh.X25519().NewPublicKey(publicKey)
@@ -102,6 +103,20 @@ func NewRecipient(purpose, alg string, publicKey []byte) (Recipient, error) {
 	return Recipient{level: level, public: [PublicKeySize]byte(publicKey), age: parsed}, nil
 }
 
+// belowP reports whether key, read as a little-endian number, is below
+// p = 2^255 - 19, whose bytes are 0xed, thirty of 0xff and 0x7f.
+func belowP(key [PublicKeySize]byte) bool {
+	if top := key[PublicKeySize-1]; top != 0x7f {
+		return top < 0x7f
+	}
+	for _, b := range key[1 : PublicKeySize-1] {
+		if b != 0xff {
+			return true
+		}
+	}
+	return key[0] < 0xed
+}
+
 // Level returns the level the recipient was configured for.
 func (r Recipient) Level() Level { return r.level }
 
@@ -114,9 +129,11 @@ func (r Recipient) PublicKey() []byte {
 }
 
 // Identity is an X25519 private key that can decrypt. The zero value decrypts
-// nothing. Formatting one with package fmt does not print it.
+// nothing. Package fmt does not print the private key, under any verb, however
+// the value is held.
 type Identity struct {
-	age    *age.X25519Identity
+	// A function for the reason given in SigningKey.
+	secret func() *age.X25519Identity
 	public [PublicKeySize]byte
 }
 
@@ -169,12 +186,12 @@ func newIdentity(id *age.X25519Identity) (Identity, error) {
 	if check.age.String() != text {
 		return Identity{}, fmt.Errorf("identity: public key does not encode back: %w", ErrKey)
 	}
-	return Identity{age: id, public: check.public}, nil
+	return Identity{secret: func() *age.X25519Identity { return id }, public: check.public}, nil
 }
 
 // PublicKey returns a copy of the raw public key, nil for the zero value.
 func (i Identity) PublicKey() []byte {
-	if i.age == nil {
+	if i.secret == nil {
 		return nil
 	}
 	return bytes.Clone(i.public[:])
@@ -184,13 +201,14 @@ func (i Identity) PublicKey() []byte {
 // reads, for the code that stores keys. It is secret. It is empty for the zero
 // value.
 func (i Identity) SecretText() string {
-	if i.age == nil {
+	if i.secret == nil {
 		return ""
 	}
-	return i.age.String()
+	return i.secret().String()
 }
 
-// Format keeps the private key out of formatted output, whatever the verb.
+// Format says what the value is where fmt calls it, in place of the address of
+// a function.
 func (i Identity) Format(f fmt.State, _ rune) {
 	_, _ = io.WriteString(f, "Identity(private)")
 }
@@ -279,7 +297,7 @@ func recipientsFor(route Level, recipients []Recipient) ([]age.Recipient, error)
 // Success says the file is intact and was made for this identity. It says
 // nothing about who made it: anyone with the public key can encrypt to it.
 func Decrypt(ciphertext []byte, identity Identity) ([]byte, error) {
-	if identity.age == nil {
+	if identity.secret == nil {
 		return nil, fmt.Errorf("decrypt: %w", ErrKey)
 	}
 	if len(ciphertext) == 0 {
@@ -288,7 +306,7 @@ func Decrypt(ciphertext []byte, identity Identity) ([]byte, error) {
 	if len(ciphertext) > ParserCeiling {
 		return nil, fmt.Errorf("decrypt: ciphertext: %w", ErrTooLarge)
 	}
-	r, err := age.Decrypt(bytes.NewReader(ciphertext), x25519Only{identity.age})
+	r, err := age.Decrypt(bytes.NewReader(ciphertext), x25519Only{identity.secret()})
 	// ErrRecipient can only come from x25519Only, which age returns as is.
 	if errors.Is(err, ErrRecipient) {
 		return nil, fmt.Errorf("decrypt: %w", err)

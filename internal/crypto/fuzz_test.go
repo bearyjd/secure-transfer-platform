@@ -3,6 +3,8 @@ package crypto_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"math/big"
+	"slices"
 	"testing"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
@@ -78,9 +80,15 @@ func FuzzNewVerifyKey(f *testing.F) {
 	f.Add(crypto.AlgX25519, public)
 	f.Add(crypto.AlgEd25519, public[:31])
 	f.Add(crypto.AlgEd25519, bytes.Repeat([]byte{0xff}, crypto.PublicKeySize))
+	weak := map[string]bool{}
+	for _, k := range smallOrderKeys(f) {
+		f.Add(crypto.AlgEd25519, k)
+		weak[string(k)] = true
+	}
 	f.Fuzz(func(t *testing.T, alg string, public []byte) {
 		key, err := crypto.NewVerifyKey(alg, public)
-		if (err == nil) != (alg == crypto.AlgEd25519 && len(public) == crypto.PublicKeySize) {
+		want := alg == crypto.AlgEd25519 && len(public) == crypto.PublicKeySize && !weak[string(public)]
+		if (err == nil) != want {
 			t.Fatalf("%q, %d bytes: %v", alg, len(public), err)
 		}
 		if err != nil {
@@ -126,11 +134,25 @@ func FuzzNewRecipient(f *testing.F) {
 	f.Add(crypto.PurposeRecipientLow, crypto.AlgX25519, make([]byte, crypto.PublicKeySize))
 	f.Add(crypto.PurposeRecipientLow, crypto.AlgX25519, public[:31])
 	f.Add("manifest-signing", crypto.AlgEd25519, public)
+	// p = 2^255 - 19, the first value that is not canonical, with the values
+	// either side of it and the last below the top bit.
+	for _, low := range []byte{0xec, 0xed, 0xef, 0xff} {
+		edge := bytes.Repeat([]byte{0xff}, crypto.PublicKeySize)
+		edge[0], edge[31] = low, 0x7f
+		f.Add(crypto.PurposeRecipientHigh, crypto.AlgX25519, edge)
+	}
+	p := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 255), big.NewInt(19))
 	f.Fuzz(func(t *testing.T, purpose, alg string, public []byte) {
 		r, err := crypto.NewRecipient(purpose, alg, public)
 		high := purpose == crypto.PurposeRecipientHigh
 		want := (high || purpose == crypto.PurposeRecipientLow) && alg == crypto.AlgX25519 &&
-			len(public) == crypto.PublicKeySize && public[len(public)-1] < 0x80
+			len(public) == crypto.PublicKeySize
+		if want {
+			// The key is little-endian and must be below p.
+			reversed := bytes.Clone(public)
+			slices.Reverse(reversed)
+			want = new(big.Int).SetBytes(reversed).Cmp(p) < 0
+		}
 		if (err == nil) != want {
 			t.Fatalf("%q, %q, %x: %v", purpose, alg, public, err)
 		}
