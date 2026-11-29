@@ -11,6 +11,7 @@
 #   make verify-repeat BASE=origin/main
 #   make dev-shell                    a shell inside the image
 #   make dev-image-refresh            rebuild the image, new vulnerability snapshot
+#   make gate-selftest                every gate self-test fixture gets its verdict
 
 REPEAT ?= 20
 
@@ -115,7 +116,16 @@ dev-shell: dev-deps
 	$(DEV_ID) $(ENGINE) run --rm -it --network=none $(DEV_USER) $(DEV_MOUNTS) \
 		-e GOPROXY=off -e GOTOOLCHAIN=local "$$id" bash
 
-.PHONY: dev-check-host dev-image dev-image-refresh dev-deps dev-shell
+# Apply every fixture in tests/gate-selftest to a scratch copy of this working
+# tree and require the verdict each case states (scripts/gate-selftest.py).
+# Runs on the host: each case runs its gate step, which starts the image.
+#   make gate-selftest                       every case
+#   make gate-selftest CASES="known-good"    only these cases
+#   make gate-selftest STRICT=1              pending cases fail too
+gate-selftest: dev-image
+	python3 -I scripts/gate-selftest.py $(foreach c,$(CASES),--case '$(c)') $(if $(STRICT),--strict)
+
+.PHONY: dev-check-host dev-image dev-image-refresh dev-deps dev-shell gate-selftest
 
 else
 # ----------------------------------------------- inside the toolchain image
@@ -168,7 +178,10 @@ verify-repeat: in-image
 	@if [ -n "$(PKGS)" ]; then go test -race -count=$(REPEAT) $(PKGS); \
 	else echo "verify-repeat: nothing to repeat"; fi
 
-.PHONY: in-image vulndb-fresh
+gate-selftest:
+	@echo "gate-selftest runs on the host: it needs git and the container engine"; exit 1
+
+.PHONY: in-image vulndb-fresh gate-selftest
 
 endif
 
