@@ -7,15 +7,20 @@ Each check breaks a scratch copy on purpose, in a way that must not count
 as a fixture getting its verdict, and requires the runner to fail the case
 (or reject the manifest) with the stated reason. Controls run the same
 cases unbroken and require them to pass, so a failure cannot come from
-something else. Only the title and decision stages run here, plus manifest
-validation: nothing needs the toolchain image or the network.
+something else. Only the title and decision stages run here, the title
+step's dispatch of the known-good task case (run_case(dispatch_only=True)),
+manifest validation, and case preparation with symbolic links planted in
+the scratch copy (a sentinel outside it must stay unchanged): nothing needs
+the toolchain image or the network.
 
 Exits 0 only if every check holds.
 """
 
 import importlib.util
+import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -41,6 +46,15 @@ JOB_DEFAULTS = '''    defaults:
         working-directory: no-such-dir
 '''
 JOB_LINE = "    runs-on: ubuntu-24.04\n"
+TITLE_STEP_LINE = "      - name: Task id from the title\n"
+EARLIER_FAILING_STEP = '''      - name: Unrelated earlier step
+        run: |
+          echo "unrelated earlier failure"
+          exit 1
+'''
+FETCH_DEPTH = "          fetch-depth: 0\n"
+TASK_KIND = '          echo "kind=task" >> "$GITHUB_OUTPUT"\n'
+TASK_ID = '          echo "id=$id" >> "$GITHUB_OUTPUT"\n'
 
 
 def load_runner():
@@ -125,17 +139,128 @@ CHECKS = [
     ("workflow-level env",
      "title-missing", workflow_edit("jobs:\n", "env:\n  TITLE: T-060: x\njobs:\n"),
      "FAIL", "unsupported workflow"),
+    # The known-good case is judged by the gate stage, so here it runs only
+    # as far as the title step's dispatch (no toolchain image needed).
+    ("control: known-good task title dispatched as T-060", "known-good", None,
+     "PASS", "kind=task id=T-060"),
+    ("title step rejects every task title",
+     "known-good", workflow_edit(TASK_KIND, "          exit 1\n"),
+     "FAIL", "rejected the task title"),
+    ("title step dispatches a task title as another task",
+     "known-good", workflow_edit(TASK_ID, '          echo "id=T-000" >> "$GITHUB_OUTPUT"\n'),
+     "FAIL", "expected kind='task' id='T-060'"),
+    ("title step dispatches a task title without kind=task",
+     "known-good", workflow_edit(TASK_KIND, '          echo "kind=other" >> "$GITHUB_OUTPUT"\n'),
+     "FAIL", "expected kind='task' id='T-060'"),
+    ("failing run step between checkout and the title step (title case)",
+     "title-missing", workflow_edit(TITLE_STEP_LINE, EARLIER_FAILING_STEP + TITLE_STEP_LINE),
+     "FAIL", "unsupported workflow"),
+    ("failing run step between checkout and the title step (decision case)",
+     "decision-touches-gate", workflow_edit(TITLE_STEP_LINE, EARLIER_FAILING_STEP + TITLE_STEP_LINE),
+     "FAIL", "unsupported workflow"),
+    ("failing run step between checkout and the title step (known-good dispatch)",
+     "known-good", workflow_edit(TITLE_STEP_LINE, EARLIER_FAILING_STEP + TITLE_STEP_LINE),
+     "FAIL", "unsupported workflow"),
+    ("shallow checkout before the title step",
+     "title-missing", workflow_edit(FETCH_DEPTH, "          fetch-depth: 1\n"),
+     "FAIL", "unsupported workflow"),
 ]
 
 
-def run_check(gs, cases, files, env, workdir, name, case_name, alter):
-    case = next(c for c in cases if c["name"] == case_name)
+def run_check(gs, cases, files, env, workdir, name, case_name, alter, case=None):
+    case = case or next(c for c in cases if c["name"] == case_name)
     d = workdir / str(len(list(workdir.iterdir())))
     d.mkdir()
     try:
-        return gs.run_case(case, files, d, env, alter)
+        return gs.run_case(case, files, d, env, alter,
+                           dispatch_only=case["expect"]["stage"] in gs.TASK_STAGES)
     except gs.CaseError as e:
         return "FAIL", str(e)
+
+
+def symlink_patch(workdir, rel, target, old=None):
+    """A patch that turns rel (holding old, or absent) into a symbolic link
+    to target, made with git in a throwaway repository."""
+    d = workdir / f"mkpatch-{len(list(workdir.glob('mkpatch-*')))}"
+    d.mkdir()
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_AUTHOR_NAME="c", GIT_AUTHOR_EMAIL="c@invalid",
+               GIT_COMMITTER_NAME="c", GIT_COMMITTER_EMAIL="c@invalid")
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=d, env=env, check=True,
+                              capture_output=True, text=True).stdout
+    git("init", "-q")
+    f = d / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    if old is not None:
+        f.write_text(old, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "--allow-empty", "-m", "before")
+    if old is not None:
+        f.unlink()
+    f.symlink_to(target)
+    git("add", "-A")
+    patch = workdir / f"{d.name}.patch"
+    patch.write_text(git("diff", "--cached", "--binary"), encoding="utf-8")
+    return patch
+
+
+def snapshot(path):
+    """The contents of a file, or of every file under a directory."""
+    if path.is_file():
+        return path.read_bytes()
+    return {p.relative_to(path).as_posix(): p.read_bytes() for p in sorted(path.rglob("*")) if p.is_file()}
+
+
+def symlink_checks(gs, cases, files, env, workdir):
+    """Preparing a case must never follow a symbolic link: a link planted
+    in the scratch copy must fail the case before anything is written, and
+    a sentinel outside the scratch copy must be left as it was."""
+    results = []
+    good = next(c for c in cases if c["name"] == "known-good")
+    outside = workdir / "outside"
+    outside.mkdir()
+
+    sentinel = outside / "passing.txt"
+    sentinel.write_text("sentinel: must stay as it is\n", encoding="utf-8")
+    patch = symlink_patch(workdir, "acceptance/passing.txt", sentinel,
+                          old=(gs.ROOT / "acceptance/passing.txt").read_text(encoding="utf-8"))
+    case = dict(good, name="symlink-passing", base=["link.patch"], ratchet=["AT-990"],
+                _patch={**good["_patch"], "link.patch": patch})
+    results.append(("acceptance/passing.txt is a link outside the scratch copy (ratchet)", case, None,
+                    sentinel, "acceptance/passing.txt is a symbolic link"))
+
+    sentinel_dir = outside / "selftestprint"
+    sentinel_dir.mkdir()
+    (sentinel_dir / "keep").write_text("sentinel: must stay as it is\n", encoding="utf-8")
+    patch = symlink_patch(workdir, "internal/printer/selftestprint", sentinel_dir)
+    case = dict(good, name="symlink-patch-dir", base=["link.patch"],
+                _patch={**good["_patch"], "link.patch": patch})
+    results.append(("the change's directory is a link outside the scratch copy (patch)", case, None,
+                    sentinel_dir, "internal/printer/selftestprint is a symbolic link"))
+
+    sentinel_wf = outside / "gate.yml"
+    sentinel_wf.write_text((gs.ROOT / WORKFLOW).read_text(encoding="utf-8"), encoding="utf-8")
+
+    def link_workflow(root):
+        (root / WORKFLOW).unlink()
+        (root / WORKFLOW).symlink_to(sentinel_wf)
+    for name in ("title-missing", "decision-touches-gate"):
+        case = next(c for c in cases if c["name"] == name)
+        results.append((f"the workflow is a link outside the scratch copy ({name})", case, link_workflow,
+                        sentinel_wf, f"{WORKFLOW} is a symbolic link"))
+
+    out = []
+    for label, case, alter, watched, needle in results:
+        before = snapshot(watched)
+        verdict, detail = run_check(gs, cases, files, env, workdir, label, case["name"], alter, case=case)
+        unchanged = snapshot(watched) == before
+        ok = verdict == "FAIL" and needle in detail and unchanged
+        note = "" if unchanged else f"; {watched} CHANGED"
+        out.append((label, ok, f"runner said {verdict}: {detail.splitlines()[0] if detail else ''}{note}"
+                    + ("" if ok else f"\n  expected FAIL mentioning {needle!r}, sentinel unchanged; got:\n  {detail}")))
+    return out
 
 
 def manifest_checks(gs, workdir):
@@ -177,7 +302,7 @@ def main():
                   f"{detail.splitlines()[0] if detail else ''}", flush=True)
             if not ok:
                 print(f"  expected {want}" + (f" mentioning {needle!r}" if needle else "") + f"; got:\n  {detail}")
-        for name, ok, detail in manifest_checks(gs, workdir):
+        for name, ok, detail in manifest_checks(gs, workdir) + symlink_checks(gs, cases, files, env, workdir):
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: {detail}", flush=True)
     finally:

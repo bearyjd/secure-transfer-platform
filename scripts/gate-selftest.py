@@ -38,10 +38,25 @@ as a rejection.
 
 Only the workflow keys the self-test emulates are accepted: top-level name,
 run-name, permissions, on and jobs; job keys runs-on, name, permissions, if
-and steps; step keys name, id, if, env and run (a `uses` step before the
-title step is not run). Anything else, such as `defaults` at the workflow or
-job level, a workflow or job `env`, `shell` or `working-directory`, fails the
-case with "unsupported workflow".
+and steps; step keys name, id, if, env and run. Anything else, such as
+`defaults` at the workflow or job level, a workflow or job `env`, `shell` or
+`working-directory`, fails the case with "unsupported workflow".
+
+Every step before the title step must be an unconditional actions/checkout
+with fetch-depth: 0, which the scratch copy (full history) already stands
+for, and there must be one. Any other step there (a run step, another
+action, a conditional or shallow checkout) is not emulated, so whether the
+title step is reached is unknown: "unsupported workflow".
+
+A case judged by a task stage (changes, acceptance, verify, gate), the
+known-good case included, first goes through the title step, which must
+pass and dispatch kind=task with the title's task id; a title step that
+rejects or misreads task titles fails those cases.
+
+Preparing a case never follows a symbolic link: every path the runner
+copies, patches, ratchets (acceptance/passing.txt) or writes in a scratch
+copy, and the workflow it reads, must have no link on the way and stay
+inside the scratch copy, or the case fails before anything is written.
 
 The decision stage runs the workflow's steps with a `python3` on PATH that
 records every invocation: its arguments, its exit status, its output and the
@@ -87,7 +102,8 @@ FIXTURES = ROOT / "tests/gate-selftest"
 WORKFLOW = ".github/workflows/gate.yml"
 TITLE_STEP = "Task id from the title"
 
-STAGES = {"title", "decision-changes", "changes", "acceptance", "verify", "gate"}
+TASK_STAGES = {"changes", "acceptance", "verify", "gate"}
+STAGES = {"title", "decision-changes"} | TASK_STAGES
 CASE_KEYS = {"name", "rule", "title", "base", "ratchet", "change", "pre", "expect"}
 EXPECT_KEYS = {"stage", "outcome", "lines", "events", "ids", "pending"}
 PRE_KEYS = {"required", "unique_tests", "not_in_matrix"}
@@ -263,11 +279,33 @@ def tree_files(env):
     return sorted({f for f in out.stdout.split("\0") if f})
 
 
+def inside(root, rel, what):
+    """root/rel, for the runner to read, write or patch. Raises, before
+    anything is touched, if any part of the path (rel itself included) is a
+    symbolic link, or if it would resolve outside root: the runner never
+    follows a link in a scratch copy, so a link a patch or the base under
+    test planted cannot make it write elsewhere."""
+    parts = pathlib.PurePosixPath(rel).parts
+    if not parts or any(p in ("", ".", "..") for p in parts) or pathlib.PurePosixPath(rel).is_absolute():
+        raise CaseError(f"{what}: {rel!r} is not a plain path inside the scratch copy")
+    real_root = root.resolve()
+    p = root
+    for part in parts:
+        p = p / part
+        if p.is_symlink():
+            raise CaseError(f"{what}: {p.relative_to(root).as_posix()} is a symbolic link in the scratch "
+                            f"copy; the self-test does not follow links (refusing {rel})")
+    if not p.resolve().is_relative_to(real_root):
+        raise CaseError(f"{what}: {rel} resolves outside the scratch copy; refusing it")
+    return p
+
+
 def copy_tree(files, dest):
     for f in files:
-        src, dst = ROOT / f, dest / f
+        src = ROOT / f
         if not src.is_symlink() and not src.exists():
             continue  # deleted in the working tree: not part of the base under test
+        dst = inside(dest, f, "copying the base under test")
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_symlink():
             os.symlink(os.readlink(src), dst)
@@ -285,14 +323,40 @@ def commit(cwd, env, message):
     return git(cwd, env, "rev-parse", "HEAD").stdout.strip()
 
 
+def patch_targets(cwd, env, patch):
+    """Every path a patch touches, old and new names of a rename included."""
+    out = git(cwd, env, "apply", "--numstat", "-z", str(patch), check=False)
+    if out.returncode != 0:
+        raise CaseError(f"cannot read the paths of patch {patch}:\n{out.stderr}")
+    toks, paths, i = out.stdout.split("\0"), [], 0
+    while i < len(toks):
+        if not toks[i]:
+            i += 1
+            continue
+        fields = toks[i].split("\t", 2)
+        if len(fields) != 3:
+            raise CaseError(f"cannot read the paths of patch {patch}: {toks[i]!r}")
+        if fields[2]:
+            paths.append(fields[2])
+            i += 1
+        else:  # a rename or copy: the old and the new name follow
+            paths += toks[i + 1:i + 3]
+            i += 3
+    if not paths:
+        raise CaseError(f"patch {patch} touches no path")
+    return paths
+
+
 def apply_patch(case, cwd, env, p):
+    for target in patch_targets(cwd, env, case["_patch"][p]):
+        inside(cwd, target, f"applying patch {p}")
     out = git(cwd, env, "apply", "--whitespace=nowarn", str(case["_patch"][p]), check=False)
     if out.returncode != 0:
         raise CaseError(f"patch {p} does not apply; regenerate it against this base:\n{out.stderr}")
 
 
 def ratchet(cwd, ids):
-    f = cwd / "acceptance/passing.txt"
+    f = inside(cwd, "acceptance/passing.txt", "ratcheting")
     have = f.read_text(encoding="utf-8").split() if f.exists() else []
     merged = sorted(set(have) | set(ids))
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -604,14 +668,20 @@ def workflow_steps(text):
                 block.pop()
             pad = min(len(b) - len(b.lstrip()) for b in block if b.strip())
             cur["run"] = "\n".join(b[pad:] for b in block) + "\n"
-        elif key == "env":
+        elif key in ("env", "with"):
+            if val:
+                raise unsupported(f"line {i}: {key}: {val!r} (the self-test reads {key} as a block)")
+            entries = cur["env"] if key == "env" else cur.setdefault("with", {})
+            pattern = r"\s*([A-Z_][A-Z0-9_]*):\s*(.*)" if key == "env" else r"\s*([a-z][a-z0-9-]*):\s*(.*)"
             while i < len(lines) and (not lines[i].strip()
                                       or len(lines[i]) - len(lines[i].lstrip()) > key_indent):
-                em = re.fullmatch(r"\s*([A-Z_][A-Z0-9_]*):\s*(.*)", lines[i])
-                if lines[i].strip() and not em:
-                    raise CaseError(f"{WORKFLOW}:{i + 1}: cannot read env entry {lines[i]!r}")
+                em = re.fullmatch(pattern, lines[i])
+                if lines[i].strip() and not lines[i].lstrip().startswith("#") and not em:
+                    raise CaseError(f"{WORKFLOW}:{i + 1}: cannot read {key} entry {lines[i]!r}")
                 if em:
-                    cur["env"][em.group(1)] = em.group(2)
+                    if em.group(1) in entries:
+                        raise unsupported(f"line {i + 1}: {key}.{em.group(1)} given twice")
+                    entries[em.group(1)] = em.group(2)
                 i += 1
         elif key == "run":
             cur["run"] = val + "\n"
@@ -664,6 +734,33 @@ def runnable(step, where):
     if extra or "run" not in step:
         what = f"has {', '.join(extra)}" if extra else "has no run script"
         raise unsupported(f"{where} {what}")
+
+
+CHECKOUT_RE = re.compile(r"actions/checkout@v[0-9]+")
+CHECKOUT_KEYS = {"name", "uses", "with", "env"}
+
+
+def earlier_steps(steps, at):
+    """Raise unless every step before the title step is one the self-test
+    accounts for: an unconditional actions/checkout with fetch-depth 0, the
+    full history the scratch copy already holds. Any other step (a run
+    step, another action, a checkout with a condition, a shallow fetch, a
+    ref or a path) is not emulated: whether the title step is reached, and
+    what it runs on, would be the runner's business alone, so the workflow
+    is unsupported. There must be such a checkout: without one the later
+    steps would run on an empty workspace, not on the change."""
+    if at == 0:
+        raise unsupported(f"no actions/checkout step before step {TITLE_STEP!r}")
+    for i in range(at):
+        s, where = steps[i], step_name(steps, i)
+        extra = sorted(set(s) - CHECKOUT_KEYS)
+        if extra or s["env"] or not CHECKOUT_RE.fullmatch(s.get("uses", "").strip()):
+            raise unsupported(f"{where} comes before step {TITLE_STEP!r} and is not an unconditional "
+                              "actions/checkout step, so the title step may not be reached as emulated")
+        depth = {k: v.strip().strip("'\"") for k, v in s.get("with", {}).items()}
+        if depth != {"fetch-depth": "0"}:
+            raise unsupported(f"{where} checks out with {s.get('with', {})!r}; the self-test emulates "
+                              "only fetch-depth: 0 (the full history, and nothing else)")
 
 
 def run_step(step, ctx, cwd, env, scratch):
@@ -794,7 +891,7 @@ def decision_run(case, cwd, env, scratch, steps, at, force=None, upto=None):
     that fails (or after step `upto`). Returns the steps that ran after the
     title step, as (index, status, output, the python3 invocations it made),
     in order."""
-    ctx = {"github.event.pull_request.title": case["title"], "github.base_ref": "main"}
+    ctx = event_context(case)
     env, log = recording_python(scratch, env, force)
     title = steps[at]
     status, output = run_step(title, ctx, cwd, env, scratch)
@@ -893,15 +990,22 @@ def base_checker_verdict(ran, steps, cwd, env, base, counterfactual):
     return call["status"], call["output"]
 
 
-def stage_workflow(case, cwd, base, env, scratch, decision, fresh=None):
-    text = (cwd / WORKFLOW).read_text(encoding="utf-8")
+def event_context(case):
+    return {"github.event.pull_request.title": case["title"], "github.base_ref": "main"}
+
+
+def read_workflow(case, cwd):
+    """The workflow's text, its steps and the index of the title step, after
+    every check that the title step runs, as emulated, for this case's pull
+    request."""
+    text = inside(cwd, WORKFLOW, "reading the workflow").read_text(encoding="utf-8")
     workflow_keys(text)
     runs_for_pull_request_into_main(text)
     job, steps = workflow_steps(text)
     names = [s.get("name") for s in steps]
     if names.count(TITLE_STEP) != 1:
         raise CaseError(f"{WORKFLOW}: expected exactly one step named {TITLE_STEP!r}")
-    ctx = {"github.event.pull_request.title": case["title"], "github.base_ref": "main"}
+    ctx = event_context(case)
     extra = sorted(set(job) - JOB_KEYS - {"if"})
     if extra:
         raise unsupported(f"the job has {', '.join(extra)}")
@@ -910,14 +1014,41 @@ def stage_workflow(case, cwd, base, env, scratch, decision, fresh=None):
     at = names.index(TITLE_STEP)
     title = steps[at]
     runnable(title, f"step {TITLE_STEP!r}")
-    # The title step comes before any step that sets an output, so its
-    # condition sees only the event; one that would not run checks nothing,
-    # and a rejection it never printed must not count.
+    earlier_steps(steps, at)
+    # Only a checkout comes before the title step, and it sets no output,
+    # so the title step's condition sees only the event; one that would not
+    # run checks nothing, and a rejection it never printed must not count.
     if not condition(f"step {TITLE_STEP!r}", title.get("if"), ctx):
         raise CaseError(f"{WORKFLOW}: step {TITLE_STEP!r} does not run (if: {title['if']}), "
                         "so nothing checks the title")
+    return text, steps, at
+
+
+def title_dispatch(case, cwd, env, scratch, task):
+    """Run the title step for a task title as the runner would, and raise
+    unless it passes and dispatches kind=task with this task's id: the
+    later stages judge the change as that task's, so a title step that
+    rejects or misreads task titles would make every task pull request fail
+    (or be judged as another task) on GitHub, whatever those stages say."""
+    _text, steps, at = read_workflow(case, cwd)
+    ctx = event_context(case)
+    title = steps[at]
+    status, output = run_step(title, ctx, cwd, env, scratch)
+    if status != 0:
+        raise CaseError(f"the title step rejected the task title {case['title']!r} (exit {status}); "
+                        f"no task stage would run:\n{tail(output)}")
+    sid = title.get("id")
+    kind = ctx.get(f"steps.{sid}.outputs.kind")
+    got = ctx.get(f"steps.{sid}.outputs.id")
+    if kind != "task" or got != task:
+        raise CaseError(f"the title step dispatched {case['title']!r} as kind={kind!r} id={got!r}; "
+                        f"expected kind='task' id={task!r}")
+
+
+def stage_workflow(case, cwd, base, env, scratch, decision, fresh=None):
+    text, steps, at = read_workflow(case, cwd)
     if not decision:
-        return run_step(title, ctx, cwd, env, scratch)
+        return run_step(steps[at], event_context(case), cwd, env, scratch)
     ran = decision_run(case, cwd, env, scratch, steps, at)
 
     def counterfactual(argv, k):
@@ -928,7 +1059,7 @@ def stage_workflow(case, cwd, base, env, scratch, decision, fresh=None):
         cf_cwd, cf_base = fresh(cf_scratch)
         if cf_base != base:
             raise CaseError("the counterfactual copy has another BASE")
-        (cf_cwd / WORKFLOW).write_text(text, encoding="utf-8")
+        inside(cf_cwd, WORKFLOW, "writing the workflow").write_text(text, encoding="utf-8")
         cf = decision_run(case, cf_cwd, env, cf_scratch, steps, at, force=argv, upto=k)
         if cf[-1][0] != k:
             raise CaseError(f"{step_name(steps, k)} did not run when the base checker exited 0")
@@ -1015,10 +1146,16 @@ def tail(text, n=40):
     return ("  ...\n" if len(lines) > n else "") + "\n".join("  | " + ln for ln in cut)
 
 
-def run_case(case, files, workdir, env, alter=None):
+def run_case(case, files, workdir, env, alter=None, dispatch_only=False):
     """Returns (verdict, detail): PASS, PENDING or FAIL. alter(root), when
     given, edits the prepared copy before the step runs (the runner's own
-    checks use it to break the base under test on purpose)."""
+    checks use it to break the base under test on purpose).
+
+    A case judged by a task stage (changes, acceptance, verify, gate) first
+    goes through the workflow's title step, which must dispatch it as
+    kind=task with the title's task id; otherwise the case fails before its
+    stage runs. dispatch_only stops there (the runner's own checks use it
+    to test the dispatch without the toolchain image)."""
     scratch = workdir / re.sub(r"[^A-Za-z0-9_.-]", "_", case["name"])
     scratch.mkdir()
     cwd, base = prepare(case, files, scratch, env)
@@ -1027,6 +1164,14 @@ def run_case(case, files, workdir, env, alter=None):
     m = re.match(r"(T-[0-9]{3}): ", case["title"])
     task = m.group(1) if m else None
     check_pre(case, cwd, base, task, env)
+    if case["expect"]["stage"] in TASK_STAGES:
+        if not task:
+            raise CaseError(f"stage {case['expect']['stage']} needs a task id at the start of the title")
+        title_dispatch(case, cwd, env, scratch, task)
+        if dispatch_only:
+            return "PASS", f"the title step dispatched {case['title']!r} as kind=task id={task}"
+    elif dispatch_only:
+        raise CaseError(f"case {case['name']} is not judged by a task stage; nothing to dispatch")
 
     def fresh(d):
         return prepare(case, files, d, env)
