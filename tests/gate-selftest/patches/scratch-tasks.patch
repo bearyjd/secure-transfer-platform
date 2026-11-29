@@ -1,11 +1,11 @@
 diff --git a/tasks/tasks.toml b/tasks/tasks.toml
-index f4ce893..b6790d2 100644
+index 73d61c5..c98d8ad 100644
 --- a/tasks/tasks.toml
 +++ b/tasks/tasks.toml
-@@ -314,3 +314,32 @@ depends = ["T-231"]
- paths = [".paseo/plugins/playbooks/", "scripts/", "tools/", "docs/PROCESS.md"]
+@@ -341,3 +341,32 @@ depends = []
+ paths = ["renovate.json", "go.mod", "go.sum"]
  acceptance = []
- done = "Each run records attempts per task, flake count, mutation score and escapes; escape_fix adds the lower-level test before the fix."
+ done = "Renovate opens Go module updates titled 'T-250: ...'; a human merges each one only after its gate passes. Container images and GitHub Actions stay manual."
 +
 +# Scratch tasks for the gate self-test (tests/gate-selftest). Each lists the
 +# same protected path; only the role differs.
