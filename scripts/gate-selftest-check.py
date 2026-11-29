@@ -21,9 +21,11 @@ the network:
     an accept only on exit 0, a rejection only when the failing command it
     recorded caused it and printed the expected lines and events itself (a
     check that passes before an `exit 1`, a failure swallowed before an
-    unrelated `exit 1`, or expected lines printed by the step or by another
-    command, fails the case);
-  - which actions/checkout the workflow may use (exactly v4, in any step);
+    unrelated `exit 1`, a tolerated status, another invocation of the same
+    command, or expected lines printed by the step or by another command,
+    fails the case);
+  - which actions/checkout the workflow may use (exactly v4, in any step,
+    however it is written);
   - the output, invocation log, workflow, patch and tree file size limits,
     manifest validation (the size limit included), and case preparation with
     symbolic links planted in the scratch copy (a sentinel outside it must
@@ -243,6 +245,70 @@ def checkout_is(uses):
     return workflow_edit(CHECKOUT_LINE, f"      - uses: {uses}\n")
 
 
+def later_step(*lines, before=GATE_NAME):
+    """A step that never runs, holding these lines, before the Gate step."""
+    body = "".join(f"{ln}\n" for ln in ("      - name: Another step", "        if: false", *lines))
+    return workflow_edit(before, body + before)
+
+
+def after_gate(uses):
+    return workflow_edit(GATE_RUN, GATE_RUN + "      - name: After the gate\n        if: false\n"
+                                              f"        uses: {uses}\n")
+
+
+# Other ways to write a checkout of another ref, each in a step that is skipped.
+HIDDEN_CHECKOUTS = {
+    "quoted": ('        uses: "actions/checkout@main"',),
+    "in mixed case": ("        uses: Actions/Checkout@main",),
+    "as a folded block": ("        uses: >-", "          actions/checkout@main"),
+    "on the next line": ("        uses:", "          actions/checkout@main"),
+    "with a tag": ("        uses: !!str actions/checkout@main",),
+    "with an anchor": ("        uses: &co actions/checkout@main",),
+    "with an escape": ('        uses: "actions\\/checkout@main"',),
+    "twice in one step": ("        uses: actions/checkout@main", "        uses: actions/checkout@v4"),
+}
+SECOND_JOB = ("  other:\n    runs-on: ubuntu-24.04\n"
+              "    steps: [{uses: actions/checkout@main}]\n")
+# An item written with a bare "-" would merge into the step before it.
+BARE_DASH = ("      - uses: actions/checkout@main\n      -\n        uses: actions/checkout@v4\n")
+
+
+def merged_step(root):
+    f = root / WORKFLOW
+    text = f.read_text(encoding="utf-8")
+    text = replace_once(text, CHECKOUT_LINE, BARE_DASH)
+    f.write_text(text, encoding="utf-8")
+
+
+# One command line, run twice: it passes the first time and fails the second.
+TWICE = ('c=\'import os,sys; a=os.path.exists(".git/seen"); open(".git/seen","w"); '
+         'print("gate-check: rejected" if a else "first run"); sys.exit(3 if a else 0)\'')
+# One command line, run in two directories: it fails only in docs/.
+BY_DIR = ('c=\'import os,sys; d=os.getcwd().endswith("docs"); '
+          'print("gate-check: rejected" if d else "root run"); sys.exit(3 if d else 0)\'')
+TOLERATED = ('rc=0; python3 -c \'import sys; print("gate-check: rejected"); sys.exit(1)\' || rc=$?')
+
+
+def big_then_removed(gs):
+    # Before Gate: an oversized file under tools/ that only a recorded
+    # invocation sees.
+    step = ("      - name: Scratch file\n        if: steps.task.outputs.kind == 'task'\n        run: |\n"
+            f"          head -c {gs.MAX_TREE_FILE_BYTES + 1} /dev/zero > tools/big.bin\n"
+            "          python3 -I -c pass\n"
+            "          rm tools/big.bin\n")
+    return workflow_edit(GATE_NAME, step + GATE_NAME)
+
+
+def gate_makes_big(gs):
+    return gate_runs(f"head -c {gs.MAX_TREE_FILE_BYTES + 1} /dev/zero > big.bin", PASSING_GATE)
+
+
+def tool_at_limit(gs):
+    return decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
+                         f'          head -c {gs.MAX_TREE_FILE_BYTES} /dev/zero > tools/big.bin\n'
+                         '          python3 -I tools/plan.py decision-changes "$BASE"\n')
+
+
 def sized_file(rel, extra):
     """Add rel, MAX_TREE_FILE_BYTES + extra bytes long, to the copy."""
     def make(gs):
@@ -416,7 +482,8 @@ CHECKS = [
      "title-missing", workflow_edit(FETCH_DEPTH, "          fetch-depth: 1\n"),
      "FAIL", "unsupported workflow"),
     # Only actions/checkout@v4, spelled exactly so, in any step.
-    *[(f"checkout step uses {uses} ({case})", case, checkout_is(uses), "FAIL", "unsupported workflow")
+    *[(f"checkout step uses {uses} ({case})", case, checkout_is(uses), "FAIL",
+       "the only checkout the self-test accepts")
       for uses in ("actions/checkout@v3", "actions/checkout@v5", "actions/checkout@v44",
                    "actions/checkout@v4.1.0", "actions/checkout@main", '"actions/checkout@v4"',
                    "Actions/Checkout@v4")
@@ -424,7 +491,37 @@ CHECKS = [
     ("a disabled later step checks out another ref",
      "known-good", workflow_edit(GATE_NAME, LATER_CHECKOUT + GATE_NAME),
      "FAIL", "the only checkout the self-test accepts is exactly actions/checkout@v4"),
-    # Tree files are size-checked before they are compared.
+    *[(f"a skipped step writes a checkout of another ref {how}", "known-good", later_step(*lines),
+       "FAIL", "unsupported workflow") for how, lines in HIDDEN_CHECKOUTS.items()],
+    *[(f"a skipped step writes a checkout of another ref {how} (needle)", "known-good",
+       later_step(*HIDDEN_CHECKOUTS[how]), "FAIL", "the only checkout the self-test accepts")
+      for how in ("quoted", "in mixed case")],
+    ("a skipped step after Gate checks out another ref",
+     "known-good", after_gate("actions/checkout@main"), "FAIL", "the only checkout the self-test accepts"),
+    ("a second job checks out another ref",
+     "known-good", workflow_edit("jobs:\n", "jobs:\n" + SECOND_JOB), "FAIL", "more than one job"),
+    ("the first checkout's value continues on the next line",
+     "known-good", workflow_edit(CHECKOUT_LINE, CHECKOUT_LINE.rstrip("\n") + "\n          -beta\n"),
+     "FAIL", "continued on another line"),
+    ("a bare list item merges a checkout of another ref into the next step",
+     "known-good", merged_step, "FAIL", "a bare list item"),
+    ("another action before the title step",
+     "title-missing", checkout_is("actions/setup-go@v5"), "FAIL", "comes before step"),
+    # Tree files are size-checked whatever the stage.
+    ("a tree file over the size limit (title case)",
+     "title-missing", sized_file("big.bin", 1), "FAIL", "tree file big.bin is over the size limit"),
+    ("a tree file over the size limit (decision case)",
+     "decision-touches-gate", sized_file("big.bin", 1), "FAIL", "tree file big.bin is over the size limit"),
+    ("an oversized tree file that a step removes again (title case)",
+     "title-missing", edits(sized_file("big.bin", 1), title_prints(lambda gs: "          rm -f big.bin\n")),
+     "FAIL", "tree file big.bin is over the size limit"),
+    ("the Gate step leaves a tree file over the size limit",
+     "known-good", lazy(gate_makes_big), "FAIL", "tree file big.bin is over the size limit", "FULL"),
+    ("an oversized file under tools/ seen only before Gate (changes case)",
+     "protected-path-edit", lazy(big_then_removed), "FAIL", "tree file tools/big.bin is over the size limit",
+     "FULL"),
+    ("control: a file under tools/ at the size limit is compared, not refused for its size",
+     "decision-touches-gate", lazy(tool_at_limit), "FAIL", "tools/ that are not BASE's"),
     ("control: a tree file at the size limit",
      "known-good", sized_file("big.bin", 0), "PASS", "the workflow reached Gate"),
     ("a tree file over the size limit",
@@ -456,6 +553,18 @@ CHECKS = [
     ("an earlier passing command prints the expected line and another command fails",
      GATE_REJECT, gate_runs(PASSING_PRINTER, OTHER_FAILING_CHECK),
      "FAIL", "missing line: gate-check: rejected", "FULL"),
+    ("an earlier swallowed failure prints the expected line and another command fails",
+     GATE_REJECT, gate_runs(FAILING_CHECK + " || true", OTHER_FAILING_CHECK),
+     "FAIL", "missing line: gate-check: rejected", "FULL"),
+    ("Gate swallows the second run of a command line that passed first",
+     GATE_REJECT, gate_runs(TWICE, 'python3 -c "$c"', 'python3 -c "$c" || true', "exit 1"),
+     "FAIL", "exits 117; Gate's exit", "FULL"),
+    ("Gate swallows the same command line run in another directory",
+     GATE_REJECT, gate_runs(BY_DIR, 'python3 -c "$c"', '(cd docs && python3 -c "$c") || true', "exit 1"),
+     "FAIL", "exits 117; Gate's exit", "FULL"),
+    ("Gate tolerates the check's status and fails on its own",
+     GATE_REJECT, gate_runs(TOLERATED, '[ "$rc" -le 1 ] || exit "$rc"', "false"),
+     "FAIL", "still fails (exit 1) when", "FULL"),
     ("control: the failing command prints the expected line and event",
      GATE_REJECT_EVENT, gate_runs(EVENT_CHECK), "PASS", "gate rejects, as expected", "FULL"),
     ("Gate step prints the expected event itself while the failing command does not",
@@ -768,6 +877,68 @@ def patch_size_checks(gs, cases, files, env, workdir):
     return out
 
 
+def size_guard_checks(gs, cases, files, env, workdir):
+    """The limits hold before anything is read: an oversized tree file is
+    never opened by the comparison, a patch that is missing or not a regular
+    file is refused, and a small binary patch that makes an oversized file
+    fails the case before ratcheting reads it."""
+    out = []
+    big = workdir / "never-opened.bin"
+    big.write_bytes(b"x" * (gs.MAX_TREE_FILE_BYTES + 1))
+    opened = []
+
+    def spy(*a, **kw):
+        opened.append(a)
+        return open(*a, **kw)
+    gs.open = spy
+    try:
+        gs.tree_file_id(str(big), "never-opened.bin")
+        said = "accepted"
+    except gs.CaseError as e:
+        said = str(e)
+    finally:
+        del gs.open
+    out.append(("an oversized tree file is refused without being opened",
+                "over the size limit" in said and not opened, f"{said}; opened {len(opened)} time(s)"))
+    for label, path, needle in (("a patch that is a directory", workdir, "is not a regular file"),
+                                ("a patch that is missing", workdir / "no-such.patch", "cannot read patch")):
+        try:
+            gs.check_patch_size(path, "x.patch")
+            said = "accepted"
+        except gs.CaseError as e:
+            said = str(e)
+        out.append((label, needle in said, said.splitlines()[0]))
+    d = workdir / "mkbig"
+    d.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=d, env=env, check=True, capture_output=True, text=True).stdout
+    git("init", "-q")
+    (d / "inflated.bin").write_bytes(bytes(gs.MAX_TREE_FILE_BYTES + 1))
+    git("add", "-A")
+    patch = workdir / "inflated.patch"
+    patch.write_text(git("diff", "--cached", "--binary"), encoding="utf-8")
+    good = next(c for c in cases if c["name"] == "deleted-test")
+    case = dict(good, name="inflating-patch", base=[*good["base"], "inflated.patch"],
+                _patch={**good["_patch"], "inflated.patch": patch})
+    read, real = [], gs.ratchet
+
+    def ratchet_spy(*a):
+        read.append(a)
+        return real(*a)
+    gs.ratchet = ratchet_spy
+    label = "a small patch that makes an oversized file fails before ratcheting"
+    try:
+        verdict, detail = run_check(gs, cases, files, env, workdir, label, case["name"], None, case=case)
+    finally:
+        gs.ratchet = real
+    ok = (verdict == "FAIL" and "tree file inflated.bin is over the size limit" in detail and not read
+          and patch.stat().st_size <= gs.MAX_PATCH_BYTES)
+    out.append((label, ok, f"runner said {verdict}, ratchet ran {len(read)} time(s): "
+                f"{detail.splitlines()[0] if detail else ''}"))
+    return out
+
+
 def main():
     gs = load_runner()
     RUNNER.append(gs)
@@ -789,6 +960,7 @@ def main():
         for name, ok, detail in (manifest_checks(gs, workdir) + symlink_checks(gs, cases, files, env, workdir)
                                  + required_checks(gs, cases, files, env, workdir)
                                  + patch_size_checks(gs, cases, files, env, workdir)
+                                 + size_guard_checks(gs, cases, files, env, workdir)
                                  + decision_rename_checks(workdir)):
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: {detail}", flush=True)
