@@ -118,8 +118,9 @@ dev-shell: dev-deps
 
 # Apply every fixture in tests/gate-selftest to a scratch copy of this working
 # tree and require the verdict each case states (scripts/gate-selftest.py).
-# Runs on the host: a task case runs the workflow's steps for real, its Gate
-# step included, which starts the image.
+# Runs on the host: a task case runs the workflow's steps for real up to its
+# Gate step; then a gate case runs the Gate step, and a verify or acceptance
+# case runs its make target directly in that tree, which starts the image.
 #   make gate-selftest                       every case; exits 0 only if every
 #                                            fixture gets its stated verdict
 #                                            (a pending case the gate accepts

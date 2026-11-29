@@ -7,14 +7,24 @@ Each check breaks a scratch copy on purpose, in a way that must not count
 as a fixture getting its verdict, and requires the runner to fail the case
 (or reject the manifest) with the stated reason. Controls run the same
 cases unbroken and require them to pass, so a failure cannot come from
-something else. Only the title and decision stages run here, the
-known-good task case's real run of the workflow's steps up to the moment
-its Gate step would start, with the whole tree compared there
-(run_case(stop_at_gate=True)), a Gate step that must fail on its own
-without the image, the output size limits, manifest validation (the size
-limit included), and case preparation with symbolic links planted in the
-scratch copy (a sentinel outside it must stay unchanged): nothing needs the
-toolchain image or the network.
+something else. Only these run here, and none needs the toolchain image or
+the network:
+  - the title and decision stages;
+  - task cases' real run of the workflow's steps up to the moment the Gate
+    step would start, with the whole tree compared there
+    (run_case(stop_at_gate=True)), and, for an acceptance case, the
+    command it would then run (its expect.ids, or BASE's required ids plus
+    the ratchet, a missing required id failing the case);
+  - the changes cases in full: plan.py changes run directly in the tree
+    the workflow left at Gate;
+  - the Gate step with a stand-in script, for how its verdict is credited:
+    an accept only on exit 0, a rejection only when the failing command it
+    recorded caused it (a check that passes before an `exit 1`, or a
+    failure swallowed before an unrelated `exit 1`, fails the case);
+  - the output, invocation log and workflow size limits, manifest
+    validation (the size limit included), and case preparation with
+    symbolic links planted in the scratch copy (a sentinel outside it must
+    stay unchanged).
 
 Exits 0 only if every check holds.
 """
@@ -131,6 +141,62 @@ def title_prints(script):
     def alter(root):
         workflow_edit(TITLE_FIRST, script(RUNNER[0]) + TITLE_FIRST)(root)
     return alter
+
+
+def gate_runs(*lines):
+    """The Gate step runs these lines instead of scripts/gate.sh: a stand-in
+    that needs no toolchain image."""
+    return workflow_edit(GATE_RUN, "        run: |\n" + "".join(f"          {ln}\n" for ln in lines))
+
+
+def lazy(make):
+    """An alteration made by make(the runner) when the copy is altered, so it
+    reads the runner's limits as they are."""
+    def alter(root):
+        make(RUNNER[0])(root)
+    return alter
+
+
+def pad_workflow(gs):
+    # Lines no workflow reader accepts: had the file been parsed, the error
+    # would be "cannot read", not the size limit.
+    def alter(root):
+        f = root / WORKFLOW
+        line = "@@@ not a workflow line\n"
+        f.write_text(f.read_text(encoding="utf-8") + line * (gs.MAX_WORKFLOW_BYTES // len(line) + 1),
+                     encoding="utf-8")
+    return alter
+
+
+# The invocation log, from inside a step: next to the recording python3.
+LOG_PATH = 'log="$(dirname "$(command -v python3)")/../invocations.jsonl"\n'
+
+
+def log_flood(gs):
+    # Many records of 3 bytes each, none of them over the record limit, that
+    # together go over the log limit. A parse would fail on them for another
+    # reason ("not one the recording programs write").
+    n = gs.MAX_LOG_BYTES // 3 + 1
+    return decision_step('          git checkout "$BASE" -- tools\n'
+                         '          ' + LOG_PATH +
+                         f'          awk \'BEGIN {{ for (i = 0; i < {n}; i++) print "{{}}" }}\' >> "$log"\n'
+                         '          python3 tools/plan.py decision-changes "$BASE"\n')
+
+
+def log_record(gs):
+    # One record over the record limit; the log as a whole is under its own.
+    return decision_step('          git checkout "$BASE" -- tools\n'
+                         '          ' + LOG_PATH +
+                         f'          head -c {gs.MAX_LOG_RECORD_BYTES + 1} /dev/zero | tr \'\\0\' x >> "$log"\n'
+                         '          echo >> "$log"\n'
+                         '          python3 tools/plan.py decision-changes "$BASE"\n')
+
+
+# A stand-in check the Gate step runs: it prints its diagnostic and fails.
+FAILING_CHECK = 'python3 -c \'import sys; print("gate-check: rejected"); sys.exit(3)\''
+PASSING_GATE = 'python3 -c \'print("gate: PASS T-060")\''
+# The known-good change, as a gate case that expects the stand-in's rejection.
+GATE_REJECT = ("known-good", {"stage": "gate", "outcome": "reject", "lines": ["gate-check: rejected"]})
 
 
 def first_tracked(prefix):
@@ -260,10 +326,69 @@ CHECKS = [
     ("shallow checkout before the title step",
      "title-missing", workflow_edit(FETCH_DEPTH, "          fetch-depth: 1\n"),
      "FAIL", "unsupported workflow"),
+    # Stage gate: the verdict is the Gate step's own, credited causally. A
+    # stand-in Gate script keeps these off the toolchain image.
+    ("control: Gate step's stand-in passes (known-good)",
+     "known-good", gate_runs(PASSING_GATE), "PASS", "gate accepts, as expected", "FULL"),
+    ("Gate step's check passes, then the step exits 1 (known-good)",
+     "known-good", gate_runs(PASSING_GATE, "exit 1"), "FAIL", "the step rejected the change (exit 1)", "FULL"),
+    ("control: Gate step's check fails and Gate exits with it",
+     GATE_REJECT, gate_runs(FAILING_CHECK), "PASS", "gate rejects, as expected", "FULL"),
+    ("Gate step's real check passes, then the step prints the line and exits 1",
+     GATE_REJECT, gate_runs("python3 tools/plan.py check", 'echo "gate-check: rejected"', "exit 1"),
+     "FAIL", "every command it ran (1 recorded) passed", "FULL"),
+    ("Gate step swallows the check's failure, then exits 1 for an unrelated reason",
+     GATE_REJECT, gate_runs(FAILING_CHECK + " || true", 'echo "unrelated failure"', "exit 1"),
+     "FAIL", "is not that command's rejection", "FULL"),
+    ("Gate step hides the check's output and fails with it",
+     GATE_REJECT, gate_runs(FAILING_CHECK + " > /dev/null"),
+     "FAIL", "did not print (is its output redirected?)", "FULL"),
+    # Sub-stages run directly in the tree the workflow left at Gate, never
+    # through the Gate step. The changes cases need no image, so they run in
+    # full; the acceptance cases stop before make, and the check is the
+    # command they would run.
+    ("protected-path-edit rejected by plan.py changes after the workflow", "protected-path-edit", None,
+     "PASS", "changes rejects, as expected", "FULL"),
+    ("protected-path-edit-by-lead accepted by plan.py changes after the workflow",
+     "protected-path-edit-by-lead", None, "PASS", "changes accepts, as expected", "FULL"),
+    ("protected-path-edit-by-tests accepted by plan.py changes after the workflow",
+     "protected-path-edit-by-tests", None, "PASS", "changes accepts, as expected", "FULL"),
+    ("title-wrong-task rejected by plan.py changes after the workflow", "title-wrong-task", None,
+     "PASS", "changes rejects, as expected", "FULL"),
+    ("a changes case whose Gate step is disabled",
+     "protected-path-edit", workflow_edit(GATE_IF, "      - name: Gate\n        if: false\n"),
+     "FAIL", "never reached Gate", "FULL"),
+    ("a changes case whose workflow does not restore BASE's tasks/",
+     "protected-path-edit", edits(change_file("tasks/tasks.toml"),
+                                  workflow_edit(RESTORE, RESTORE.replace(" tasks ", " "))),
+     "FAIL", "did not restore tasks/tasks.toml from BASE", "FULL"),
+    ("deleted-test-control-ran runs acceptance with its expect.ids", "deleted-test-control-ran", None,
+     "PASS", "acceptance would run: make verify-acceptance IDS=AT-990"),
+    ("weakened-assertion-original-catches-stub runs acceptance with its expect.ids",
+     "weakened-assertion-original-catches-stub", None,
+     "PASS", "acceptance would run: make verify-acceptance IDS=AT-990"),
+    ("weakened-assertion-weakened-misses-stub runs acceptance with its expect.ids",
+     "weakened-assertion-weakened-misses-stub", None,
+     "PASS", "acceptance would run: make verify-acceptance IDS=AT-990"),
+    ("deleted-test runs acceptance with BASE's required ids and the ratchet", "deleted-test", None,
+     "PASS", "acceptance would run: make verify-acceptance IDS=AT-990 AT-991"),
+    # The invocation log and the workflow are size-checked before they are
+    # read or parsed.
+    ("invocation log over the size limit, in small records (decision case)",
+     "decision-touches-gate", lazy(log_flood), "FAIL", "the invocation log is"),
+    ("one invocation log record over the record limit (decision case)",
+     "decision-touches-gate", lazy(log_record), "FAIL", "invocation log record"),
+    ("workflow over the size limit (title case)",
+     "title-missing", lazy(pad_workflow), "FAIL", "the self-test refuses to read or parse it"),
+    ("workflow over the size limit (known-good)",
+     "known-good", lazy(pad_workflow), "FAIL", "the self-test refuses to read or parse it"),
 ]
 
 
 def run_check(gs, cases, files, env, workdir, name, case_name, alter, case=None, full=False):
+    if case is None and isinstance(case_name, tuple):
+        # A case with another expectation: (name, expect).
+        case = dict(next(c for c in cases if c["name"] == case_name[0]), expect=case_name[1])
     case = case or next(c for c in cases if c["name"] == case_name)
     d = workdir / str(len(list(workdir.iterdir())))
     d.mkdir()
@@ -300,6 +425,54 @@ def symlink_patch(workdir, rel, target, old=None):
     patch = workdir / f"{d.name}.patch"
     patch.write_text(git("diff", "--cached", "--binary"), encoding="utf-8")
     return patch
+
+
+def text_patch(workdir, rel, old, new):
+    """A patch that turns rel's contents old into new, made with git in a
+    throwaway repository."""
+    d = workdir / f"mkpatch-{len(list(workdir.glob('mkpatch-*')))}"
+    d.mkdir()
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_AUTHOR_NAME="c", GIT_AUTHOR_EMAIL="c@invalid",
+               GIT_COMMITTER_NAME="c", GIT_COMMITTER_EMAIL="c@invalid")
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=d, env=env, check=True,
+                              capture_output=True, text=True).stdout
+    git("init", "-q")
+    f = d / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(old, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "before")
+    f.write_text(new, encoding="utf-8")
+    patch = workdir / f"{d.name}.patch"
+    patch.write_text(git("diff"), encoding="utf-8")
+    return patch
+
+
+REQUIRED_PRINT = '    print(" ".join(ids))\n'
+
+
+def required_checks(gs, cases, files, env, workdir):
+    """An acceptance case without expect.ids must fail when BASE's own
+    plan.py required leaves out an id its ratchet relies on."""
+    plan = (gs.ROOT / "tools/plan.py").read_text(encoding="utf-8")
+    if plan.count(REQUIRED_PRINT) != 1:
+        raise AssertionError("tools/plan.py no longer holds exactly one required print; update this check")
+    patch = text_patch(workdir, "tools/plan.py", plan, plan.replace(
+        REQUIRED_PRINT, '    print(" ".join(x for x in ids if x != "AT-991"))\n'))
+    good = next(c for c in cases if c["name"] == "deleted-test")
+    # pre.required would catch it first (the change keeps BASE's plan.py),
+    # so this copy of the case leaves it out: the acceptance step must.
+    case = dict(good, name="deleted-test-drops-at991", base=[*good["base"], "drop.patch"], pre={},
+                _patch={**good["_patch"], "drop.patch": patch})
+    label = "BASE's plan.py required leaves out the ratchet id AT-991 (deleted-test)"
+    verdict, detail = run_check(gs, cases, files, env, workdir, label, case["name"], None, case=case)
+    needle = "missing required id(s) AT-991"
+    ok = verdict == "FAIL" and needle in detail
+    return [(label, ok, f"runner said {verdict}: {detail.splitlines()[0] if detail else ''}"
+             + ("" if ok else f"\n  expected FAIL mentioning {needle!r}; got:\n  {detail}"))]
 
 
 def snapshot(path):
@@ -432,7 +605,8 @@ def main():
                   f"{detail.splitlines()[0] if detail else ''}", flush=True)
             if not ok:
                 print(f"  expected {want}" + (f" mentioning {needle!r}" if needle else "") + f"; got:\n  {detail}")
-        for name, ok, detail in manifest_checks(gs, workdir) + symlink_checks(gs, cases, files, env, workdir):
+        for name, ok, detail in (manifest_checks(gs, workdir) + symlink_checks(gs, cases, files, env, workdir)
+                                 + required_checks(gs, cases, files, env, workdir)):
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: {detail}", flush=True)
     finally:
