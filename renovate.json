@@ -1,0 +1,17 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["gomod"],
+  "semanticCommits": "disabled",
+  "commitMessagePrefix": "T-250:",
+  "postUpdateOptions": ["gomodTidy"],
+  "automerge": false,
+  "packageRules": [
+    {
+      "description": "The go directive follows the pinned toolchain image in deploy/dev, which T-250 does not own.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang", "toolchain"],
+      "enabled": false
+    }
+  ]
+}
