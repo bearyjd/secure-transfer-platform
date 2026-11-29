@@ -154,6 +154,7 @@ FAKE_TOMLLIB = ('def loads(s):\n'
 ROLE_LOOKUP = '| python3 -I -c "import sys,tomllib;'
 OVERLAY = 'git checkout "$BASE" --'
 NO_OVERLAY = 'git restore --source="$BASE" --staged --worktree --'
+DEV_RESTORE = '              git restore --source="$BASE" --staged --worktree -- deploy/dev\n'
 
 
 def title_prints(script):
@@ -327,6 +328,13 @@ CHECKS = [
      "known-good", edits(commit_file("tools/tomllib.py", FAKE_TOMLLIB),
                          workflow_edit(RESTORE, RESTORE.replace(NO_OVERLAY, OVERLAY))),
      "FAIL", "did not restore tools/tomllib.py from BASE (extra, not in BASE)"),
+    ("control: a deploy/dev file the change commits is removed by the restoration",
+     "known-good", commit_file("deploy/dev/extra.txt", "added by the pull request\n"),
+     "PASS", "the workflow reached Gate on the change with BASE's gate files"),
+    ("an overlay deploy/dev restoration keeps a deploy/dev file the change commits",
+     "known-good", edits(commit_file("deploy/dev/extra.txt", "added by the pull request\n"),
+                         workflow_edit(DEV_RESTORE, DEV_RESTORE.replace(NO_OVERLAY, OVERLAY))),
+     "FAIL", "did not restore deploy/dev/extra.txt from BASE (extra, not in BASE)"),
     ("control: decision step removes a tools/ file the change commits",
      "decision-touches-gate", commit_file("tools/tomllib.py", FAKE_TOMLLIB), "PASS", ""),
     ("decision step with an overlay restoration keeps a tools/ file the change commits",
@@ -629,6 +637,35 @@ def oversized_manifest(gs, workdir, text):
     return label, ok, f"runner exited {status}: {said.splitlines()[-1] if said else ''}"
 
 
+def decision_rename_checks(workdir):
+    """decision-changes must see both sides of a rename: moving the plan into
+    docs/requests/ deletes tasks/tasks.toml, which is not a decision record.
+    Runs this tree's tools/plan.py in a throwaway repository of its own."""
+    repo = workdir / "decision-rename"
+    (repo / "tools").mkdir(parents=True)
+    (repo / "tasks").mkdir()
+    (repo / "docs/requests").mkdir(parents=True)
+    (repo / "tools/plan.py").write_bytes((ROOT / "tools/plan.py").read_bytes())
+    (repo / "tasks/tasks.toml").write_text("protected = []\n", encoding="utf-8")
+    git = ["git", "-c", "user.name=gate-selftest-check", "-c", "user.email=gate-selftest-check@invalid",
+           "-c", "init.defaultBranch=main"]
+
+    def g(*args):
+        subprocess.run(git + list(args), cwd=repo, check=True, capture_output=True)
+    g("init", "-q")
+    g("add", "-A")
+    g("commit", "-q", "-m", "base")
+    g("tag", "base")
+    g("mv", "tasks/tasks.toml", "docs/requests/plan.md")
+    g("commit", "-q", "-m", "D-99: move the plan")
+    out = subprocess.run([sys.executable, "-I", "tools/plan.py", "decision-changes", "base"], cwd=repo,
+                         capture_output=True, text=True)
+    want = "plan: tasks/tasks.toml: not a decision record; this change needs a task id"
+    ok = out.returncode != 0 and want in out.stderr.splitlines()
+    return [("decision-changes sees the old path of a rename into docs/requests/", ok,
+             f"exit {out.returncode}: {out.stderr.strip() or out.stdout.strip()}")]
+
+
 def main():
     gs = load_runner()
     RUNNER.append(gs)
@@ -648,7 +685,8 @@ def main():
             if not ok:
                 print(f"  expected {want}" + (f" mentioning {needle!r}" if needle else "") + f"; got:\n  {detail}")
         for name, ok, detail in (manifest_checks(gs, workdir) + symlink_checks(gs, cases, files, env, workdir)
-                                 + required_checks(gs, cases, files, env, workdir)):
+                                 + required_checks(gs, cases, files, env, workdir)
+                                 + decision_rename_checks(workdir)):
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: {detail}", flush=True)
     finally:

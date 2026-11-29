@@ -7,8 +7,9 @@
 # Not yet exercised on GitHub; treat the first run as a test of this file.
 #
 # Base files are put back with git restore, which also removes files the pull
-# request added under those paths, and every python3 runs with -I, so nothing
-# the pull request adds (a tomllib.py at the root, say) is imported first.
+# request added under those paths. The python3 calls in this file and in
+# scripts/gate.sh run with -I, so a module the pull request adds (a
+# tomllib.py at the root, say) is not imported before the standard library.
 name: gate
 permissions:
   contents: read
