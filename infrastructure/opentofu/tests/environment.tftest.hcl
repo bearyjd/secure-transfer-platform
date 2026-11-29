@@ -133,6 +133,15 @@ run "three_droplets_as_designed" {
     error_message = "each firewall applies to exactly one droplet of the run"
   }
 
+  # A firewall also covers any droplet it names by id: none does.
+  assert {
+    condition = alltrue([
+      for f in [digitalocean_firewall.bench, digitalocean_firewall.high_drop, digitalocean_firewall.low_drop] :
+      try(length(f.droplet_ids), 0) == 0
+    ])
+    error_message = "a firewall is attached to a droplet by id"
+  }
+
   # The complete inbound rule sets. Anything added shows up here.
   assert {
     condition = toset([

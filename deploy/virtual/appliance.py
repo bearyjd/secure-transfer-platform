@@ -8,10 +8,12 @@ container's mounts and network allow.
 Exit status: 0 success, 2 usage, 3 the flow directory is unavailable or
 unwritable (nothing was submitted anywhere else), 4 no such file.
 """
+import hashlib
 import json
 import os
 import signal
 import socket
+import stat
 import sys
 
 MARKER_PREFIX = ".bench-spool-marker-"
@@ -78,23 +80,65 @@ def submit(spool, flow, name, size=None):
         sys.exit(EXIT_UNAVAILABLE)
 
 
-def listing(directory):
-    """Transfer files (not hidden, ending .pkg) directly in a directory."""
-    print(json.dumps(sorted(
-        entry.name for entry in os.scandir(directory)
-        if entry.name.endswith(".pkg") and not entry.name.startswith(".")
-    )))
+def tree(root):
+    """Everything under root, hidden names included, by its path from root.
+
+    A directory is "dir", a regular file the SHA-256 of its content, anything
+    else "other". Fails if any of it cannot be read.
+    """
+    def fail(exc):
+        raise exc
+
+    found = {}
+    for top, dirs, files in os.walk(root, onerror=fail):
+        for name in dirs + files:
+            path = os.path.join(top, name)
+            mode = os.lstat(path).st_mode
+            if stat.S_ISDIR(mode):
+                kind = "dir"
+            elif stat.S_ISREG(mode):
+                with open(path, "rb") as fh:
+                    kind = hashlib.file_digest(fh, "sha256").hexdigest()
+            else:
+                kind = "other"
+            found[os.path.relpath(path, root)] = kind
+    print(json.dumps(found, sort_keys=True))
 
 
-def find(root, text):
-    """Every path under root whose name contains text. Fails if any is unreadable."""
+def find(root, texts):
+    """Every path under root whose name contains one of texts. Fails if any is unreadable."""
     def fail(exc):
         raise exc
 
     hits = []
     for top, dirs, files in os.walk(root, onerror=fail):
-        hits += [os.path.join(top, name) for name in dirs + files if text in name]
+        hits += [os.path.join(top, name) for name in dirs + files
+                 if any(text in name for text in texts)]
     print(json.dumps(sorted(hits)))
+
+
+def submit_with_fallback(spool, flow, fallback, name):
+    """Wrong on purpose, for a fault: tries another flow when the first fails.
+
+    No submitter may do this. bench.py uses it to show that its checks notice.
+    """
+    data = sys.stdin.buffer.read()
+    for chosen in (flow, fallback):
+        try:
+            with open(os.path.join(spool, chosen, f".{name}.tmp"), "xb") as fh:
+                fh.write(data)
+            os.rename(os.path.join(spool, chosen, f".{name}.tmp"),
+                      os.path.join(spool, chosen, name))
+            return
+        except OSError as exc:
+            print(f"submit: flow {chosen} cannot be used: {exc.strerror}", file=sys.stderr)
+    sys.exit(EXIT_UNAVAILABLE)
+
+
+def plant(path):
+    """Put a file where none belongs, for a fault."""
+    with open(path, "x", encoding="ascii") as fh:
+        fh.write("put here by the bench\n")
 
 
 def read(path):
@@ -119,10 +163,14 @@ def main(argv):
         submit(*args)
     elif command == "submit-sparse" and len(args) == 4:
         submit(*args[:3], size=int(args[3]))
-    elif command == "list" and len(args) == 1:
-        listing(args[0])
-    elif command == "find" and len(args) == 2:
-        find(*args)
+    elif command == "submit-with-fallback" and len(args) == 4:
+        submit_with_fallback(*args)
+    elif command == "tree" and len(args) == 1:
+        tree(args[0])
+    elif command == "find" and len(args) >= 2:
+        find(args[0], args[1:])
+    elif command == "plant" and len(args) == 1:
+        plant(args[0])
     elif command == "read" and len(args) == 1:
         read(args[0])
     elif command == "rename" and len(args) == 2:

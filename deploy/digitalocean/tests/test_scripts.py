@@ -2,8 +2,8 @@
 
     python3 -B -m unittest discover -s deploy/digitalocean/tests
 
-OpenTofu and ssh are replaced by the programs in stubs/, and any HTTPS from the
-reaper is pointed at a closed local port. Needs bash, git, ssh-keygen and GNU
+OpenTofu, ssh and the account check are replaced by the programs in stubs/, and
+any HTTPS from the reaper is pointed at a closed local port. Needs bash, git, ssh-keygen and GNU
 date, as the scripts do. This shows what the scripts ask for and in what order,
 not what DigitalOcean or a real host does.
 """
@@ -37,6 +37,7 @@ class Case(unittest.TestCase):
             "HOME": str(self.scratch),
             "ENGINE": str(HERE / "stubs/engine"),
             "STP_VTEST_RUNS": str(self.runs),
+            "STP_VTEST_ACCOUNT_CHECK": str(HERE / "stubs/account-check"),
             "STP_VTEST_BOOT_DEADLINE": "0",
             "STUB_LOG": str(self.log),
             "DIGITALOCEAN_TOKEN": TOKEN,
@@ -70,6 +71,18 @@ class Case(unittest.TestCase):
             image = next(i for i, a in enumerate(argv) if a.startswith("ghcr.io/"))
             out.append(argv[image + 1])
         return out
+
+    def account(self):
+        """What was asked about the account, in order."""
+        return [c["argv"] for c in self.calls("account")]
+
+    def completed(self):
+        """The OpenTofu subcommands that got to their end and succeeded."""
+        return [c["argv"][0] for c in self.calls("completed")]
+
+    def run_log(self):
+        (log,) = self.runs.glob("*.log")
+        return log.read_text()
 
     def run_dirs(self):
         return sorted(p for p in self.runs.glob("*") if p.is_dir()) if self.runs.exists() else []
@@ -224,6 +237,24 @@ class UnreachableApi(Case):
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("nothing deleted", done.stdout)
 
+    def test_up_creates_nothing_when_the_account_cannot_be_read(self):
+        # The real account check, not the stand-in.
+        done = self.script("up.sh", *CREATE, drop=("STP_VTEST_ACCOUNT_CHECK",))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("account: ERROR", done.stderr)
+        self.assertIn("nothing was created", done.stderr)
+        self.assertEqual(self.calls("engine"), [])
+        self.assertEqual(self.run_dirs(), [])
+
+    def test_down_destroys_nothing_when_the_account_cannot_be_checked(self):
+        run = self.up()
+        done = self.script("down.sh", "--run", run.name, drop=("STP_VTEST_ACCOUNT_CHECK",))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("TEARDOWN FAILED", done.stderr)
+        self.assertIn("account: ERROR", self.run_log())
+        self.assertEqual(self.calls("engine"), [])
+        self.assertEqual(self.run_dirs(), [run])
+
 
 class Up(Case):
     def test_success_leaves_a_run_that_can_be_tested(self):
@@ -247,6 +278,32 @@ class Up(Case):
         self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
         for secret in ("tofu/run.auto.tfvars.json", "id_ed25519"):
             self.assertEqual(stat.S_IMODE((run / secret).stat().st_mode) & 0o077, 0, secret)
+
+    def test_the_account_is_noted_before_anything_is_created(self):
+        self.script("up.sh", *CREATE, "--region", "ams3")
+        (run,) = self.run_dirs()
+        self.assertEqual((run / "account-vpc").read_text(), "0f0e0d0c-default-vpc\n")
+        order = [(c["program"], c["argv"][0]) for c in self.calls()
+                 if c["program"] in ("account", "engine")]
+        self.assertEqual(order[0], ("account", "anchor"))
+        self.assertEqual(self.account(), [["anchor", "ams3"]])
+
+    def test_an_account_that_cannot_be_noted_creates_nothing(self):
+        for env in ({"STUB_FAIL": "anchor"}, {"STUB_ANCHOR": "not an id"}):
+            with self.subTest(**env):
+                done = self.script("up.sh", *CREATE, **env)
+                self.assert_torn_down(done, [])
+                self.assertIn("nothing was created", done.stderr)
+
+    def test_everything_said_is_kept_in_the_run_log(self):
+        done = self.script("up.sh", *CREATE)
+        log = self.run_log()
+        for said in ("engine: apply done", "engine: apply done (stderr)", "is up"):
+            self.assertIn(said, log)
+            self.assertIn(said, done.stdout)
+        self.assertNotIn(TOKEN, log)
+        (path,) = self.runs.glob("*.log")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0)
 
     def test_the_token_goes_to_the_container_by_name(self):
         self.script("up.sh", *CREATE)
@@ -287,19 +344,19 @@ class Up(Case):
 
     def test_failed_apply_is_destroyed(self):
         self.assert_torn_down(self.script("up.sh", *CREATE, STUB_FAIL="apply"),
-                              ["init", "apply", "init", "destroy"])
+                              ["init", "apply", "destroy"])
 
     def test_unreadable_outputs_are_destroyed(self):
         self.assert_torn_down(self.script("up.sh", *CREATE, STUB_ADDRESS="not-an-address"),
-                              ["init", "apply", "output", "init", "destroy"])
+                              ["init", "apply", "output", "destroy"])
 
     def test_a_bench_that_never_answers_is_destroyed(self):
         self.assert_torn_down(self.script("up.sh", *CREATE, STUB_FAIL="ssh-connect"),
-                              ["init", "apply", "output", "init", "destroy"])
+                              ["init", "apply", "output", "destroy"])
 
     def test_failed_cloud_init_is_destroyed(self):
         self.assert_torn_down(self.script("up.sh", *CREATE, STUB_FAIL="ssh-cloud-init"),
-                              ["init", "apply", "output", "init", "destroy"])
+                              ["init", "apply", "output", "destroy"])
 
     def test_failed_teardown_keeps_the_state_and_says_so(self):
         done = self.script("up.sh", *CREATE, STUB_FAIL="apply,destroy")
@@ -310,21 +367,75 @@ class Up(Case):
 
 
 class Down(Case):
+    def down(self, run, **env):
+        return self.script("down.sh", "--run", run.name, **env)
+
+    def assert_kept(self, done, run):
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("TEARDOWN FAILED", done.stderr)
+        self.assertEqual(self.run_dirs(), [run])
+
     def test_destroys_then_removes_the_run(self):
         run = self.up()
-        done = self.script("down.sh", "--run", run.name)
+        done = self.down(run)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.steps(), ["init", "destroy"])
+        self.assertEqual(self.steps(), ["destroy"])
+        self.assertEqual(self.run_dirs(), [])
+        # The account before, the droplets after.
+        asked = [(c["program"], c["argv"][0]) for c in self.calls()
+                 if c["program"] in ("account", "engine")]
+        self.assertEqual([a[0] for a in asked], ["account", "engine", "account"])
+        self.assertEqual(self.account(), [["same-account", "0f0e0d0c-default-vpc"],
+                                          ["none-left", run.name]])
+        self.assertIn("destroyed", self.run_log())
+
+    def test_a_registry_that_cannot_be_reached_does_not_stop_the_destroy(self):
+        run = self.up()
+        done = self.down(run, STUB_FAIL="init")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.steps(), ["destroy"])
+        self.assertEqual(self.run_dirs(), [])
+
+    def test_a_failed_destroy_is_tried_once_more_after_an_init(self):
+        run = self.up()
+        done = self.down(run, STUB_FAIL="destroy-until-init")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.steps(), ["destroy", "init", "destroy"])
         self.assertEqual(self.run_dirs(), [])
 
     def test_failure_keeps_the_run(self):
         run = self.up()
-        for failing in ("init", "destroy"):
-            done = self.script("down.sh", "--run", run.name, STUB_FAIL=failing)
-            self.assertEqual(done.returncode, 1)
-            self.assertIn("TEARDOWN FAILED", done.stderr)
-            self.assertEqual(self.run_dirs(), [run])
+        for failing in ("destroy", "destroy,init"):
+            self.log.unlink(missing_ok=True)
+            self.assert_kept(self.down(run, STUB_FAIL=failing), run)
+            self.assertEqual(self.steps(), ["destroy", "init", "destroy"])
             self.assertTrue((run / "tofu/terraform.tfstate").exists())
+            self.assertEqual([a[0] for a in self.account()], ["same-account"])
+
+    def test_the_wrong_account_destroys_nothing(self):
+        run = self.up()
+        done = self.down(run, STUB_FAIL="same-account")
+        self.assert_kept(done, run)
+        self.assertEqual(self.steps(), [])
+        self.assertTrue((run / "tofu/terraform.tfstate").exists())
+        self.assertNotIn(f"run {run.name}: destroyed", done.stdout)
+        self.assertIn("same-account says no", self.run_log())
+
+    def test_droplets_still_listed_keep_the_run(self):
+        run = self.up()
+        done = self.down(run, STUB_FAIL="none-left")
+        self.assert_kept(done, run)
+        self.assertEqual(self.steps(), ["destroy"])
+        self.assertNotIn(f"run {run.name}: destroyed", done.stdout)
+        # And it can be finished once they are gone.
+        self.assertEqual(self.down(run).returncode, 0)
+        self.assertEqual(self.run_dirs(), [])
+
+    def test_a_run_without_a_record_of_its_account_is_not_destroyed(self):
+        run = self.up()
+        (run / "account-vpc").unlink()
+        self.assert_kept(self.down(run), run)
+        self.assertEqual(self.steps(), [])
 
     def test_removes_only_the_named_run(self):
         run = self.up()
@@ -367,7 +478,7 @@ class Test(Case):
 
 
 class OneShot(Case):
-    FULL = ["init", "apply", "output", "init", "destroy"]
+    FULL = ["init", "apply", "output", "destroy"]
 
     def one_shot(self, **env):
         return self.script("test.sh", "--one-shot", *CREATE, **env)
@@ -387,8 +498,15 @@ class OneShot(Case):
     def test_a_failing_creation_still_destroys(self):
         done = self.one_shot(STUB_FAIL="apply")
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.steps(), ["init", "apply", "init", "destroy"])
+        self.assertEqual(self.steps(), ["init", "apply", "destroy"])
         self.assertFalse(self.calls("ssh"))
+
+    def test_another_account_at_teardown_fails_and_keeps_the_run(self):
+        done = self.one_shot(STUB_FAIL="same-account")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("TEARDOWN FAILED", done.stderr)
+        self.assertEqual(self.steps(), ["init", "apply", "output"])
+        self.assertEqual(len(self.run_dirs()), 1)
 
     def test_a_passing_test_with_a_failing_destroy_fails(self):
         done = self.one_shot(STUB_FAIL="destroy")
@@ -454,11 +572,13 @@ class OneShot(Case):
             os.write(go_write, b"g")
             out, err = process.communicate(timeout=60)
         finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.communicate()
+            # First, so that a stand-in still held lets go: it is out of reach
+            # of the kill, and has the pipes open.
             os.close(ready_read)
             os.close(go_write)
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate(timeout=60)
         self.assertIn(step, [c["argv"][0] for c in self.calls("finished")],
                       f"the {step} was cut short\n{out}{err}")
         return process.returncode, out + err
@@ -491,14 +611,111 @@ class OneShot(Case):
                     status, output = self.signalled_during("apply", number, command)
                     self.assertEqual(status, expected, output)
                     # Nothing after the apply but the teardown.
-                    self.assertEqual(self.steps(), ["init", "apply", "init", "destroy"],
-                                     output)
+                    self.assertEqual(self.steps(), ["init", "apply", "destroy"], output)
                     self.assertEqual(self.run_dirs(), [], output)
 
     def test_hangup_destroys_and_keeps_a_log(self):
         self.assert_destroyed_after(signal.SIGHUP, 129)
-        (log,) = self.runs.glob("teardown-*.log")
-        self.assertIn("destroyed", log.read_text())
+        self.assertIn("destroyed", self.run_log())
+
+
+class ReaderGone(Case):
+    """`script 2>&1 | reader`, and the reader dies: nothing may depend on it."""
+
+    def reader_dies(self, command, step=None, number=None, **env):
+        """Close the reader while `step` (or the remote test) runs, then signal."""
+        ready_read, ready_write = os.pipe()
+        go_read, go_write = os.pipe()
+        out_read, out_write = os.pipe()
+        hold = ({"STUB_HOLD_STEP": step, "STUB_HOLD_FDS": f"{ready_write},{go_read}"}
+                if step else {"STUB_READY_FD": str(ready_write)})
+        process = subprocess.Popen(
+            ["bash", str(SCRIPTS / command[0]), *command[1:]],
+            env={**self.env, **hold, **env}, pass_fds=(ready_write, go_read),
+            stdin=subprocess.DEVNULL, stdout=out_write, stderr=out_write,
+            start_new_session=True)
+        for fd in (ready_write, go_read, out_write):
+            os.close(fd)
+        try:
+            ready, _, _ = select.select([ready_read], [], [], 60)
+            self.assertTrue(ready and os.read(ready_read, 100), f"{step or 'test'} never started")
+            os.close(out_read)   # the reader is gone
+            out_read = None
+            if number is not None:
+                os.killpg(process.pid, number)
+            if step:
+                os.write(go_write, b"g")
+            process.wait(timeout=60)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            for fd in (ready_read, go_write, out_read):
+                if fd is not None:
+                    os.close(fd)
+        return process.returncode
+
+    def assert_destroyed(self, steps):
+        log = self.run_log()
+        self.assertEqual(self.steps(), steps, log)
+        self.assertEqual(self.completed(), [s for s in steps], log)
+        self.assertEqual(self.run_dirs(), [], log)
+        self.assertIn("engine: destroy done", log)
+        self.assertRegex(log, r"run [0-9a-f]{8}: destroyed")
+
+    def fresh(self):
+        self.log.unlink(missing_ok=True)
+        for path in self.runs.glob("*.log"):
+            path.unlink()
+
+    def test_during_apply_with_a_signal_the_apply_finishes_and_is_destroyed(self):
+        for command in (["test.sh", "--one-shot", *CREATE], ["up.sh", *CREATE]):
+            for number, expected in OneShot.SIGNALS:
+                with self.subTest(command[0], signal=number):
+                    self.fresh()
+                    status = self.reader_dies(command, "apply", number)
+                    self.assert_destroyed(["init", "apply", "destroy"])
+                    self.assertEqual(status, expected)
+
+    def test_during_apply_without_a_signal_the_apply_finishes(self):
+        status = self.reader_dies(["up.sh", *CREATE], "apply")
+        self.assertEqual(status, 0, self.run_log())
+        self.assertEqual(self.completed(), ["init", "apply", "output"])
+        self.assertEqual(len(self.run_dirs()), 1)
+
+    def test_during_the_remote_test(self):
+        for number, expected in OneShot.SIGNALS:
+            with self.subTest(number):
+                self.fresh()
+                status = self.reader_dies(["test.sh", "--one-shot", *CREATE], number=number)
+                self.assert_destroyed(["init", "apply", "output", "destroy"])
+                self.assertEqual(status, expected)
+
+    def test_during_the_destroy_of_a_one_shot_run(self):
+        for number in (None, signal.SIGINT):
+            with self.subTest(number):
+                self.fresh()
+                env = {"STUB_FAIL": "apply"} if number else {}
+                self.reader_dies(["test.sh", "--one-shot", *CREATE], "destroy", number, **env)
+                self.assertIn("destroy", self.completed())
+                self.assertEqual(self.run_dirs(), [], self.run_log())
+
+    def test_during_down(self):
+        for number in (None, signal.SIGINT):
+            with self.subTest(number):
+                run = self.up()
+                self.fresh()
+                status = self.reader_dies(["down.sh", "--run", run.name], "destroy", number)
+                self.assertEqual(status, 0, self.run_log())
+                self.assert_destroyed(["destroy"])
+
+    def test_a_failed_teardown_is_still_recorded(self):
+        status = self.reader_dies(["test.sh", "--one-shot", *CREATE], "apply", signal.SIGINT,
+                                  STUB_FAIL="destroy")
+        self.assertNotEqual(status, 0)
+        self.assertIn("TEARDOWN FAILED", self.run_log())
+        (run,) = self.run_dirs()
+        self.assertTrue((run / "tofu/terraform.tfstate").exists())
 
 
 class ScriptText(unittest.TestCase):

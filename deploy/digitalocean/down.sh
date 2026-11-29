@@ -8,8 +8,9 @@ usage() {
 	cat <<'EOF'
 usage: down.sh --run RUN_ID
 
-DIGITALOCEAN_TOKEN must be set in the environment. The local run directory is
-removed only after the destroy succeeded. Once started, Ctrl-C does not stop it.
+DIGITALOCEAN_TOKEN must be set in the environment, for the team the run was
+made in. The local run directory is removed only after the destroy succeeded and
+no droplet of the run is listed. Once started, Ctrl-C does not stop it.
 EOF
 }
 
@@ -17,7 +18,7 @@ parse_args "--run" "$@"
 check_run_id
 require_token
 check_runs_dir
-require_tools "$ENGINE" setsid
+require_tools "$ENGINE" python3 setsid
 [ -d "$RUNS/$RUN_ID" ] ||
 	die "no local run $RUN_ID; see status.sh, and reap.sh for droplets without local state"
 

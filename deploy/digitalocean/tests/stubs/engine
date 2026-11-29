@@ -6,15 +6,34 @@ import pathlib
 import signal
 import sys
 
+# As podman does: end at once when writing to a pipe whose reader has gone,
+# whatever the caller ignores.
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+
 argv = sys.argv[1:]
-with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps({"program": "engine", "argv": argv,
-                          "token_in_env": "DIGITALOCEAN_TOKEN" in os.environ}) + "\n")
+
+
+def record(program, arguments, **more):
+    with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
+        log.write(json.dumps({"program": program, "argv": arguments, **more}) + "\n")
+
+
+record("engine", argv, token_in_env="DIGITALOCEAN_TOKEN" in os.environ)
 
 image = next(i for i, a in enumerate(argv) if a.startswith("ghcr.io/opentofu/opentofu@"))
 step = argv[image + 1]
 work = pathlib.Path(argv[argv.index("-v") + 1].split(":")[0])
 failing = os.environ.get("STUB_FAIL", "").split(",")
+
+
+def say(text):
+    """Progress on both streams, as OpenTofu writes it. `output` prints data."""
+    if step != "output":
+        print(f"engine: {step} {text}", flush=True)
+        print(f"engine: {step} {text} (stderr)", file=sys.stderr, flush=True)
+
+
+say("starting")
 
 if step == os.environ.get("STUB_HOLD_STEP"):
     # Listen for signals again, as the real engine does, then say the step is
@@ -24,15 +43,30 @@ if step == os.environ.get("STUB_HOLD_STEP"):
     ready, go = (int(fd) for fd in os.environ["STUB_HOLD_FDS"].split(","))
     os.write(ready, b"running\n")
     os.read(go, 1)
-    with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
-        log.write(json.dumps({"program": "finished", "argv": [step]}) + "\n")
+    record("finished", [step])
+    # More than a pipe holds: it all goes through only if something is still
+    # reading, however quickly this runs after a signal.
+    say(("." * 99 + "\n") * 2000)
+
+say("working")
+
+failed = step in failing
+if step == "destroy" and "destroy-until-init" in failing:
+    # An installation that only another init repairs.
+    failed = not (work / "repaired").exists()
+elif step == "init" and (work.parent / "apply-started").exists():
+    (work / "repaired").touch()
 
 if step == "apply":
     (work / "terraform.tfstate").write_text("{}\n")
-elif step == "destroy" and step not in failing:
+elif step == "destroy" and not failed:
     (work / "terraform.tfstate").unlink(missing_ok=True)
 elif step == "output":
     print(json.dumps({"ipv4": {"value": {
         "bench": os.environ.get("STUB_ADDRESS", "198.51.100.10"),
         "high-drop": "198.51.100.20", "low-drop": "198.51.100.30"}}}))
-sys.exit(1 if step in failing else 0)
+
+say("done")
+if not failed:
+    record("completed", [step])
+sys.exit(1 if failed else 0)

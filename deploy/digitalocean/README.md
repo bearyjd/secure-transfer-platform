@@ -62,7 +62,8 @@ prices before relying on these.
    (`nyc3` unless you pass `--region`) and leave it there. DigitalOcean makes
    the first VPC of a region its default, and a default VPC cannot be deleted.
    The definition refuses to run in a region without one, so that no run's own
-   VPC becomes the default.
+   VPC becomes the default. The scripts also use it to tell whose token they
+   hold: see [Teardown](#teardown).
 3. Set a spend alert for the team.
 4. Create a **custom-scoped token** in that team, with a short expiry. The
    scopes below follow from what the definition and the reaper do; they have
@@ -76,9 +77,11 @@ prices before relying on these.
    | Firewalls | `firewall:create`, `firewall:read`, `firewall:update`, `firewall:delete` |
    | SSH keys | `ssh_key:create`, `ssh_key:read`, `ssh_key:delete` |
    | Tags | `tag:create`, `tag:read`, `tag:delete` |
-   | Lookups | `regions:read`, `sizes:read`, `image:read`, `actions:read` |
+   | Lookups | `regions:read`, `sizes:read`, `image:read`, `snapshot:read`, `actions:read` |
 
-   The reaper alone needs `droplet:read`, `droplet:delete` and `tag:read`.
+   The reaper alone needs `droplet:read` and `droplet:delete`, with the read
+   scopes that DigitalOcean's scope reference lists for them (the Lookups row),
+   and `tag:read`.
 5. Put it in the environment of the shell that runs the scripts, as
    `DIGITALOCEAN_TOKEN`. Do not write it into any file in the repository. One
    way that keeps it out of the shell history:
@@ -113,7 +116,9 @@ address.
 
 `up.sh` prints the hourly cost, then refuses without `--confirm-create`, a
 `--ttl` between 15m and 8h, a token, and an `--operator-cidr` of /24 or
-narrower. If creation fails part way, it destroys what was created.
+narrower. Before creating anything it reads the id of the region's default VPC,
+and stops if it cannot. If creation fails part way, it destroys what was
+created.
 
 `test.sh` copies the committed tree (`git archive HEAD`; uncommitted changes
 are left out) to the bench host and runs the bench and its negative control
@@ -123,9 +128,13 @@ there. With `--run` the environment stays up afterwards.
 
 Each run has a directory, `deploy/digitalocean/.runs/RUN_ID/`, gitignored and
 readable by you only. It holds the OpenTofu state, a copy of the definition as
-it was at creation, and an SSH key pair and host keys made for that run. It is
-removed after a successful destroy. Treat it as secret, and do not delete it
-while the droplets exist (`git clean -x` would).
+it was at creation, the id of the account's default VPC, and an SSH key pair and
+host keys made for that run. It is removed after a successful destroy. Treat it
+as secret, and do not delete it while the droplets exist (`git clean -x` would).
+
+Next to it, `.runs/RUN_ID.log` keeps what the scripts and OpenTofu said while
+creating and destroying. It stays after the destroy, and holds the droplets'
+addresses and your operator range. The remote bench's output is not in it.
 
 Host keys are checked from the first connection: each droplet's host key is
 generated locally and installed by cloud-init, so `known_hosts` is written
@@ -134,19 +143,39 @@ private host key travels in the droplet's user data. Processes on that droplet
 can read it from the metadata service, and it is kept in the run directory. It
 is used for that run's test machine only.
 
-## When teardown does not happen
+## Teardown
 
 A one-shot run destroys its droplets after success, failure, Ctrl-C, SIGTERM
-or a closed terminal (what a teardown says after a closed terminal is in
-`.runs/teardown-RUN_ID.log`). Ctrl-C and these signals do not cut short a
-creation: OpenTofu finishes first, so that it records what it made, and the
-teardown follows. They do not stop a destroy either, whether automatic or by
-`down.sh`.
+or a closed terminal. Ctrl-C and these signals do not cut short a creation:
+OpenTofu finishes first, so that it records what it made, and the teardown
+follows. They do not stop a destroy either, whether automatic or by `down.sh`.
+
+The output may be piped, for example to `tee`. If the reader or the terminal
+goes away, the work goes on and `.runs/RUN_ID.log` has what was said. A reader
+that stays open but stops reading, such as a paused pager, can hold a step up
+until it reads again or is closed.
+
+A destroy, by `down.sh` or at the end of a run:
+
+1. starts only if the token can see the default VPC noted when the run was
+   created. To another team's token every resource of the run looks absent, so a
+   destroy would remove nothing, report success, and take the only local record
+   with it;
+2. needs no access to the OpenTofu registry, since the provider is already in
+   the run directory. If it fails, `init` is run to repair the installation and
+   the destroy is tried once more;
+3. counts as done only if no droplet tagged `stp-run:RUN_ID` is listed
+   afterwards. Otherwise the run directory is kept: run `down.sh` again.
+
+## When teardown does not happen
 
 Teardown cannot happen if the processes are killed with SIGKILL, or the machine
-stops or loses its network, and it fails if DigitalOcean refuses the destroy.
-After any of these, run `status.sh`, then `down.sh --run RUN_ID` or
-`reap.sh --apply`, and look at the control panel.
+stops or loses its network. It fails if DigitalOcean refuses the destroy or
+cannot be asked, or the token is for another team. After any of these, run
+`status.sh`, then `down.sh --run RUN_ID` or `reap.sh --apply`, and look at the
+control panel. If the default VPC noted for a run has since been deleted,
+`down.sh` will keep refusing: remove what is left in the control panel, then
+delete the run directory.
 
 ## The reaper
 
@@ -181,8 +210,8 @@ infrastructure/check.sh                                            # definition
 
 The first command runs the tests in a network namespace with nothing but
 loopback; plain `python3 -B -m unittest ...` also works, since the tests use a
-fake transport and stand-ins for podman and ssh. The gate does not run any of
-these yet.
+fake transport and stand-ins for podman, ssh and the account check. The gate
+does not run any of these yet.
 
 ## Next slices
 

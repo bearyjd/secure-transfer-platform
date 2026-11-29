@@ -100,32 +100,34 @@ class Api:
             raise ReaperError(f"{method} failed: {type(exc).__name__}: "
                               f"{clean(exc, self._token)}") from None
 
-    def droplets(self, tag):
-        """Every droplet the API returns for a tag, following every page."""
-        query = urllib.parse.urlencode({"tag_name": tag, "per_page": PAGE_SIZE})
-        url = f"{DROPLETS}?{query}"
-        found, visited = {}, set()
+    def pages(self, url, what, parse):
+        """Every item of a listing of `what`s, following every page."""
+        found, visited = [], set()
         while url:
             if url in visited or len(visited) >= MAX_PAGES:
-                raise ReaperError("the droplet listing does not end")
+                raise ReaperError(f"the {what} listing does not end")
             visited.add(url)
             reply = self.call("GET", url)
             if reply.status != 200:
-                raise ReaperError(f"listing droplets failed: HTTP {reply.status} "
+                raise ReaperError(f"listing {what}s failed: HTTP {reply.status} "
                                   f"{clean(_message(reply.body), self._token)}")
             try:
                 page = json.loads(reply.body)
-                for item in page["droplets"]:
-                    droplet = _droplet(item)
-                    found[droplet.id] = droplet
+                found += [parse(item) for item in page[f"{what}s"]]
                 links = page.get("links") or {}
                 url = (links.get("pages") or {}).get("next")
                 if url is not None and not isinstance(url, str):
                     raise TypeError("next page is not text")
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
-                raise ReaperError("listing droplets failed: unexpected reply "
+                raise ReaperError(f"listing {what}s failed: unexpected reply "
                                   f"({type(exc).__name__})") from None
-        return list(found.values())
+        return found
+
+    def droplets(self, tag):
+        """Every droplet the API returns for a tag, following every page."""
+        query = urllib.parse.urlencode({"tag_name": tag, "per_page": PAGE_SIZE})
+        listed = self.pages(f"{DROPLETS}?{query}", "droplet", _droplet)
+        return list({droplet.id: droplet for droplet in listed}.values())
 
     def delete(self, droplet_id):
         return self.call("DELETE", f"{DROPLETS}/{droplet_id}")
