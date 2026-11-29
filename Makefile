@@ -69,9 +69,10 @@ DEV_SRC     := -v "$(CURDIR):/src:ro,z" -w /src -e STP_DEV_INPUTS=$(DEV_INPUTS)
 DEV_SCRATCH := --tmpfs /cache:rw,exec,mode=1777
 # Checks: no network, no module proxy, no toolchain download, and the module
 # cache read-only too.
-DEV_RUN := $(DEV_ID) $(ENGINE) run --rm --network=none $(DEV_USER) $(DEV_SRC) \
+DEV_CHECK := $(ENGINE) run --rm --network=none $(DEV_USER) $(DEV_SRC) \
 	-v "$(DEV_CACHE)/mod:/go/pkg/mod:ro,z" $(DEV_SCRATCH) \
-	-e GOPROXY=off -e GOTOOLCHAIN=local "$$id"
+	-e GOPROXY=off -e GOTOOLCHAIN=local
+DEV_RUN := $(DEV_ID) $(DEV_CHECK) "$$id"
 # Module download only: network on, everything checked against go.sum. No
 # code from the change runs here.
 DEV_FETCH := $(DEV_ID) $(ENGINE) run --rm $(DEV_USER) $(DEV_SRC) \
@@ -100,21 +101,21 @@ verify-repeat: dev-deps
 	else echo "verify-repeat: nothing to repeat"; fi
 
 # Compare the tests the change is judged by (Test_AT_NN for each id in IDS,
-# under tests/acceptance/) with BASE's copy, and fail if a failing check was
-# weakened or dropped (AGENTS.md rule 3; tools/rulecheck). BASE's
-# tests/acceptance/ is taken here, where git is, into the build cache, which
-# the image mounts at /cache. A base ref that does not resolve fails the
+# under tests/acceptance/) with their copy where the change left BASE (the
+# merge base), and fail if a failing check was weakened or dropped (AGENTS.md
+# rule 3; tools/rulecheck). That copy is taken here, where git is, after
+# verify, into a new host directory outside the checkout that no check
+# container could write, and is mounted read-only for this one run. A base ref
+# that does not resolve, or a copy that cannot be taken whole, fails the
 # target.
 verify-judged: dev-deps
 	@if [ -z "$(IDS)" ]; then echo "verify-judged: no judged tests yet"; exit 0; fi; \
 	test -n "$(BASE)" || { echo "verify-judged: BASE is required"; exit 1; }; \
-	git rev-parse --verify --quiet "$(BASE)^{commit}" >/dev/null || { echo "verify-judged: base $(BASE) does not resolve"; exit 1; }; \
+	fork=$$(git merge-base "$(BASE)" HEAD) || { echo "verify-judged: no merge base of '$(BASE)' and HEAD"; exit 1; }; \
 	snap=$$(mktemp -d "$(DEV_CACHE)/build/judged.XXXXXX") || exit 1; trap 'rm -rf "$$snap"' EXIT; \
-	if git cat-file -e "$(BASE):tests/acceptance" 2>/dev/null; then \
-		git archive --format=tar "$(BASE)" tests/acceptance | tar -x -C "$$snap" || { echo "verify-judged: could not extract tests/acceptance at $(BASE)"; exit 1; }; \
-	fi; \
-	chmod -R a+rX "$$snap" || exit 1; \
-	$(DEV_RUN) make verify-judged IDS='$(IDS)' BASEDIR="/cache/$$(basename "$$snap")"
+	python3 -I scripts/export-base-tests.py "$$fork" "$$snap" || exit 1; \
+	$(DEV_ID) $(DEV_CHECK) -v "$$snap:/judged-base:ro,z" "$$id" \
+		make verify-judged IDS='$(IDS)' BASEDIR=/judged-base
 
 dev-check-host:
 	@test -n "$(ENGINE)" || { echo "need podman or docker"; exit 1; }
@@ -239,10 +240,11 @@ verify-repeat: in-image
 	if [ -n "$$acc" ]; then go test -race -count=$(REPEAT) -skip '$(ACCEPTANCE_TESTS)' $$acc; fi
 
 # Fail if a judged test lost a failing check compared with BASE's copy, which
-# the host extracted to BASEDIR.
+# the host extracted and mounted read-only at BASEDIR.
 verify-judged: in-image
 	@if [ -z "$(IDS)" ]; then echo "verify-judged: no judged tests yet"; exit 0; fi; \
 	test -d "$(BASEDIR)" || { echo "verify-judged: BASEDIR '$(BASEDIR)' is not a directory"; exit 1; }; \
+	python3 -I scripts/check-readonly-mounts.py "$(BASEDIR)" || exit 1; \
 	go run ./tools/rulecheck judged -base "$(BASEDIR)" $(IDS)
 
 gate-selftest:
