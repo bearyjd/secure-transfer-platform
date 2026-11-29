@@ -244,6 +244,15 @@ acceptance = []
 done = "A title such as 'T-0600: ...' fails the title step with the existing message; the title-overlong-id fixture is no longer pending and make gate-selftest reports it PASS."
 
 [[task]]
+id = "T-207"
+title = "Acceptance results the change's own code cannot forge"
+role = "lead"
+depends = ["T-201"]
+paths = ["Makefile", "scripts/", "deploy/dev/", "tests/gate-selftest/"]
+acceptance = []
+done = "verify-acceptance judges results as decided in D-32; gate-selftest has a fixture for each reproduced route (forged go test -json events with exit 0, a python3 planted in PATH, a swapped events file), each applied to a truly failing acceptance test, and each is rejected."
+
+[[task]]
 id = "T-210"
 title = "Red-first check: new tests must fail on base and pass on the branch"
 role = "lead"
