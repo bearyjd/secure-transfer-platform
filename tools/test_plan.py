@@ -153,11 +153,18 @@ class CloudLevel(PlanCase):
         self.init("T-004: implement", "T-005: evaluate")
         self.assertEqual(self.required("T-002"), ["AT-01", "AT-02", "AT-07"])
 
-    def test_required_says_what_is_not_proven_on_stderr_only(self):
+    def test_required_prints_the_ids_and_nothing_on_either_stream(self):
+        # gate.sh reads the ids from this output, and the gate self-test's
+        # recording python3 joins stderr into stdout.
         self.init()
         out = self.plan("required", "T-002")
-        self.assertEqual(out.stdout, "AT-01 AT-02\n")
-        self.assertIn("plan: NOT PROVEN: AT-03 AT-06 (L4, cloud system test)", out.stderr)
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "AT-01 AT-02\n", ""))
+
+    def test_check_says_what_is_not_proven(self):
+        self.init()
+        out = self.plan("check")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("plan: NOT PROVEN: AT-03 AT-06 (L4, cloud system test)", out.stdout)
 
     def test_cloud_lists_the_l4_ids(self):
         out = self.plan("cloud")
@@ -168,7 +175,7 @@ class CloudLevel(PlanCase):
         self.passing("AT-04\n")
         out = self.plan("promote", "T-002")
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn("NOT PROVEN: AT-03 AT-06", out.stderr)
+        self.assertIn("NOT PROVEN: AT-03 AT-06", out.stdout)
         self.plan("promote", "T-005")
         self.assertEqual((self.repo / "acceptance/passing.txt").read_text(), "AT-01\nAT-02\nAT-04\n")
 

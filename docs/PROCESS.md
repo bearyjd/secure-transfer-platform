@@ -139,11 +139,11 @@ the ratchet exist to make it impossible.
 
 **L4 is unproven.** No cloud run exists yet. The offline gate cannot prove
 an L4 behaviour, so it neither requires nor promotes an L4 acceptance id
-(today AT-20 and AT-21), and says so on each run that works out the required
-ids. A task that owns one can merge with it unproven. Until a cloud run
-exists and passes, no L4 id may be reported as passing, in any document or
-status. `tools/plan.py cloud` lists the ids such a run has to prove; the L4
-row above says what is intended, not what happens today.
+(today AT-20 and AT-21), and `tools/plan.py check`, its first step, says so
+on every run. A task that owns one can merge with it unproven. Until a cloud
+run exists and passes, no L4 id may be reported as passing, in any document
+or status. `tools/plan.py cloud` lists the ids such a run has to prove; the
+L4 row above says what is intended, not what happens today.
 
 A defect found at a higher level than it could have been caught is fixed
 twice: once in the code, once by adding the lower-level test that would

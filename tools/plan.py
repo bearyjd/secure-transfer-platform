@@ -129,6 +129,8 @@ def check():
         print("plan: " + e, file=sys.stderr)
     if not errors:
         print(f"plan: ok ({len(tasks)} tasks, {len(tests)} acceptance tests)")
+        if cloud_ids(tests):
+            print(unproven(tests))
     return 1 if errors else 0
 
 
@@ -280,19 +282,18 @@ def cloud_ids(tests):
     return sorted(x["id"] for x in tests if x["level"] == CLOUD_LEVEL)
 
 
-def report_unproven(tests):
-    """Say what a passing offline run leaves unproven. On stderr: the gate reads
-    ids from stdout."""
-    ids = cloud_ids(tests)
-    if ids:
-        print(f"plan: NOT PROVEN: {' '.join(ids)} (L4, cloud system test). The offline gate does not "
-              "require them; they are unproven until a cloud run exists (plan.py cloud).", file=sys.stderr)
+def unproven(tests):
+    """What a passing offline run leaves unproven."""
+    return (f"plan: NOT PROVEN: {' '.join(cloud_ids(tests))} (L4, cloud system test). The offline gate does "
+            "not require them; they are unproven until a cloud run exists (plan.py cloud).")
 
 
 def required(task_id):
     """The ratchet: the ids in acceptance/passing.txt, those of every task merged
     on origin/main, and this task's own. Tests owned by unmerged tasks are allowed
-    to fail. L4 tests need a cloud run and L6 tests a person: neither is required."""
+    to fail. L4 tests need a cloud run and L6 tests a person: neither is required.
+    Prints the ids and nothing else, on either stream, so that a caller that
+    joins the two still reads only ids; check says what is left unproven."""
     _, tasks, tests = load()
     t = next((x for x in tasks if x["id"] == task_id), None)
     if not t:
@@ -301,7 +302,6 @@ def required(task_id):
     landed = merged()
     ratchet = set(passing()) | {a for x in tasks if x["id"] in landed for a in x["acceptance"]}
     ids = sorted((ratchet | set(t["acceptance"])) - offline_unprovable(tests))
-    report_unproven(tests)
     print(" ".join(ids))
     return 0
 
@@ -309,7 +309,8 @@ def required(task_id):
 def cloud():
     """The ids a cloud run has to prove. Nothing runs them today."""
     _, _, tests = load()
-    report_unproven(tests)
+    if cloud_ids(tests):
+        print(unproven(tests), file=sys.stderr)
     print(" ".join(cloud_ids(tests)))
     return 0
 
@@ -321,7 +322,8 @@ def promote(task_id):
         print(f"plan: no task {task_id}", file=sys.stderr)
         return 1
     ids = sorted((set(passing()) | set(t["acceptance"])) - offline_unprovable(tests))
-    report_unproven(tests)
+    if cloud_ids(tests):
+        print(unproven(tests))
     (ROOT / "acceptance/passing.txt").write_text("\n".join(ids) + ("\n" if ids else ""))
     print(f"plan: {len(ids)} acceptance test(s) now required on main")
     return 0
