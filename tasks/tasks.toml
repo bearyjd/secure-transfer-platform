@@ -4,7 +4,9 @@
 #
 # role        who may take the task: lead, tests, implementer, infra, human
 # depends     tasks that must be merged first
-# paths       the only paths this task's change may touch (prefix match)
+# paths       the only paths this task's change may touch: a directory ending in
+#             "/" covers what is under it, anything else is one file
+# go.mod      outside a lead task, only its require lines may change
 # acceptance  acceptance tests this task must turn green
 # done        what "done" means beyond a green gate, in one line
 

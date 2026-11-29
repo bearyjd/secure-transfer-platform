@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of plan.py's acceptance ratchet and cloud level.
+"""Tests of plan.py's acceptance ratchet, cloud level and change check.
 
     python3 -I tools/test_plan.py
 
@@ -185,6 +185,129 @@ class CloudLevel(PlanCase):
         self.assertIn("AT-01", offline)
         self.assertNotIn("AT-03", offline)
         self.assertIn("AT-03", cloud)
+
+
+GOMOD = "module example.invalid/m\n\ngo 1.27.0\n"
+
+
+class Changes(PlanCase):
+    """What a change may touch. T-001 is a tests task, T-002 an implementer,
+    T-006 a lead task and T-007 a human one."""
+
+    def setUp(self):
+        super().setUp()
+        plan = self.repo / "tasks/tasks.toml"
+        extra = [("T-006", "lead"), ("T-007", "human")]
+        text = plan.read_text().replace(
+            'paths = ["tests/"]', 'paths = ["tests/", "go.mod", "go.sum", "internal/q/"]')
+        plan.write_text(text + "".join(
+            f'[[task]]\nid = "{tid}"\ntitle = "{tid}"\nrole = "{role}"\ndepends = []\n'
+            f'paths = ["go.mod", "go.sum", "internal/q/"]\nacceptance = []\ndone = "done"\n' for tid, role in extra))
+        self.write("go.mod", GOMOD)
+        self.init()
+
+    def write(self, path, text):
+        f = self.repo / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(text.encode())
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "change")
+
+    def changes(self, task):
+        return self.plan("changes", task, "origin/main")
+
+    def assert_rejected(self, task, *why):
+        out = self.changes(task)
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        for w in why:
+            self.assertIn(w, out.stderr)
+
+    def assert_accepted(self, task):
+        out = self.changes(task)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_require_lines_may_change(self):
+        self.write("go.mod", GOMOD + "\nrequire example.org/a v1.2.3\n\nrequire ( // deps\n"
+                   "\texample.org/b/v2 v2.0.0+incompatible // indirect\n"
+                   "\tgolang.org/x/c v0.0.0-20260101000000-0123456789ab\n)\n")
+        self.write("go.sum", "example.org/a v1.2.3 h1:x=\n")
+        self.commit()
+        for task in ("T-002", "T-007"):
+            self.assert_accepted(task)
+
+    def test_no_other_directive_may_be_added(self):
+        for added in ("ignore ./tests/end-to-end", "ignore (\n\t./tests/end-to-end\n)",
+                      "ignore(\n./a\n)", "replace example.org/a => ./internal/q",
+                      "replace (\n\texample.org/a v1.0.0 => example.org/b v1.0.0\n)",
+                      "exclude example.org/a v1.0.0", "exclude (\n\texample.org/a v1.0.0\n)",
+                      "godebug rsa1024min=0", "tool example.org/a/cmd", "retract v1.0.0",
+                      "toolchain go1.99.0", "ignore v1.0.0",
+                      "require (\n\tignore ./a\n)", "require (\n\texample.org/a v1.0.0\n",
+                      "require (\n)\nignore ./a", "// note\rignore ./a\nignore ./b",
+                      'require "example.org/a" v1.0.0', "require (\n\tignore v1.0.0\n)",
+                      "require (\n\texample.org/a v1.0.0\rexample.org/b v1.0.0\n)"):
+            with self.subTest(added):
+                self.write("go.mod", GOMOD + "\n" + added + "\n")
+                self.commit()
+                for task in ("T-001", "T-002", "T-007"):
+                    self.assert_rejected(task, "plan: go.mod: added ")
+
+    def test_the_module_and_go_lines_stay_as_on_base(self):
+        for text in (GOMOD.replace("1.27.0", "1.21"), GOMOD.replace("/m", "/other"),
+                     "module example.invalid/m\n"):
+            with self.subTest(text):
+                self.write("go.mod", text)
+                self.commit()
+                self.assert_rejected("T-002", "plan: go.mod: removed ")
+
+    def test_a_removed_symlinked_or_unreadable_go_mod_is_rejected(self):
+        (self.repo / "go.mod").unlink()
+        self.commit()
+        self.assert_rejected("T-002", "plan: go.mod: removed 'go 1.27.0'")
+        (self.repo / "go.mod").symlink_to("internal/q/mod")
+        self.commit()
+        self.assert_rejected("T-002", "plan: go.mod: not a readable UTF-8 regular file")
+        (self.repo / "go.mod").unlink()
+        (self.repo / "go.mod").write_bytes(GOMOD.encode() + b"// \xff\n")
+        self.commit()
+        self.assert_rejected("T-002", "plan: go.mod: not a readable UTF-8 regular file")
+
+    def test_a_lead_task_may_change_any_directive(self):
+        self.write("go.mod", GOMOD.replace("1.27.0", "1.28.0") + "\nignore ./a\n")
+        self.write("internal/q/go.mod", GOMOD)
+        self.commit()
+        self.assert_accepted("T-006")
+
+    def test_go_mod_is_compared_with_the_fork_point(self):
+        # A lead change that lands on main after the branch forked is not this change's.
+        self.git("checkout", "-q", "-b", "task")
+        self.write("internal/q/a.go", "package q\n")
+        self.commit()
+        self.git("checkout", "-q", "main")
+        self.write("go.mod", GOMOD.replace("1.27.0", "1.28.0"))
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "task")
+        self.assert_accepted("T-002")
+
+    def test_a_nested_go_mod_is_rejected(self):
+        self.write("internal/q/go.mod", GOMOD)
+        self.commit()
+        for task in ("T-001", "T-002", "T-007"):
+            self.assert_rejected(task, "plan: internal/q/go.mod: a nested go.mod hides")
+
+    def test_a_file_entry_covers_only_that_file(self):
+        self.write("go.sumx/a.go", "package a\n")
+        self.write("go.mod.orig", "x\n")
+        self.write("internal/q/deep/a.go", "package deep\n")
+        self.commit()
+        out = self.changes("T-002")
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertEqual(out.stderr.splitlines(), [
+            "plan: go.mod.orig: outside the paths of T-002",
+            "plan: go.sumx/a.go: outside the paths of T-002"])
 
 
 if __name__ == "__main__":

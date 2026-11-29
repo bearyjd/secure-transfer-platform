@@ -6,7 +6,8 @@
   plan.py ready --git               the same, taking done tasks from commit subjects on origin/main
   plan.py done                      list task ids found in commit subjects on origin/main
   plan.py prompt TASK               print the brief to hand an agent for TASK
-  plan.py changes TASK BASE_REF     fail if the diff from BASE_REF touches paths TASK may not touch
+  plan.py changes TASK BASE_REF     fail if the diff from BASE_REF touches paths TASK may not touch, or
+                                    (non-lead) changes more of go.mod than its require lines
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py cloud                     print the L4 ids, which the offline gate does not prove
@@ -16,6 +17,7 @@ No third-party packages. Exit status is non-zero on any problem.
 """
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tomllib
@@ -31,6 +33,11 @@ OFFLINE_UNPROVABLE = {CLOUD_LEVEL, "L6"}
 # A decision pull request (title "D-NN: ...") records an owner decision. It may
 # touch only these paths. Anything else is a task's work and needs a task id.
 DECISION_PATHS = ("docs/DECISIONS.md", "docs/adr/", "docs/requests/")
+
+# One requirement as go writes it: a module path, whose first element holds a
+# dot (no go.mod verb does), and a version.
+REQUIREMENT = (r"[A-Za-z0-9-]+\.[A-Za-z0-9.-]*(?:/[A-Za-z0-9._~+-]+)*[ \t]+"
+               r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
 
 
 def load():
@@ -147,7 +154,6 @@ def merged():
     """Task ids that have landed: commit subjects on origin/main starting 'T-NNN: '.
     Exits 1 without origin/main, on a git error, or in a shallow clone, whose
     log stops short without saying so."""
-    import re
     if history("rev-parse", "--is-shallow-repository").strip() != "false":
         print("plan: shallow repository: cannot tell which tasks are merged; fetch the full history",
               file=sys.stderr)
@@ -203,6 +209,67 @@ def prompt(task_id):
     return 0
 
 
+def within(path, entries):
+    """An entry ending in "/" is a directory and covers what is under it; any
+    other entry is one file and covers only itself."""
+    return any(path == e or (e.endswith("/") and path.startswith(e)) for e in entries)
+
+
+def other_lines(text):
+    """The lines of a go.mod that are not requirements, without comments and
+    blank lines. A line this does not recognise as a requirement is kept."""
+    kept, block = [], False
+    # Split on newlines only, as go does.
+    for raw in text.split("\n"):
+        line = raw.split("//", 1)[0].strip(" \t\r")
+        if not line:
+            continue
+        if block and line == ")":
+            block = False
+        elif block:
+            if not re.fullmatch(REQUIREMENT, line):
+                kept.append(line)
+        elif re.fullmatch(r"require[ \t]*\(", line):
+            block = True
+        elif not re.fullmatch(r"require[ \t]+" + REQUIREMENT, line):
+            kept.append(line)
+    if block:
+        kept.append("require (")  # never closed
+    return kept
+
+
+def gomod_other_lines(rev):
+    """other_lines of go.mod at rev; empty if rev has no go.mod. Exits 1 if
+    go.mod cannot be read."""
+    entry = history("ls-tree", rev, "--", "go.mod")
+    if not entry:
+        return []
+    # Bytes: text mode would turn a carriage return into a newline.
+    out = subprocess.run(["git", "cat-file", "blob", f"{rev}:go.mod"], cwd=ROOT, capture_output=True)
+    try:
+        text = out.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    if out.returncode != 0 or text is None or entry.split()[0] not in ("100644", "100755"):
+        print("plan: go.mod: not a readable UTF-8 regular file", file=sys.stderr)
+        sys.exit(1)
+    return other_lines(text)
+
+
+def gomod_problems(base):
+    """What a non-lead change does to go.mod beyond its require lines. Other
+    directives change what the gate compiles and tests: ignore hides packages
+    from ./..., replace swaps a module's code, go and godebug change behaviour."""
+    fork = history("merge-base", base, "HEAD").strip()
+    old, new = gomod_other_lines(fork), gomod_other_lines("HEAD")
+    if old == new:
+        return []
+    why = "only require lines may change outside a lead task"
+    found = [f"go.mod: added {x!r}; {why}" for x in new if x not in old]
+    found += [f"go.mod: removed {x!r}; {why}" for x in old if x not in new]
+    return found or [f"go.mod: lines reordered or repeated; {why}"]
+
+
 def changes(task_id, base):
     protected, tasks, _ = load()
     t = next((x for x in tasks if x["id"] == task_id), None)
@@ -217,12 +284,16 @@ def changes(task_id, base):
     files = [f for f in out.stdout.splitlines() if f]
     bad = []
     for f in files:
-        allowed = any(f == p or f.startswith(p) for p in t["paths"]) or f == f"docs/requests/{task_id}.md"
+        allowed = within(f, t["paths"]) or f == f"docs/requests/{task_id}.md"
         guarded = any(f == q or f.startswith(q) for q in protected)
         if not allowed:
             bad.append(f"{f}: outside the paths of {task_id}")
         elif guarded and t["role"] not in ("lead", "tests"):
             bad.append(f"{f}: protected; only the lead may change it")
+        elif f.endswith("/go.mod") and t["role"] != "lead":
+            bad.append(f"{f}: a nested go.mod hides its directory from ./...; only a lead task may change one")
+    if t["role"] != "lead":
+        bad += gomod_problems(base)
     for b in bad:
         print("plan: " + b, file=sys.stderr)
     if not bad:
@@ -256,7 +327,7 @@ def decision_changes(base):
     if not files:
         print("plan: a decision change must change at least one decision record", file=sys.stderr)
         return 1
-    bad = [f for f in files if not any(f == p or (p.endswith("/") and f.startswith(p)) for p in DECISION_PATHS)]
+    bad = [f for f in files if not within(f, DECISION_PATHS)]
     for f in bad:
         print(f"plan: {f}: not a decision record; this change needs a task id", file=sys.stderr)
     # 000000 is a deletion; anything else must be a regular file.

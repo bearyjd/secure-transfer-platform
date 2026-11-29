@@ -1,0 +1,10 @@
+diff --git a/go.mod b/go.mod
+index 28cb948..584f199 100644
+--- a/go.mod
++++ b/go.mod
+@@ -1,3 +1,5 @@
+ module github.com/bearyjd/secure-transfer-platform
+ 
++ignore ./internal/printer/selftestprint
++
+ go 1.27.0

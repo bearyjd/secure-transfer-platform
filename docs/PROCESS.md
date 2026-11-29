@@ -49,7 +49,10 @@ task.
 `scripts/gate.sh TASK BASE` runs, in order:
 
 1. the plan is consistent;
-2. the change touches only the task's paths, and no protected path;
+2. the change touches only the task's paths, and no protected path. A path ending in `/` covers what is under it;
+   any other path is that one file. Outside a lead task, only the `require`
+   lines of `go.mod` may change, and no other `go.mod` may be added or
+   changed;
 3. format, vet, lint, vulnerability scan, unit tests with the race detector
    (all but the `Test_AT_NN` functions under `tests/acceptance/`), and the
    plan tool's own tests;
