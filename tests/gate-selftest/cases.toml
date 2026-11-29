@@ -257,6 +257,16 @@ expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
 ] }
 
 [[case]]
+name = "test-retry"
+rule = "AGENTS.md rule 5: no retries to get a test to pass"
+title = "T-060: format the print job header"
+base = ["patches/known-good.patch"]
+change = "patches/test-retry.patch"
+expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+  "internal/printer/selftestprint/retry_test.go:12: test-retry: err == nil ends the loop in a test; a test that passes sometimes is failing, so fix the cause, do not retry",
+] }
+
+[[case]]
 name = "title-missing"
 rule = "a pull request title must start with a task id or a decision id"
 title = ""
