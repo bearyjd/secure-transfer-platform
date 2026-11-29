@@ -125,11 +125,10 @@ dev-shell: dev-deps
 #                                            today fails it)
 #   make gate-selftest CASES="title-missing" these cases plus the known-good
 #                                            ones; partial, never exits 0
-#   make gate-selftest ALLOW_PENDING=1       report pending cases without
-#                                            failing; inspection only, the
-#                                            gate never relies on it
+# Every verdict, PENDING included, is printed. Nothing lets a run with a
+# pending case that the gate accepts exit 0.
 gate-selftest: dev-image
-	python3 -I scripts/gate-selftest.py $(foreach c,$(CASES),--case '$(c)') $(if $(filter 1,$(ALLOW_PENDING)),--allow-pending)
+	python3 -I scripts/gate-selftest.py $(foreach c,$(CASES),--case '$(c)')
 
 .PHONY: dev-check-host dev-image dev-image-refresh dev-deps dev-shell gate-selftest
 
