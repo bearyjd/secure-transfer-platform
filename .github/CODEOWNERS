@@ -10,7 +10,12 @@
 /docs/ARCHITECTURE.md     @bearyjd
 /docs/CDS-INTEGRATION.md  @bearyjd
 /docs/DECISIONS.md        @bearyjd
+/docs/adr/                @bearyjd
+/docs/requests/           @bearyjd
 /docs/PROCESS.md          @bearyjd
+/docs/PROTOCOL.md         @bearyjd
+/docs/THREAT-MODEL.md     @bearyjd
+/renovate.json            @bearyjd
 /AGENTS.md                @bearyjd
 /Makefile                 @bearyjd
 /deploy/dev/              @bearyjd
