@@ -126,8 +126,10 @@ dev-shell: dev-deps
 #   make gate-selftest CASES="title-missing" these cases plus the known-good
 #                                            ones; partial, never exits 0
 # Every verdict, PENDING included, is printed. Nothing lets a run with a
-# pending case that the gate accepts exit 0.
+# pending case that the gate accepts exit 0. The runner's own checks
+# (scripts/gate-selftest-check.py: broken copies it must fail) run first.
 gate-selftest: dev-image
+	python3 -I scripts/gate-selftest-check.py
 	python3 -I scripts/gate-selftest.py $(foreach c,$(CASES),--case '$(c)')
 
 .PHONY: dev-check-host dev-image dev-image-refresh dev-deps dev-shell gate-selftest

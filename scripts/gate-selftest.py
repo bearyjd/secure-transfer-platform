@@ -36,13 +36,30 @@ and each step's `if:` are honoured: a title step that would not run
 whose failure would not fail the job, fails the self-test instead of counting
 as a rejection.
 
+Only the workflow keys the self-test emulates are accepted: top-level name,
+run-name, permissions, on and jobs; job keys runs-on, name, permissions, if
+and steps; step keys name, id, if, env and run (a `uses` step before the
+title step is not run). Anything else, such as `defaults` at the workflow or
+job level, a workflow or job `env`, `shell` or `working-directory`, fails the
+case with "unsupported workflow".
+
 The decision stage runs the workflow's steps with a `python3` on PATH that
 records every invocation: its arguments, its exit status, its output and the
 files under tools/ at the time it ran. The verdict and the expected lines are
 judged on the last `tools/plan.py decision-changes` invocation alone, and
-every invocation that ran a script under tools/ must have run BASE's tools/
-exactly: a step that judges the change with the change's own checker (say,
-because the workflow no longer restores tools/ from BASE) fails the case.
+every invocation must have run BASE's tools/ exactly: a step that judges the
+change with the change's own checker (say, because the workflow no longer
+restores tools/ from BASE) fails the case. A rejection counts only if the
+step that ran that invocation is the step that failed, every line the
+checker printed appears in that step's own output, and, on a fresh copy of
+the case with the same invocation forced to exit 0, the same step passes.
+So a step that swallows the checker's status, redirects its output, or fails
+for a reason of its own fails the case, even if a later step fails.
+
+Every expect.lines entry must hold a non-blank line: a blank one would match
+any output, so a silent non-zero exit would satisfy a reject case.
+
+scripts/gate-selftest-check.py checks these properties of the runner.
 
 Output is split into lines on "\\n" only, with one trailing "\\r" removed;
 any other control character is part of the line.
@@ -189,6 +206,13 @@ def validate(c, fixtures):
         errs.append("expect.lines must be a list of strings")
     if not e.get("lines"):
         errs.append("expect.lines must state what the step prints")
+    elif strlist(e["lines"]):
+        # A blank expected line matches any step that prints an empty line
+        # (every output ends with one), so it states nothing: a silent
+        # non-zero exit would satisfy a reject case.
+        for n, ln in enumerate(e["lines"]):
+            if not ln.strip():
+                errs.append(f"expect.lines[{n}] is blank; each line must state what the step prints")
     if "ids" in e and (e.get("stage") != "acceptance" or not strlist(e["ids"]) or not e["ids"]
                        or not all(ID_RE.fullmatch(x) for x in e["ids"])):
         errs.append("expect.ids must be a non-empty list of acceptance ids, for stage acceptance")
@@ -486,6 +510,35 @@ def runs_for_pull_request_into_main(text):
                                 "the workflow does not run for a pull request into main")
 
 
+# The workflow's top-level keys the self-test understands. Anything else
+# (defaults, env, concurrency...) could change how or where a step runs, and
+# the self-test does not emulate it, so it raises.
+WORKFLOW_KEYS = {"name", "run-name", "permissions", "on", "jobs"}
+
+
+def unsupported(what):
+    return CaseError(f"unsupported workflow: {WORKFLOW}: {what}; the self-test does not emulate it, "
+                     "so it cannot run the workflow as the runner would")
+
+
+def workflow_keys(text):
+    """Raise unless every top-level key of the workflow is one the
+    self-test understands, each given once."""
+    seen = set()
+    for i, ln in enumerate(workflow_lines(text)):
+        if not ln.strip() or ln.startswith((" ", "\t", "#")):
+            continue
+        m = re.match(r"""(?:"on"|'on'|([A-Za-z0-9_-]+)):(?:\s|$)""", ln)
+        if not m:
+            raise unsupported(f"line {i + 1}: cannot read {ln!r}")
+        key = m.group(1) or "on"
+        if key not in WORKFLOW_KEYS:
+            raise unsupported(f"line {i + 1}: top-level key {key!r}")
+        if key in seen:
+            raise unsupported(f"line {i + 1}: {key} given twice")
+        seen.add(key)
+
+
 def workflow_steps(text):
     """The single job in gate.yml: (its keys other than steps, its steps),
     each step with its name, id, if, env and run.
@@ -503,9 +556,14 @@ def workflow_steps(text):
     job, j = {}, start - 1
     while j >= 0 and (not lines[j].strip() or lines[j].lstrip().startswith("#")
                       or indent_of(lines[j]) >= indent):
-        jm = re.fullmatch(r"\s*([a-z-]+):\s*(.*)", lines[j])
-        if lines[j].strip() and indent_of(lines[j]) == indent and jm:
-            job[jm.group(1)] = jm.group(2)
+        if (lines[j].strip() and not lines[j].lstrip().startswith("#")
+                and indent_of(lines[j]) == indent):
+            jm = re.fullmatch(r"\s*([A-Za-z0-9_-]+):(?:\s+(.*?))?\s*", lines[j])
+            if not jm:
+                raise unsupported(f"line {j + 1}: cannot read the job key {lines[j].strip()!r}")
+            if jm.group(1) in job:
+                raise unsupported(f"line {j + 1}: job key {jm.group(1)} given twice")
+            job[jm.group(1)] = jm.group(2) or ""
         j -= 1
     if j < 0 or not re.fullmatch(r"\s+[A-Za-z0-9_-]+:\s*", lines[j]):
         raise CaseError(f"{WORKFLOW}: cannot find the job that holds the steps")
@@ -519,8 +577,8 @@ def workflow_steps(text):
         ind = indent_of(ln)
         if ind <= indent:
             if ind >= job_indent:
-                raise CaseError(f"{WORKFLOW}:{i + 1}: more than one job, or a key after steps; "
-                                "the self-test reads a single job whose steps come last")
+                raise unsupported(f"line {i + 1}: more than one job, or a job key after steps "
+                                  "(the self-test reads a single job whose steps come last)")
             break
         body = ln.strip()
         if body.startswith("- "):
@@ -595,8 +653,9 @@ def condition(where, cond, ctx):
 # shell, timeout-minutes, working-directory, uses...) could change whether or
 # how the step runs, or whether its failure fails the job, so it raises.
 RUN_STEP_KEYS = {"name", "id", "if", "env", "run"}
-# Job keys that do not change whether the steps run or whether a failing
-# step fails the job.
+# Job keys that do not change whether or how the steps run, or whether a
+# failing step fails the job. Anything else (defaults, env, container,
+# continue-on-error, strategy...) is not emulated and raises.
 JOB_KEYS = {"runs-on", "name", "permissions"}
 
 
@@ -604,7 +663,7 @@ def runnable(step, where):
     extra = sorted(set(step) - RUN_STEP_KEYS)
     if extra or "run" not in step:
         what = f"has {', '.join(extra)}" if extra else "has no run script"
-        raise CaseError(f"{WORKFLOW}: {where} {what}; the self-test cannot run it as the runner would")
+        raise unsupported(f"{where} {what}")
 
 
 def run_step(step, ctx, cwd, env, scratch):
@@ -634,11 +693,15 @@ def run_step(step, ctx, cwd, env, scratch):
 # interpreter and appends one JSON line per invocation to LOG: the arguments,
 # the working directory, every file under tools/ (path -> git blob id, links
 # as "link:" + the blob id of their target) as they were when it started, the
-# exit status and the output.
+# exit status and the output. When FORCE is a command line, an invocation
+# with exactly those arguments prints its real output but exits 0: the
+# counterfactual run that asks whether a step fails only because the checker
+# did.
 SHIM = r'''#!{python} -I
 import hashlib, json, os, subprocess, sys
 REAL = {python!r}
 LOG = {log!r}
+FORCE = {force!r}
 
 
 def blob(data):
@@ -669,17 +732,17 @@ sys.stdout.flush()
 with open(LOG, "a", encoding="utf-8") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "cwd": cwd, "tools": tree, "status": res.returncode,
                         "output": res.stdout.decode("utf-8", errors="replace")}}) + "\n")
-sys.exit(res.returncode)
+sys.exit(0 if FORCE is not None and sys.argv[1:] == FORCE else res.returncode)
 '''
 
 
-def recording_python(scratch, env):
+def recording_python(scratch, env, force=None):
     """An environment whose python3 records each invocation, and the log."""
     bindir, log = scratch / "shim-bin", scratch / "python3-invocations.jsonl"
     bindir.mkdir()
     log.write_text("")
     shim = bindir / "python3"
-    shim.write_text(SHIM.format(python=sys.executable, log=str(log)), encoding="utf-8")
+    shim.write_text(SHIM.format(python=sys.executable, log=str(log), force=force), encoding="utf-8")
     shim.chmod(0o755)
     return dict(env, PATH=f"{bindir}{os.pathsep}{env.get('PATH', '')}"), log
 
@@ -717,43 +780,122 @@ def script_of(argv):
     return None
 
 
-def base_checker_verdict(log, cwd, env, base, step_status):
+def step_name(steps, i):
+    return f"step {steps[i].get('name', '#' + str(i))!r}"
+
+
+def read_log(log):
+    return [json.loads(ln) for ln in output_lines(log.read_text(encoding="utf-8")) if ln]
+
+
+def decision_run(case, cwd, env, scratch, steps, at, force=None, upto=None):
+    """Run the workflow for a decision title as the runner would: the title
+    step, then every later step the dispatch enables, stopping at the first
+    that fails (or after step `upto`). Returns the steps that ran after the
+    title step, as (index, status, output, the python3 invocations it made),
+    in order."""
+    ctx = {"github.event.pull_request.title": case["title"], "github.base_ref": "main"}
+    env, log = recording_python(scratch, env, force)
+    title = steps[at]
+    status, output = run_step(title, ctx, cwd, env, scratch)
+    if status != 0:
+        raise CaseError(f"the title step rejected {case['title']!r} (exit {status}); "
+                        f"no decision check ran:\n{tail(output)}")
+    kind = ctx.get(f"steps.{title.get('id')}.outputs.kind")
+    if kind != "decision":
+        raise CaseError(f"the title step did not dispatch {case['title']!r} as a decision (kind={kind!r})")
+    ran, seen = [], len(read_log(log))
+    for i in range(at + 1, len(steps)):
+        s = steps[i]
+        if not condition(step_name(steps, i), s.get("if"), ctx):
+            continue
+        runnable(s, step_name(steps, i))
+        status, out = run_step(s, ctx, cwd, env, scratch)
+        calls = read_log(log)
+        ran.append((i, status, out, calls[seen:]))
+        seen = len(calls)
+        if status != 0 or i == upto:
+            break
+    if not ran:
+        raise CaseError(f"{WORKFLOW}: kind=decision enables no step; nothing judges the change")
+    return ran
+
+
+def is_decision_check(argv):
+    s = script_of(argv)
+    return bool(s) and os.path.normpath(s[0]) == os.path.join("tools", "plan.py") \
+        and s[1][:1] == ["decision-changes"]
+
+
+def base_checker_verdict(ran, steps, cwd, env, base, counterfactual):
     """The exit status and output of BASE's decision checker, as the
-    workflow ran it. Raises unless every recorded python3 ran in the
-    repository root with BASE's tools/ exactly, the last decision-changes
-    invocation was given BASE, and the step's status agrees with it."""
+    workflow ran it.
+
+    Raises unless every recorded python3 ran in the repository root with
+    BASE's tools/ exactly and the last decision-changes invocation was given
+    BASE. A rejection counts only if the step that ran that invocation is
+    the step that failed, every line the checker printed appears in that
+    step's own output, and the same step passes when the same invocation is
+    made to exit 0 (counterfactual(argv, step index) returns its status): a
+    step that swallows the checker's status, hides its output, or fails for
+    a reason of its own does not pass the checker's verdict on, and a later
+    step failing for an unrelated reason is not the checker's rejection."""
     want = base_tools(cwd, env, base)
-    calls = [json.loads(ln) for ln in output_lines(log.read_text(encoding="utf-8")) if ln]
     checks = []
-    for c in calls:
-        cmd = " ".join(c["argv"])
-        if pathlib.Path(c["cwd"]).resolve() != cwd.resolve():
-            raise CaseError(f"python3 {cmd} ran in {c['cwd']}, not the repository root")
-        if c["tools"] != want:
-            diff = sorted(p for p in set(want) | set(c["tools"]) if want.get(p) != c["tools"].get(p))
-            raise CaseError(f"python3 {cmd} ran with tools/ that are not BASE's (differ: "
-                            f"{', '.join(diff)}); the change was not judged by the base checker. "
-                            "Does the workflow still restore tools/ from BASE?")
-        s = script_of(c["argv"])
-        if s and os.path.normpath(s[0]) == os.path.join("tools", "plan.py") and s[1][:1] == ["decision-changes"]:
-            checks.append((c, s[1][1:]))
+    for i, _status, _out, calls in ran:
+        for c in calls:
+            cmd = " ".join(c["argv"])
+            if pathlib.Path(c["cwd"]).resolve() != cwd.resolve():
+                raise CaseError(f"python3 {cmd} ran in {c['cwd']}, not the repository root")
+            if c["tools"] != want:
+                diff = sorted(p for p in set(want) | set(c["tools"]) if want.get(p) != c["tools"].get(p))
+                raise CaseError(f"python3 {cmd} ran with tools/ that are not BASE's (differ: "
+                                f"{', '.join(diff)}); the change was not judged by the base checker. "
+                                "Does the workflow still restore tools/ from BASE?")
+            if is_decision_check(c["argv"]):
+                checks.append((i, c))
     if not checks:
+        n = sum(len(r[3]) for r in ran)
         raise CaseError("no step ran python3 tools/plan.py decision-changes; nothing judged the change "
-                        f"(python3 ran {len(calls)} time(s))")
-    call, refs = checks[-1]
+                        f"(python3 ran {n} time(s))")
+    k, call = checks[-1]
+    refs = script_of(call["argv"])[1][1:]
     if len(refs) != 1:
         raise CaseError(f"decision-changes was given {refs!r}, not one base ref")
     got = git(cwd, env, "rev-parse", "--verify", "--quiet", refs[0] + "^{commit}", check=False).stdout.strip()
     if got != base:
         raise CaseError(f"decision-changes was given {refs[0]!r}, which is not BASE")
-    if (call["status"] == 0) != (step_status == 0):
-        raise CaseError(f"the base checker exited {call['status']} but the workflow's steps exited "
-                        f"{step_status}; the verdict did not come from the base checker")
+    failed = [(i, st) for i, st, _o, _c in ran if st != 0]
+    where = step_name(steps, k)
+    if call["status"] == 0:
+        if failed:
+            i, st = failed[-1]
+            raise CaseError(f"the base checker accepted the change, but {step_name(steps, i)} exited {st}; "
+                            "that rejection did not come from the base checker")
+        return 0, call["output"]
+    if not failed or failed[-1][0] != k:
+        raise CaseError(f"the base checker exited {call['status']}, but {where}, which ran it, exited 0; "
+                        "the step swallowed the checker's verdict"
+                        + (f" ({step_name(steps, failed[-1][0])} failed instead)" if failed else ""))
+    step_out = next(o for i, _s, o, _c in ran if i == k)
+    printed = set(output_lines(step_out))
+    diag = [ln for ln in output_lines(call["output"]) if ln.strip()]
+    if not diag:
+        raise CaseError(f"the base checker exited {call['status']} without printing why")
+    hidden = [ln for ln in diag if ln not in printed]
+    if hidden:
+        raise CaseError(f"the base checker printed lines {where} did not print (is its output redirected?): "
+                        + "; ".join(hidden))
+    cf = counterfactual(call["argv"], k)
+    if cf != 0:
+        raise CaseError(f"{where} still exits {cf} when the base checker exits 0; "
+                        "its failure is not the checker's")
     return call["status"], call["output"]
 
 
-def stage_workflow(case, cwd, base, env, scratch, decision):
+def stage_workflow(case, cwd, base, env, scratch, decision, fresh=None):
     text = (cwd / WORKFLOW).read_text(encoding="utf-8")
+    workflow_keys(text)
     runs_for_pull_request_into_main(text)
     job, steps = workflow_steps(text)
     names = [s.get("name") for s in steps]
@@ -762,8 +904,7 @@ def stage_workflow(case, cwd, base, env, scratch, decision):
     ctx = {"github.event.pull_request.title": case["title"], "github.base_ref": "main"}
     extra = sorted(set(job) - JOB_KEYS - {"if"})
     if extra:
-        raise CaseError(f"{WORKFLOW}: the job has {', '.join(extra)}; the self-test cannot tell "
-                        "whether its steps run, or whether a failing step fails it")
+        raise unsupported(f"the job has {', '.join(extra)}")
     if not condition("the job", job.get("if"), ctx):
         raise CaseError(f"{WORKFLOW}: the job does not run (if: {job['if']}), so nothing checks the title")
     at = names.index(TITLE_STEP)
@@ -777,40 +918,35 @@ def stage_workflow(case, cwd, base, env, scratch, decision):
                         "so nothing checks the title")
     if not decision:
         return run_step(title, ctx, cwd, env, scratch)
-    env, log = recording_python(scratch, env)
-    status, output = run_step(title, ctx, cwd, env, scratch)
-    if status != 0:
-        raise CaseError(f"the title step rejected {case['title']!r} (exit {status}); "
-                        f"no decision check ran:\n{tail(output)}")
-    kind = ctx.get(f"steps.{title.get('id')}.outputs.kind")
-    if kind != "decision":
-        raise CaseError(f"the title step did not dispatch {case['title']!r} as a decision (kind={kind!r})")
-    # Run every later step the decision dispatch enables, as the runner would,
-    # stopping at the first that fails.
-    ran = 0
-    for s in steps[at + 1:]:
-        where = f"step {s.get('name', '#' + str(steps.index(s)))!r}"
-        if not condition(where, s.get("if"), ctx):
-            continue
-        runnable(s, where)
-        ran += 1
-        status, out = run_step(s, ctx, cwd, env, scratch)
-        output += out
-        if status != 0:
-            break
-    if not ran:
-        raise CaseError(f"{WORKFLOW}: kind=decision enables no step; nothing judges the change")
-    return base_checker_verdict(log, cwd, env, base, status)
+    ran = decision_run(case, cwd, env, scratch, steps, at)
+
+    def counterfactual(argv, k):
+        # A fresh copy of the same case, the workflow as read above, and the
+        # checker invocation forced to exit 0: the status of step k.
+        cf_scratch = scratch / "counterfactual"
+        cf_scratch.mkdir()
+        cf_cwd, cf_base = fresh(cf_scratch)
+        if cf_base != base:
+            raise CaseError("the counterfactual copy has another BASE")
+        (cf_cwd / WORKFLOW).write_text(text, encoding="utf-8")
+        cf = decision_run(case, cf_cwd, env, cf_scratch, steps, at, force=argv, upto=k)
+        if cf[-1][0] != k:
+            raise CaseError(f"{step_name(steps, k)} did not run when the base checker exited 0")
+        return cf[-1][1]
+
+    return base_checker_verdict(ran, steps, cwd, env, base, counterfactual)
 
 
 # ------------------------------------------------------------------ stages
 
-def run_stage(case, cwd, base, task, env, scratch):
+def run_stage(case, cwd, base, task, env, scratch, fresh=None):
+    """The status and output of the step expect.stage names. fresh(dir)
+    prepares another copy of the case under dir: (its root, its BASE)."""
     stage = case["expect"]["stage"]
     if stage == "title":
         return stage_workflow(case, cwd, base, env, scratch, decision=False)
     if stage == "decision-changes":
-        return stage_workflow(case, cwd, base, env, scratch, decision=True)
+        return stage_workflow(case, cwd, base, env, scratch, decision=True, fresh=fresh)
     if not task:
         raise CaseError(f"stage {stage} needs a task id at the start of the title")
     if stage == "changes":
@@ -879,15 +1015,22 @@ def tail(text, n=40):
     return ("  ...\n" if len(lines) > n else "") + "\n".join("  | " + ln for ln in cut)
 
 
-def run_case(case, files, workdir, env):
-    """Returns (verdict, detail): PASS, PENDING or FAIL."""
+def run_case(case, files, workdir, env, alter=None):
+    """Returns (verdict, detail): PASS, PENDING or FAIL. alter(root), when
+    given, edits the prepared copy before the step runs (the runner's own
+    checks use it to break the base under test on purpose)."""
     scratch = workdir / re.sub(r"[^A-Za-z0-9_.-]", "_", case["name"])
     scratch.mkdir()
     cwd, base = prepare(case, files, scratch, env)
+    if alter:
+        alter(cwd)
     m = re.match(r"(T-[0-9]{3}): ", case["title"])
     task = m.group(1) if m else None
     check_pre(case, cwd, base, task, env)
-    status, output = run_stage(case, cwd, base, task, env, scratch)
+
+    def fresh(d):
+        return prepare(case, files, d, env)
+    status, output = run_stage(case, cwd, base, task, env, scratch, fresh)
     problems = judge(case, status, output)
     pending = case["expect"].get("pending")
     if not problems:
