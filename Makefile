@@ -156,10 +156,7 @@ in-image:
 	@test -r /etc/stp-dev/inputs || { echo "STP_DEV_CONTAINER=1 but this is not the toolchain image; unset it and run make on the host"; exit 1; }
 	@test -n "$(STP_DEV_INPUTS)" && [ "$$(cat /etc/stp-dev/inputs)" = "$(STP_DEV_INPUTS)" ] || { echo "toolchain image was built from inputs $$(cat /etc/stp-dev/inputs), expected '$(STP_DEV_INPUTS)'"; exit 1; }
 	@nets=$$(ls /sys/class/net) || exit 1; [ "$$nets" = "lo" ] || { echo "checks must run with networking disabled; interfaces:" $$nets; exit 1; }
-	@for d in "$(CURDIR)" /go/pkg/mod; do \
-		if probe=$$(mktemp -p "$$d" .stp-write-probe.XXXXXX 2>/dev/null); then rm -f "$$probe"; \
-			echo "checks must run with $$d read-only"; exit 1; fi; \
-	done
+	@python3 -I scripts/check-readonly-mounts.py "$(CURDIR)" /go/pkg/mod
 
 # Fails unless /opt/vulndb/SNAPSHOT has a well-formed fetch time, database
 # modified time and archive SHA-256, and was fetched within
