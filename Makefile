@@ -9,6 +9,7 @@
 #   make verify                       format, vet, lint, vulnerability scan, tests
 #   make verify-acceptance IDS="AT-01 AT-02"
 #   make verify-repeat BASE=origin/main
+#   make verify-judged BASE=origin/main IDS="AT-01 AT-02"
 #   make dev-shell                    a shell inside the image
 #   make dev-image-refresh            rebuild the image, new vulnerability snapshot
 #   make gate-selftest                every gate self-test fixture gets its verdict
@@ -98,6 +99,23 @@ verify-repeat: dev-deps
 		else echo "verify-repeat: no changed Go packages"; fi; \
 	else echo "verify-repeat: nothing to repeat"; fi
 
+# Compare the tests the change is judged by (Test_AT_NN for each id in IDS,
+# under tests/acceptance/) with BASE's copy, and fail if a failing check was
+# weakened or dropped (AGENTS.md rule 3; tools/rulecheck). BASE's
+# tests/acceptance/ is taken here, where git is, into the build cache, which
+# the image mounts at /cache. A base ref that does not resolve fails the
+# target.
+verify-judged: dev-deps
+	@if [ -z "$(IDS)" ]; then echo "verify-judged: no judged tests yet"; exit 0; fi; \
+	test -n "$(BASE)" || { echo "verify-judged: BASE is required"; exit 1; }; \
+	git rev-parse --verify --quiet "$(BASE)^{commit}" >/dev/null || { echo "verify-judged: base $(BASE) does not resolve"; exit 1; }; \
+	snap=$$(mktemp -d "$(DEV_CACHE)/build/judged.XXXXXX") || exit 1; trap 'rm -rf "$$snap"' EXIT; \
+	if git cat-file -e "$(BASE):tests/acceptance" 2>/dev/null; then \
+		git archive --format=tar "$(BASE)" tests/acceptance | tar -x -C "$$snap" || { echo "verify-judged: could not extract tests/acceptance at $(BASE)"; exit 1; }; \
+	fi; \
+	chmod -R a+rX "$$snap" || exit 1; \
+	$(DEV_RUN) make verify-judged IDS='$(IDS)' BASEDIR="/cache/$$(basename "$$snap")"
+
 dev-check-host:
 	@test -n "$(ENGINE)" || { echo "need podman or docker"; exit 1; }
 	@echo '$(DEV_INPUTS)' | grep -qxE '[0-9a-f]{64}' || { echo "could not hash $(DEV_DIR)"; exit 1; }
@@ -179,6 +197,7 @@ verify: in-image vulndb-fresh
 	if [ -z "$$pkgs" ]; then echo "verify: no Go packages yet; vet, lint, vulnerability scan and tests have nothing to check"; exit 0; fi; \
 	set -e; \
 	echo "== vet"; go vet ./...; \
+	echo "== rules: no skip, sleep, retry or network in tests; no crypto outside internal/crypto"; go run ./tools/rulecheck lint; \
 	echo "== lint"; golangci-lint run --config $(GOLANGCI_CONFIG) ./...; \
 	echo "== vulnerabilities"; govulncheck -db $(VULNDB) ./...; \
 	module=$$(go list -m); acc=; rest=; \
@@ -219,6 +238,13 @@ verify-repeat: in-image
 	if [ -n "$$rest" ]; then go test -race -count=$(REPEAT) $$rest || exit 1; fi; \
 	if [ -n "$$acc" ]; then go test -race -count=$(REPEAT) -skip '$(ACCEPTANCE_TESTS)' $$acc; fi
 
+# Fail if a judged test lost a failing check compared with BASE's copy, which
+# the host extracted to BASEDIR.
+verify-judged: in-image
+	@if [ -z "$(IDS)" ]; then echo "verify-judged: no judged tests yet"; exit 0; fi; \
+	test -d "$(BASEDIR)" || { echo "verify-judged: BASEDIR '$(BASEDIR)' is not a directory"; exit 1; }; \
+	go run ./tools/rulecheck judged -base "$(BASEDIR)" $(IDS)
+
 gate-selftest:
 	@echo "gate-selftest runs on the host: it needs git and the container engine"; exit 1
 
@@ -226,4 +252,4 @@ gate-selftest:
 
 endif
 
-.PHONY: verify verify-acceptance verify-repeat
+.PHONY: verify verify-acceptance verify-repeat verify-judged

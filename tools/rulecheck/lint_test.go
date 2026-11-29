@@ -1,0 +1,188 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// writeTree writes files, keyed by slash-separated path, under dir.
+func writeTree(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+}
+
+const goMod = "module example.com/fixture\n\ngo 1.27\n"
+
+func lintLines(t *testing.T, files map[string]string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	writeTree(t, dir, files)
+	fs, err := lint(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("lint: %v", err)
+	}
+	sortFindings(fs)
+	lines := []string{}
+	for _, f := range fs {
+		lines = append(lines, f.String())
+	}
+	return lines
+}
+
+func wantLines(t *testing.T, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("findings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestLintCleanModule(t *testing.T) {
+	got := lintLines(t, map[string]string{
+		"go.mod": goMod,
+		"a/a.go": "package a\n\nimport \"errors\"\n\nfunc F(n int) (int, error) {\n\tif n < 0 {\n\t\treturn 0, errors.New(\"negative\")\n\t}\n\treturn n * 2, nil\n}\n",
+		"a/a_test.go": `package a
+
+import (
+	"net"
+	"testing"
+	"time"
+)
+
+func TestF(t *testing.T) {
+	for _, n := range []int{1, 2, -1} {
+		got, err := F(n)
+		if err != nil {
+			continue
+		}
+		if got != 2*n {
+			t.Fatalf("F(%d) = %d", n, got)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := F(i); err != nil {
+			break
+		}
+	}
+	if ip := net.ParseIP("192.0.2.1"); ip == nil {
+		t.Fatal("no ip")
+	}
+	clock := func() time.Duration { return time.Second }
+	if clock() != time.Second {
+		t.Fatal("clock")
+	}
+}
+`,
+		"a/x_test.go":               "package a_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/fixture/a\"\n)\n\nfunc TestX(t *testing.T) {\n\tif _, err := a.F(1); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+		"internal/crypto/c.go":      "package crypto\n\nimport \"crypto/sha256\"\n\n// Sum hashes b.\nfunc Sum(b []byte) [32]byte { return sha256.Sum256(b) }\n",
+		"internal/crypto/c_test.go": "package crypto\n\nimport (\n\t\"crypto/sha256\"\n\t\"testing\"\n)\n\nfunc TestSum(t *testing.T) {\n\tif Sum(nil) != sha256.Sum256(nil) {\n\t\tt.Fatal(\"sum\")\n\t}\n}\n",
+		"testdata/skip_test.go":     "package skip\n\nimport \"crypto/md5\"\n",
+		"_hidden/h.go":              "package h\n\nimport _ \"crypto/md5\"\n",
+		".dot/d.go":                 "package d\n\nimport _ \"crypto/md5\"\n",
+		"a/notes.txt":               "import \"crypto/md5\"\n",
+	})
+	wantLines(t, got, []string{})
+}
+
+func TestLintFindsEachRule(t *testing.T) {
+	got := lintLines(t, map[string]string{
+		"go.mod": goMod,
+		"p/p.go": "package p\n\nimport (\n\t\"crypto/rand\"\n)\n\n// Read fills b.\nfunc Read(b []byte) error {\n\t_, err := rand.Read(b)\n\treturn err\n}\n",
+		"p/p_test.go": `package p
+
+import (
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func helper(tb testing.TB) {
+	tb.Skipf("later")
+}
+
+func TestP(t *testing.T) {
+	t.Skip("flaky")
+	time.Sleep(time.Millisecond)
+	var d net.Dialer
+	_, _ = d.DialContext(t.Context(), "tcp", "192.0.2.1:1")
+	_, _ = http.Get("http://192.0.2.1/")
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	helper(t)
+	for range 3 {
+		if err := Read(nil); err == nil {
+			break
+		}
+	}
+	for {
+		err := Read(nil)
+		if err != nil {
+			continue
+		}
+		return
+	}
+}
+`,
+		"p/x_test.go": "package p_test\n\nimport (\n\t\"crypto/sha256\"\n\t\"testing\"\n\t\"time\"\n)\n\nvar sleep = time.Sleep\n\nfunc TestX(t *testing.T) {\n\t_ = sha256.Sum256(nil)\n\tt.SkipNow()\n}\n",
+	})
+	wantLines(t, got, []string{
+		"p/p.go:4: crypto-outside-internal-crypto: import of crypto/rand outside internal/crypto; use the wrappers in internal/crypto",
+		"p/p_test.go:12: test-skip: tb.Skipf in a test; a test that cannot run must fail, not skip",
+		"p/p_test.go:16: test-skip: t.Skip in a test; a test that cannot run must fail, not skip",
+		"p/p_test.go:17: test-sleep: time.Sleep in a test; wait for the event, not for the clock",
+		"p/p_test.go:19: test-network: (*net.Dialer).DialContext in a test; tests must not use the network",
+		"p/p_test.go:20: test-network: net/http.Get in a test; tests must not use the network",
+		"p/p_test.go:21: test-network: net/http/httptest.NewServer in a test; tests must not use the network",
+		"p/p_test.go:25: test-retry: err == nil ends the loop in a test; a test that passes sometimes is failing, so fix the cause, do not retry",
+		"p/p_test.go:31: test-retry: err != nil goes round the loop again in a test; a test that passes sometimes is failing, so fix the cause, do not retry",
+		"p/x_test.go:4: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto",
+		"p/x_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock",
+		"p/x_test.go:13: test-skip: t.SkipNow in a test; a test that cannot run must fail, not skip",
+	})
+}
+
+func TestLintFailsWhenTheModuleDoesNotBuild(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"go.mod":      goMod,
+		"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) { undefined(t) }\n",
+	})
+	if _, err := lint(t.Context(), dir); err == nil {
+		t.Fatal("lint accepted a module that does not build")
+	}
+}
+
+func TestLintFailsOnAnUnparsableFile(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"go.mod":        goMod,
+		"p/p.go":        "package p\n",
+		"p/broken_x.go": "//go:build never\n\npackage p\n\nimport (\n",
+	})
+	if _, err := lint(t.Context(), dir); err == nil {
+		t.Fatal("lint accepted a file it could not parse")
+	}
+}
+
+func TestLintChecksFilesOutsideTheBuild(t *testing.T) {
+	got := lintLines(t, map[string]string{
+		"go.mod":        goMod,
+		"p/p.go":        "package p\n",
+		"p/crypto_x.go": "//go:build never\n\npackage p\n\nimport _ \"crypto/md5\"\n",
+	})
+	wantLines(t, got, []string{
+		"p/crypto_x.go:5: crypto-outside-internal-crypto: import of crypto/md5 outside internal/crypto; use the wrappers in internal/crypto",
+	})
+}
