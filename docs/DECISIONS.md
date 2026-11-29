@@ -1,6 +1,6 @@
 # Decision register
 
-The handoff listed 26 unresolved decisions; D-27 was added after T-003, D-28 to D-30 with the factory tasks, and D-31 after T-201. None is silently assumed. Each is
+The handoff listed 26 unresolved decisions; D-27 was added after T-003, D-28 to D-30 with the factory tasks, and D-31 and D-32 after T-201. None is silently assumed. Each is
 **decided**, **provisional** (a default for synthetic-data development that
 a person must confirm before real use), or **open**.
 
@@ -40,3 +40,4 @@ Agents never change a status. To propose a change, write
 | D-29 | Mutation kill ratio for changed functions | Provisional | Tests catch at least 70% of the mutants of the functions a task changes (ADR 0013) |
 | D-30 | Unit loop budgets | Provisional | At most 20 functions in a task's unit spec and 5 attempts per function, then stop with a request (ADR 0014) |
 | D-31 | Network use before checks run | Open | The Makefile header names two networked steps that run before any check: building the dev image on a cold cache (base pulled by digest, Go tools installed, vulnerability database fetched) and `dev-deps` downloading the modules in go.sum (dormant while go.sum is empty). `make gate-selftest` and the gate both reach them. AGENTS.md rule 6 forbids network in tests; D-27 requires a fresh, unpinned database. Owner to choose: allow network for these setup steps only, pre-provision the image, database and modules offline, or another split. |
+| D-32 | How the gate learns an acceptance test's result | Open | `make verify-acceptance` reads the `go test -json` output of a process that runs the change's own code, so that code can report a pass for a test that fails: by printing forged events and exiting 0, by replacing `python3` in the world-writable `/go/bin` that is first in PATH, or by swapping the events file. Reproduced against a failing `Test_AT_990`. Owner to choose, for example: judge results from outside the change's process (a BASE-owned harness that drives the change's built code, or a result channel the change cannot write), keep the test output but trust it only for changes a person has reviewed, or another approach. |
