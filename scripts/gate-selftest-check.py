@@ -7,13 +7,14 @@ Each check breaks a scratch copy on purpose, in a way that must not count
 as a fixture getting its verdict, and requires the runner to fail the case
 (or reject the manifest) with the stated reason. Controls run the same
 cases unbroken and require them to pass, so a failure cannot come from
-something else. Only the title and decision stages run here, the title
-step's dispatch of the known-good task case and the workflow's way from
-there to its Gate step with BASE's gate files restored
-(run_case(dispatch_only=True)), manifest validation (the size limit
-included), and case preparation with symbolic links planted in
-the scratch copy (a sentinel outside it must stay unchanged): nothing needs
-the toolchain image or the network.
+something else. Only the title and decision stages run here, the
+known-good task case's real run of the workflow's steps up to the moment
+its Gate step would start, with the whole tree compared there
+(run_case(stop_at_gate=True)), a Gate step that must fail on its own
+without the image, the output size limits, manifest validation (the size
+limit included), and case preparation with symbolic links planted in the
+scratch copy (a sentinel outside it must stay unchanged): nothing needs the
+toolchain image or the network.
 
 Exits 0 only if every check holds.
 """
@@ -60,7 +61,19 @@ FETCH_DEPTH = "          fetch-depth: 0\n"
 TASK_KIND = '          echo "kind=task" >> "$GITHUB_OUTPUT"\n'
 TASK_ID = '          echo "id=$id" >> "$GITHUB_OUTPUT"\n'
 GATE_IF = "      - name: Gate\n        if: steps.task.outputs.kind == 'task'\n"
+GATE_NAME = "      - name: Gate\n"
+GATE_RUN = '        run: scripts/gate.sh "${{ steps.task.outputs.id }}" "origin/${{ github.base_ref }}"\n'
+# The Gate script split across two lines with no continuation: gate.sh runs
+# with the task id alone, then "origin/main" runs as a command.
+GATE_RUN_SPLIT = ('        run: |\n'
+                  '          scripts/gate.sh "${{ steps.task.outputs.id }}"\n'
+                  '          "origin/${{ github.base_ref }}"\n')
+REMOVE_PACKAGE_STEP = '''      - name: Tidy the workspace
+        if: steps.task.outputs.kind == 'task'
+        run: rm -rf internal/printer/selftestprint
+'''
 RESTORE = '            git checkout "$BASE" -- scripts tools Makefile acceptance tasks clapet\n'
+TITLE_FIRST = '''          if printf '%s' "$TITLE" | grep -qE '^D-[0-9]{2}: '; then\n'''
 
 
 def load_runner():
@@ -97,7 +110,45 @@ def decision_step(script):
     return workflow_edit(DECISION_RUN, script)
 
 
-# (name, case, alteration or None, expected verdict, text the detail must hold)
+def change_file(rel):
+    """Change rel in the copy, as a pull request that edits the gate's own
+    files would: the workflow must put BASE's back before Gate."""
+    def alter(root):
+        with open(root / rel, "ab") as f:
+            f.write(b"\n# gate-selftest-check: changed by the pull request\n")
+    return alter
+
+
+def add_file(rel):
+    def alter(root):
+        (root / rel).write_text("# gate-selftest-check: added by the pull request\n", encoding="utf-8")
+    return alter
+
+
+def title_prints(script):
+    """The title step runs script(the runner) first; script is called when
+    the copy is altered, so it reads the runner's limits as they are."""
+    def alter(root):
+        workflow_edit(TITLE_FIRST, script(RUNNER[0]) + TITLE_FIRST)(root)
+    return alter
+
+
+def first_tracked(prefix):
+    out = subprocess.run(["git", "ls-files", "-z", "--", prefix], cwd=ROOT, check=True,
+                         capture_output=True, text=True).stdout
+    files = [f for f in out.split("\0") if f and not (ROOT / f).is_symlink()]
+    if not files:
+        raise AssertionError(f"no tracked file under {prefix}; update this check")
+    return files[0]
+
+
+# The runner module, once main() has loaded it.
+RUNNER = []
+CLAPET_FILE = first_tracked("clapet")
+
+
+# (name, case, alteration or None, expected verdict, text the detail must
+# hold[, "FULL": run the Gate step too])
 CHECKS = [
     ("control: decision case unbroken", "decision-touches-gate", None, "PASS", ""),
     ("control: title case unbroken", "title-missing", None, "PASS", ""),
@@ -145,19 +196,49 @@ CHECKS = [
     ("workflow-level env",
      "title-missing", workflow_edit("jobs:\n", "env:\n  TITLE: T-060: x\njobs:\n"),
      "FAIL", "unsupported workflow"),
-    # The known-good case is judged by the gate stage, so here it runs only
-    # as far as the title step's dispatch (no toolchain image needed).
+    # The known-good case is judged by the gate stage. Here it runs the
+    # workflow's steps up to the moment Gate would start (no toolchain image
+    # needed), except where a check is marked FULL: that one runs the Gate
+    # step too, and must fail without needing the image.
     ("control: known-good task title dispatched as T-060", "known-good", None,
-     "PASS", "kind=task id=T-060; the workflow reached Gate with BASE's gate files (role implementer)"),
+     "PASS", "kind=task id=T-060; the workflow reached Gate on the change with BASE's gate files "
+     "(role implementer)"),
+    ("control: known-good with gate files changed and restored by the workflow",
+     "known-good", edits(change_file("scripts/gate.sh"), change_file("tools/plan.py"),
+                         change_file(CLAPET_FILE)),
+     "PASS", "the workflow reached Gate on the change with BASE's gate files"),
     ("Gate step disabled (if: false)",
      "known-good", workflow_edit(GATE_IF, "      - name: Gate\n        if: false\n"),
      "FAIL", "never reached Gate"),
-    ("implementer BASE restoration removed",
-     "known-good", workflow_edit(RESTORE, "            true\n"),
-     "FAIL", "did not restore"),
-    ("implementer BASE restoration leaves out clapet",
-     "known-good", workflow_edit(RESTORE, RESTORE.replace(" clapet", "")),
-     "FAIL", "did not restore clapet/"),
+    ("Gate script split across two lines without a continuation",
+     "known-good", workflow_edit(GATE_RUN, GATE_RUN_SPLIT),
+     "FAIL", "the step rejected the change (exit", "FULL"),
+    ("a step before Gate removes the known-good package",
+     "known-good", workflow_edit(GATE_NAME, REMOVE_PACKAGE_STEP + GATE_NAME),
+     "FAIL", "internal/printer/selftestprint/header.go: missing; the workflow changed the change"),
+    ("implementer BASE restoration removed (scripts/gate.sh changed)",
+     "known-good", edits(change_file("scripts/gate.sh"), workflow_edit(RESTORE, "            true\n")),
+     "FAIL", "did not restore scripts/gate.sh from BASE (contents differ)"),
+    ("implementer BASE restoration leaves out clapet (a clapet file changed)",
+     "known-good", edits(change_file(CLAPET_FILE), workflow_edit(RESTORE, RESTORE.replace(" clapet", ""))),
+     "FAIL", f"did not restore {CLAPET_FILE} from BASE"),
+    ("tools/plan.py and scripts/gate.sh changed, only tools/ and part of scripts/ restored",
+     "known-good", edits(change_file("tools/plan.py"), change_file("scripts/gate.sh"),
+                         workflow_edit(RESTORE, RESTORE.replace(" scripts ", " scripts/gate-selftest.py "))),
+     "FAIL", "did not restore scripts/gate.sh from BASE (contents differ)"),
+    ("a file added under tools/ that the restoration leaves in place",
+     "known-good", edits(change_file("tools/plan.py"), add_file("tools/extra.py")),
+     "FAIL", "did not restore tools/extra.py from BASE (extra, not in BASE)"),
+    ("title step prints more than the output limit",
+     "title-missing",
+     title_prints(lambda gs: f"          head -c {gs.MAX_OUTPUT_BYTES + 1} /dev/zero | tr '\\0' x\n"),
+     "FAIL", "over the size limit of a fixture's output"),
+    ("title step prints a go test -json event line over the line limit",
+     "title-missing",
+     title_prints(lambda gs: "          printf '{\"Action\":\"output\",\"Output\":\"'\n"
+                             f"          head -c {gs.MAX_EVENT_LINE_BYTES + 1} /dev/zero | tr '\\0' x\n"
+                             "          printf '\"}\\n'\n"),
+     "FAIL", "go test -json event line"),
     ("title step rejects every task title",
      "known-good", workflow_edit(TASK_KIND, "          exit 1\n"),
      "FAIL", "rejected the task title"),
@@ -182,13 +263,13 @@ CHECKS = [
 ]
 
 
-def run_check(gs, cases, files, env, workdir, name, case_name, alter, case=None):
+def run_check(gs, cases, files, env, workdir, name, case_name, alter, case=None, full=False):
     case = case or next(c for c in cases if c["name"] == case_name)
     d = workdir / str(len(list(workdir.iterdir())))
     d.mkdir()
     try:
         return gs.run_case(case, files, d, env, alter,
-                           dispatch_only=case["expect"]["stage"] in gs.TASK_STAGES)
+                           stop_at_gate=not full and case["expect"]["stage"] in gs.TASK_STAGES)
     except gs.CaseError as e:
         return "FAIL", str(e)
 
@@ -335,14 +416,16 @@ def oversized_manifest(gs, workdir, text):
 
 def main():
     gs = load_runner()
+    RUNNER.append(gs)
     env = gs.environment()
     cases = gs.load_cases(gs.FIXTURES)
     files = gs.tree_files(env)
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="gate-selftest-check-"))
     failed = 0
     try:
-        for name, case_name, alter, want, needle in CHECKS:
-            verdict, detail = run_check(gs, cases, files, env, workdir, name, case_name, alter)
+        for name, case_name, alter, want, needle, *mode in CHECKS:
+            verdict, detail = run_check(gs, cases, files, env, workdir, name, case_name, alter,
+                                        full=mode == ["FULL"])
             ok = verdict == want and needle in detail
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: runner said {verdict}: "

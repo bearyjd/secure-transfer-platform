@@ -11,8 +11,9 @@ working tree (the base under test):
      acceptance/passing.txt, commit: that commit is BASE (also origin/main);
   2. apply `change` and commit it with `title` as the subject;
   3. check the `pre` conditions;
-  4. run the step named by expect.stage and judge its exit status, the
-     lines it prints and, when given, its go test -json events.
+  4. run the workflow's steps as described below, and judge the exit
+     status of the step expect.stage names, the lines it prints and, when
+     given, its go test -json events.
 
 The self-test exits 0 only if every fixture got its stated verdict: every
 reject case rejected with every expected line, every accept case accepted.
@@ -49,19 +50,36 @@ action, a conditional or shallow checkout) is not emulated, so whether the
 title step is reached is unknown: "unsupported workflow".
 
 A case judged by a task stage (changes, acceptance, verify, gate), the
-known-good case included, first goes through the title step, which must
-pass and dispatch kind=task with the title's task id; a title step that
-rejects or misreads task titles fails those cases. Then, on a fresh copy of
-the case, the workflow runs from the title step up to its Gate step: every
-step in between that its `if:` enables must pass, the Gate step must be
-enabled and run `scripts/gate.sh <task id> origin/main`, and, for a task
-whose role at BASE is neither lead nor tests, the files under scripts,
-tools, Makefile, acceptance, tasks, clapet and deploy/dev (the gate's own
-files) must be BASE's when Gate starts: one file under each is changed in
-that copy first, and the workflow must have put it back. Otherwise the case
-fails ("never reached Gate", "did not restore") before its stage runs, so
-the stage's direct verdict is credited only when the workflow would reach
-the same Gate on the same gate files.
+known-good case included, runs the workflow's steps for real, in order, as
+bash scripts, in its one scratch copy: the checkout is the copy itself (full
+history), then the title step, which must pass and dispatch kind=task with
+the title's task id, then every step its `if:` enables up to the Gate step,
+each of which must pass, then the Gate step itself, which must be enabled.
+Nothing about the Gate step's script is read or imitated: whatever it runs
+is what judges the case. A title step that rejects or misreads task titles,
+a failing step, or a disabled Gate fails the case ("never reached Gate").
+
+When Gate starts, the whole working tree must be the change as checked out,
+except that, for a task whose role at BASE is neither lead nor tests, every
+path under scripts, tools, Makefile, acceptance, tasks, clapet and deploy/dev
+(the gate's own files; deploy/dev only when BASE has it) must be BASE's
+exactly: the same paths as `git ls-tree -r BASE` lists for them, each with
+BASE's blob and mode, none missing and none extra. Any difference fails the
+case before Gate runs ("did not restore", or a path the workflow changed).
+
+The case's verdict, its expected lines and its go test -json events come
+from the Gate step's own run. For stage gate they are the Gate step's exit
+status and output. For changes, verify and acceptance they are those of the
+matching command the Gate step ran (`python3 tools/plan.py changes TASK
+BASE`, `make verify`, `make verify-acceptance IDS=...`, with the case's
+expect.ids when given), recorded by a `python3` and a `make` on PATH; every
+line that command printed must appear in the Gate step's output, and a
+rejection must fail the Gate step. If the Gate step never ran the command,
+the case fails.
+
+Every subprocess's captured output is capped at MAX_OUTPUT_BYTES, and every
+go test -json event line at MAX_EVENT_LINE_BYTES; going over either fails the
+case with a size message.
 
 A cases.toml over MAX_MANIFEST_BYTES (1 MiB) is refused before it is parsed
 and before any scratch copy is made.
@@ -100,12 +118,15 @@ Nothing is skipped. No third-party packages.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
 import re
-import shlex
+import selectors
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -122,6 +143,11 @@ GATE_STEP = "Gate"
 RESTORED = ("scripts", "tools", "Makefile", "acceptance", "tasks", "clapet", "deploy/dev")
 # cases.toml larger than this is refused before it is parsed.
 MAX_MANIFEST_BYTES = 1 << 20
+# The most output the runner captures from one subprocess (stdout and stderr
+# together), and the longest go test -json event line it reads. Going over
+# either fails the case.
+MAX_OUTPUT_BYTES = 32 << 20
+MAX_EVENT_LINE_BYTES = 1 << 20
 
 TASK_STAGES = {"changes", "acceptance", "verify", "gate"}
 STAGES = {"title", "decision-changes"} | TASK_STAGES
@@ -296,11 +322,57 @@ def decode(data):
     return data.decode("utf-8", errors="replace")
 
 
-def run(args, cwd, env, check=True, **kw):
-    out = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, **kw)
-    if check and out.returncode != 0:
-        raise CaseError(f"{' '.join(map(str, args))} exited {out.returncode}:\n{out.stdout}{out.stderr}")
-    return out
+def capped(args, cwd, env, merge):
+    """Run args with no input; (status, stdout bytes, stderr bytes), stderr
+    folded into stdout when merge. Raises, after killing the process and
+    everything it started, once more than MAX_OUTPUT_BYTES have been printed
+    in all: the runner never holds unbounded output."""
+    p = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT if merge else subprocess.PIPE, start_new_session=True)
+    pipes = [p.stdout] if merge else [p.stdout, p.stderr]
+    bufs = {f: bytearray() for f in pipes}
+    total, done = 0, False
+    try:
+        with selectors.DefaultSelector() as sel:
+            for f in pipes:
+                sel.register(f, selectors.EVENT_READ)
+            while sel.get_map():
+                for key, _ in sel.select():
+                    chunk = os.read(key.fd, 1 << 16)
+                    if not chunk:
+                        sel.unregister(key.fileobj)
+                        continue
+                    total += len(chunk)
+                    if total > MAX_OUTPUT_BYTES:
+                        raise CaseError(f"{' '.join(map(str, args))} printed more than {MAX_OUTPUT_BYTES} "
+                                        "bytes, over the size limit of a fixture's output; the self-test "
+                                        "stopped it and fails the case")
+                    bufs[key.fileobj] += chunk
+        status = p.wait()
+        done = True
+    finally:
+        if not done:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+        for f in pipes:
+            f.close()
+    return status, bytes(bufs[p.stdout]), b"" if merge else bytes(bufs[p.stderr])
+
+
+class Result:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def run(args, cwd, env, check=True):
+    status, out, err = capped(args, cwd, env, merge=False)
+    res = Result(status, decode(out), decode(err))
+    if check and status != 0:
+        raise CaseError(f"{' '.join(map(str, args))} exited {status}:\n{res.stdout}{res.stderr}")
+    return res
 
 
 def tree_files(env):
@@ -802,33 +874,38 @@ def run_step(step, ctx, cwd, env, scratch):
     for k, v in step["env"].items():
         step_env[k] = expand(v, ctx)
     # The shell GitHub uses for `run` on Linux.
-    res = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
-                         cwd=cwd, env=step_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL)
+    status, out, _err = capped(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
+                               cwd, step_env, merge=True)
     outputs = {}
-    for ln in output_lines(out_file.read_text(encoding="utf-8")):
+    if out_file.stat().st_size > MAX_OUTPUT_BYTES:
+        raise CaseError(f"a step wrote more than {MAX_OUTPUT_BYTES} bytes to GITHUB_OUTPUT, over the size "
+                        "limit; the self-test fails the case")
+    for ln in output_lines(out_file.read_text(encoding="utf-8", errors="replace")):
         if "=" in ln:
             k, v = ln.split("=", 1)
             outputs[k] = v
     if step.get("id"):
         for k, v in outputs.items():
             ctx[f"steps.{step['id']}.outputs.{k}"] = v
-    return res.returncode, decode(res.stdout)
+    return status, decode(out)
 
 
-# The python3 the decision stage puts first on PATH. It runs the real
-# interpreter and appends one JSON line per invocation to LOG: the arguments,
-# the working directory, every file under tools/ (path -> git blob id, links
-# as "link:" + the blob id of their target) as they were when it started, the
-# exit status and the output. When FORCE is a command line, an invocation
-# with exactly those arguments prints its real output but exits 0: the
+# A program (python3, make) the workflow's steps find first on PATH. It runs
+# the real one and appends one JSON line per invocation to LOG: the program,
+# the arguments, the working directory, every file under tools/ (path -> git
+# blob id, links as "link:" + the blob id of their target) as they were when
+# it started, the exit status and the output (at most CAP bytes kept, and
+# whether there was more). When FORCE is a command line, an invocation with
+# exactly those arguments prints its real output but exits 0: the
 # counterfactual run that asks whether a step fails only because the checker
 # did.
 SHIM = r'''#!{python} -I
 import hashlib, json, os, subprocess, sys
-REAL = {python!r}
+PROGRAM = {program!r}
+REAL = {real!r}
 LOG = {log!r}
 FORCE = {force!r}
+CAP = {cap!r}
 
 
 def blob(data):
@@ -853,24 +930,40 @@ def tools_tree(cwd):
 
 cwd = os.getcwd()
 tree = tools_tree(cwd)
-res = subprocess.run([REAL, *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-sys.stdout.buffer.write(res.stdout)
-sys.stdout.flush()
+p = subprocess.Popen([REAL, *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+kept, size = bytearray(), 0
+while True:
+    chunk = p.stdout.read1(1 << 16)
+    if not chunk:
+        break
+    size += len(chunk)
+    if len(kept) < CAP:
+        kept += chunk[:CAP - len(kept)]
+    sys.stdout.buffer.write(chunk)
+    sys.stdout.flush()
+status = p.wait()
 with open(LOG, "a", encoding="utf-8") as f:
-    f.write(json.dumps({{"argv": sys.argv[1:], "cwd": cwd, "tools": tree, "status": res.returncode,
-                        "output": res.stdout.decode("utf-8", errors="replace")}}) + "\n")
-sys.exit(0 if FORCE is not None and sys.argv[1:] == FORCE else res.returncode)
+    f.write(json.dumps({{"program": PROGRAM, "argv": sys.argv[1:], "cwd": cwd, "tools": tree,
+                        "status": status, "output": kept.decode("utf-8", errors="replace"),
+                        "truncated": size > CAP}}) + "\n")
+sys.exit(0 if FORCE is not None and sys.argv[1:] == FORCE else status)
 '''
 
 
-def recording_python(scratch, env, force=None):
-    """An environment whose python3 records each invocation, and the log."""
-    bindir, log = scratch / "shim-bin", scratch / "python3-invocations.jsonl"
+def recording_env(scratch, env, programs, force=None):
+    """An environment whose programs (python3, make) record each invocation,
+    and the log they write."""
+    bindir, log = scratch / "shim-bin", scratch / "invocations.jsonl"
     bindir.mkdir()
     log.write_text("")
-    shim = bindir / "python3"
-    shim.write_text(SHIM.format(python=sys.executable, log=str(log), force=force), encoding="utf-8")
-    shim.chmod(0o755)
+    for prog in programs:
+        real = sys.executable if prog == "python3" else shutil.which(prog, path=env.get("PATH", ""))
+        if not real:
+            raise CaseError(f"no {prog} on PATH for the workflow's steps")
+        shim = bindir / prog
+        shim.write_text(SHIM.format(python=sys.executable, program=prog, real=real, log=str(log),
+                                    force=force, cap=MAX_OUTPUT_BYTES), encoding="utf-8")
+        shim.chmod(0o755)
     return dict(env, PATH=f"{bindir}{os.pathsep}{env.get('PATH', '')}"), log
 
 
@@ -912,7 +1005,12 @@ def step_name(steps, i):
 
 
 def read_log(log):
-    return [json.loads(ln) for ln in output_lines(log.read_text(encoding="utf-8")) if ln]
+    calls = [json.loads(ln) for ln in output_lines(log.read_text(encoding="utf-8")) if ln]
+    for c in calls:
+        if c["truncated"]:
+            raise CaseError(f"{c['program']} {' '.join(c['argv'])} printed more than {MAX_OUTPUT_BYTES} "
+                            "bytes, over the size limit of a fixture's output; the self-test fails the case")
+    return calls
 
 
 def decision_run(case, cwd, env, scratch, steps, at, force=None, upto=None):
@@ -922,7 +1020,7 @@ def decision_run(case, cwd, env, scratch, steps, at, force=None, upto=None):
     title step, as (index, status, output, the python3 invocations it made),
     in order."""
     ctx = event_context(case)
-    env, log = recording_python(scratch, env, force)
+    env, log = recording_env(scratch, env, ("python3",), force)
     title = steps[at]
     status, output = run_step(title, ctx, cwd, env, scratch)
     if status != 0:
@@ -1054,27 +1152,6 @@ def read_workflow(case, cwd):
     return text, steps, at
 
 
-def title_dispatch(case, cwd, env, scratch, task):
-    """Run the title step for a task title as the runner would, and raise
-    unless it passes and dispatches kind=task with this task's id: the
-    later stages judge the change as that task's, so a title step that
-    rejects or misreads task titles would make every task pull request fail
-    (or be judged as another task) on GitHub, whatever those stages say."""
-    _text, steps, at = read_workflow(case, cwd)
-    ctx = event_context(case)
-    title = steps[at]
-    status, output = run_step(title, ctx, cwd, env, scratch)
-    if status != 0:
-        raise CaseError(f"the title step rejected the task title {case['title']!r} (exit {status}); "
-                        f"no task stage would run:\n{tail(output)}")
-    sid = title.get("id")
-    kind = ctx.get(f"steps.{sid}.outputs.kind")
-    got = ctx.get(f"steps.{sid}.outputs.id")
-    if kind != "task" or got != task:
-        raise CaseError(f"the title step dispatched {case['title']!r} as kind={kind!r} id={got!r}; "
-                        f"expected kind='task' id={task!r}")
-
-
 def task_role(cwd, env, base, task):
     text = git(cwd, env, "show", f"{base}:tasks/tasks.toml").stdout
     try:
@@ -1086,34 +1163,142 @@ def task_role(cwd, env, base, task):
     return roles[0]
 
 
-def probe_restored(cwd, env, base):
-    """Change, in the working tree, one file BASE tracks under each path the
-    workflow restores: {file: BASE's blob id}. The workflow must put every
-    one back before Gate."""
-    probes = {}
-    for path in RESTORED:
-        listed = [ln for ln in git(cwd, env, "ls-tree", "-r", base, "--", path).stdout.splitlines() if ln]
-        blobs = [ln for ln in listed if ln.split()[1] == "blob" and ln.split()[0] != "120000"]
-        if not blobs:
-            if path == "deploy/dev" and not listed:
-                continue  # the workflow restores it only when BASE has it
-            raise CaseError(f"BASE has no file under {path} for the self-test to probe")
-        meta, rel = blobs[0].split("\t", 1)
-        f = inside(cwd, rel, "probing the BASE restoration")
-        with open(f, "ab") as fh:
-            fh.write(b"\ngate-selftest probe: the workflow must restore this file from BASE\n")
-        probes[rel] = meta.split()[2]
-    return probes
+def git_blob_id(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def gate_reached(case, cwd, base, env, scratch, task):
-    """On this copy of the case (a fresh one, which it changes), run the
-    workflow as the runner would for a task title, from the title step up
-    to the Gate step, and raise unless the Gate step runs, runs
-    scripts/gate.sh with the title's task id and BASE, and, for a task whose
-    role is neither lead nor tests, every file under the paths the workflow
-    restores is BASE's when Gate starts. Only then does the gate verdict the
-    self-test gets by running that script directly stand for the workflow's."""
+def worktree_entries(cwd):
+    """Every file of the working tree but .git: {path: (git mode, blob id)},
+    a link as mode 120000 and the blob id of its target, anything that is
+    neither a file nor a link as mode "other"."""
+    entries = {}
+    for d, dirs, files in os.walk(cwd):
+        if pathlib.Path(d) == cwd and ".git" in dirs:
+            dirs.remove(".git")
+        links = [x for x in dirs if os.path.islink(os.path.join(d, x))]
+        dirs[:] = [x for x in dirs if x not in links]
+        for name in files + links:
+            p = os.path.join(d, name)
+            rel = pathlib.Path(p).relative_to(cwd).as_posix()
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                entries[rel] = ("120000", git_blob_id(os.fsencode(os.readlink(p))))
+            elif stat.S_ISREG(st.st_mode):
+                with open(p, "rb") as f:
+                    data = f.read()
+                entries[rel] = ("100755" if st.st_mode & stat.S_IXUSR else "100644", git_blob_id(data))
+            else:
+                entries[rel] = ("other", "")
+    return entries
+
+
+def tree_at(cwd, env, rev, paths):
+    """`git ls-tree -r rev -- paths`: {path: (mode, blob id)}."""
+    if not paths:
+        return {}
+    out = git(cwd, env, "ls-tree", "-r", "-z", rev, "--", *paths).stdout
+    tree = {}
+    for entry in out.split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        mode, kind, oid = meta.split()
+        if kind != "blob":
+            raise CaseError(f"BASE holds {kind} {path} under the gate's own files; "
+                            "the self-test cannot compare it")
+        tree[path] = (mode, oid)
+    return tree
+
+
+def under(path, roots):
+    return any(path == r or path.startswith(r + "/") for r in roots)
+
+
+def restored_paths(cwd, env, base):
+    """The paths the workflow restores from BASE for a task whose role is
+    neither lead nor tests: deploy/dev only when BASE has it."""
+    has_dev = git(cwd, env, "cat-file", "-e", f"{base}:deploy/dev", check=False).returncode == 0
+    return [p for p in RESTORED if p != "deploy/dev" or has_dev]
+
+
+def check_gate_tree(want, have, restored, role):
+    """Raise unless the tree Gate starts on (have) is want exactly: every
+    path, blob and mode, none missing and none extra."""
+    problems = []
+    for p in sorted(set(want) | set(have)):
+        w, h = want.get(p), have.get(p)
+        if w == h:
+            continue
+        what = ("missing" if h is None else "extra, not in BASE" if w is None and under(p, restored)
+                else "extra" if w is None else f"mode {h[0]}, expected {w[0]}" if w[1] == h[1]
+                else "contents differ")
+        if under(p, restored):
+            problems.append(f"did not restore {p} from BASE ({what})")
+        else:
+            problems.append(f"{p}: {what}; the workflow changed the change before Gate")
+    if problems:
+        shown = problems[:20] + ([f"... and {len(problems) - 20} more"] if len(problems) > 20 else [])
+        raise CaseError(f"the tree Gate starts on is not the change with BASE's gate files (role {role}); "
+                        "the workflow never reached Gate on the tree it must judge:\n  " + "\n  ".join(shown))
+
+
+def stage_call(case, task, calls, cwd, env, base):
+    """The last invocation the Gate step made of the command expect.stage
+    names, or None."""
+    stage, ids = case["expect"]["stage"], case["expect"].get("ids")
+    found = None
+    for c in calls:
+        argv = c["argv"]
+        if stage == "changes" and c["program"] == "python3":
+            s = script_of(argv)
+            if not s or os.path.normpath(s[0]) != os.path.join("tools", "plan.py") \
+                    or s[1][:2] != ["changes", task] or len(s[1]) != 3:
+                continue
+            got = git(cwd, env, "rev-parse", "--verify", "--quiet", s[1][2] + "^{commit}",
+                      check=False).stdout.strip()
+            if got != base:
+                raise CaseError(f"the Gate step ran plan.py changes against {s[1][2]!r}, which is not BASE")
+            found = c
+        elif stage == "verify" and c["program"] == "make" and argv == ["verify"]:
+            found = c
+        elif (stage == "acceptance" and c["program"] == "make" and len(argv) == 2
+              and argv[0] == "verify-acceptance" and argv[1].startswith("IDS=")):
+            if ids is not None and argv[1][4:].split() != ids:
+                raise CaseError(f"the Gate step ran make verify-acceptance {argv[1]!r}, not with the case's "
+                                f"ids {' '.join(ids)}; the case's verdict is not in the Gate step's run")
+            found = c
+    return found
+
+
+def gate_verdict(case, task, status, output, calls, cwd, env, base):
+    """The case's verdict from the Gate step's own run: (status, output)."""
+    stage = case["expect"]["stage"]
+    if stage == "gate":
+        return status, output
+    c = stage_call(case, task, calls, cwd, env, base)
+    what = {"changes": f"python3 tools/plan.py changes {task} BASE", "verify": "make verify",
+            "acceptance": "make verify-acceptance IDS=..."}[stage]
+    if c is None:
+        raise CaseError(f"the Gate step (exit {status}) never ran {what}; the {stage} verdict is not in "
+                        f"the Gate step's own run:\n{tail(output)}")
+    if pathlib.Path(c["cwd"]).resolve() != cwd.resolve():
+        raise CaseError(f"{what} ran in {c['cwd']}, not the repository root")
+    printed = set(output_lines(output))
+    hidden = [ln for ln in output_lines(c["output"]) if ln.strip() and ln not in printed]
+    if hidden:
+        raise CaseError(f"{what} printed lines the Gate step did not print (is its output redirected?): "
+                        + "; ".join(hidden[:5]))
+    if c["status"] != 0 and status == 0:
+        raise CaseError(f"{what} exited {c['status']}, but the Gate step exited 0; "
+                        "the Gate step swallowed the verdict")
+    return c["status"], c["output"]
+
+
+def task_workflow(case, cwd, base, env, scratch, task, stop_at_gate=False):
+    """Run the workflow's steps for a task title, for real, in order, in this
+    copy, through the Gate step, and return the case's verdict from the Gate
+    step's own run: (status, output). With stop_at_gate, stop when Gate
+    would start and return a description of how it got there instead."""
     _text, steps, at = read_workflow(case, cwd)
     names = [s.get("name") for s in steps]
     if names.count(GATE_STEP) != 1 or names.index(GATE_STEP) < at:
@@ -1121,18 +1306,29 @@ def gate_reached(case, cwd, base, env, scratch, task):
                         f"step {TITLE_STEP!r}; the workflow never reached Gate")
     gate = names.index(GATE_STEP)
     role = task_role(cwd, env, base, task)
-    probes = {} if role in ("lead", "tests") else probe_restored(cwd, env, base)
+    restored = [] if role in ("lead", "tests") else restored_paths(cwd, env, base)
+    # What actions/checkout gave: the copy as it is now. Gate must judge it,
+    # with BASE's gate files in place of the change's when the role says so.
+    want = {p: v for p, v in worktree_entries(cwd).items() if not under(p, restored)}
+    want.update(tree_at(cwd, env, base, restored))
+    wenv, log = recording_env(scratch, env, ("python3", "make"))
     ctx = event_context(case)
-    status, output = run_step(steps[at], ctx, cwd, env, scratch)
+    title = steps[at]
+    status, output = run_step(title, ctx, cwd, wenv, scratch)
     if status != 0:
         raise CaseError(f"the title step rejected the task title {case['title']!r} (exit {status}); "
                         f"the workflow never reached Gate:\n{tail(output)}")
+    kind = ctx.get(f"steps.{title.get('id')}.outputs.kind")
+    got = ctx.get(f"steps.{title.get('id')}.outputs.id")
+    if kind != "task" or got != task:
+        raise CaseError(f"the title step dispatched {case['title']!r} as kind={kind!r} id={got!r}; "
+                        f"expected kind='task' id={task!r}")
     for i in range(at + 1, gate):
         s = steps[i]
         if not condition(step_name(steps, i), s.get("if"), ctx):
             continue
         runnable(s, step_name(steps, i))
-        status, output = run_step(s, ctx, cwd, env, scratch)
+        status, output = run_step(s, ctx, cwd, wenv, scratch)
         if status != 0:
             raise CaseError(f"{step_name(steps, i)} exited {status} for {case['title']!r}; "
                             f"the workflow never reached Gate:\n{tail(output)}")
@@ -1141,21 +1337,12 @@ def gate_reached(case, cwd, base, env, scratch, task):
         raise CaseError(f"step {GATE_STEP!r} does not run (if: {g.get('if')}) for {case['title']!r}; "
                         "the workflow never reached Gate")
     runnable(g, f"step {GATE_STEP!r}")
-    if g["env"]:
-        raise unsupported(f"step {GATE_STEP!r} has env")
-    try:
-        argv = shlex.split(expand(g["run"], ctx))
-    except ValueError as e:
-        raise CaseError(f"step {GATE_STEP!r}: cannot read its run script: {e}") from e
-    if argv != ["scripts/gate.sh", task, "origin/main"]:
-        raise CaseError(f"step {GATE_STEP!r} runs {argv!r}, not scripts/gate.sh {task} origin/main; "
-                        "the gate verdict the self-test gets is not the workflow's")
-    for rel, want in probes.items():
-        got = git(cwd, env, "hash-object", "--", rel).stdout.strip()
-        if got != want:
-            raise CaseError(f"the workflow did not restore {rel} from BASE before Gate (role {role}); "
-                            "the Gate step would judge the change with the change's own gate files")
-    return role
+    check_gate_tree(want, worktree_entries(cwd), restored, role)
+    if stop_at_gate:
+        return f"the workflow reached Gate on the change with BASE's gate files (role {role})"
+    seen = len(read_log(log))
+    status, output = run_step(g, ctx, cwd, wenv, scratch)
+    return gate_verdict(case, task, status, output, read_log(log)[seen:], cwd, env, base)
 
 
 def stage_workflow(case, cwd, base, env, scratch, decision, fresh=None):
@@ -1193,20 +1380,7 @@ def run_stage(case, cwd, base, task, env, scratch, fresh=None):
         return stage_workflow(case, cwd, base, env, scratch, decision=True, fresh=fresh)
     if not task:
         raise CaseError(f"stage {stage} needs a task id at the start of the title")
-    if stage == "changes":
-        cmd = [sys.executable, "-I", "tools/plan.py", "changes", task, base]
-    elif stage == "acceptance":
-        ids = case["expect"].get("ids")
-        if ids is None:
-            ids = run([sys.executable, "-I", "tools/plan.py", "required", task], cwd, env).stdout.split()
-        cmd = ["make", "verify-acceptance", f"IDS={' '.join(ids)}"]
-    elif stage == "verify":
-        cmd = ["make", "verify"]
-    else:
-        cmd = ["bash", "scripts/gate.sh", task, base]
-    res = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL)
-    return res.returncode, decode(res.stdout)
+    return task_workflow(case, cwd, base, env, scratch, task)
 
 
 def events_in(output):
@@ -1215,6 +1389,9 @@ def events_in(output):
         ln = ln.strip()
         if not ln.startswith("{"):
             continue
+        if len(ln.encode("utf-8", errors="replace")) > MAX_EVENT_LINE_BYTES:
+            raise CaseError(f"a go test -json event line of {len(ln)} characters is over the size limit "
+                            f"of {MAX_EVENT_LINE_BYTES} bytes; the self-test fails the case")
         try:
             ev = json.loads(ln)
         except ValueError:
@@ -1259,16 +1436,16 @@ def tail(text, n=40):
     return ("  ...\n" if len(lines) > n else "") + "\n".join("  | " + ln for ln in cut)
 
 
-def run_case(case, files, workdir, env, alter=None, dispatch_only=False):
+def run_case(case, files, workdir, env, alter=None, stop_at_gate=False):
     """Returns (verdict, detail): PASS, PENDING or FAIL. alter(root), when
     given, edits the prepared copy before the step runs (the runner's own
     checks use it to break the base under test on purpose).
 
-    A case judged by a task stage (changes, acceptance, verify, gate) first
-    goes through the workflow's title step, which must dispatch it as
-    kind=task with the title's task id; otherwise the case fails before its
-    stage runs. dispatch_only stops there (the runner's own checks use it
-    to test the dispatch without the toolchain image)."""
+    A case judged by a task stage (changes, acceptance, verify, gate) runs
+    the workflow's steps for real in this copy, through the Gate step, and
+    is judged on the Gate step's own run. stop_at_gate stops when the Gate
+    step would start, after every check on the way there (the runner's own
+    checks use it to test the way to Gate without the toolchain image)."""
     scratch = workdir / re.sub(r"[^A-Za-z0-9_.-]", "_", case["name"])
     scratch.mkdir()
     cwd, base = prepare(case, files, scratch, env)
@@ -1287,17 +1464,11 @@ def run_case(case, files, workdir, env, alter=None, dispatch_only=False):
     if case["expect"]["stage"] in TASK_STAGES:
         if not task:
             raise CaseError(f"stage {case['expect']['stage']} needs a task id at the start of the title")
-        title_dispatch(case, cwd, env, scratch, task)
-        # On a fresh copy: the probe changes the gate's own files there.
-        probe_cwd, probe_base = fresh(scratch / "gate-probe")
-        if probe_base != base:
-            raise CaseError("the probe copy has another BASE")
-        role = gate_reached(case, probe_cwd, base, env, scratch / "gate-probe", task)
-        if dispatch_only:
-            return "PASS", (f"the title step dispatched {case['title']!r} as kind=task id={task}; "
-                            f"the workflow reached Gate with BASE's gate files (role {role})")
-    elif dispatch_only:
-        raise CaseError(f"case {case['name']} is not judged by a task stage; nothing to dispatch")
+        if stop_at_gate:
+            how = task_workflow(case, cwd, base, env, scratch, task, stop_at_gate=True)
+            return "PASS", f"the title step dispatched {case['title']!r} as kind=task id={task}; {how}"
+    elif stop_at_gate:
+        raise CaseError(f"case {case['name']} is not judged by a task stage; it has no Gate step")
     status, output = run_stage(case, cwd, base, task, env, scratch, fresh)
     problems = judge(case, status, output)
     pending = case["expect"].get("pending")
