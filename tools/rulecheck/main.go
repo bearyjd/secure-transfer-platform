@@ -3,14 +3,57 @@
 //	rulecheck lint                    in the module at the current directory
 //	rulecheck judged -base DIR ID...  compare judged tests with BASE's copy
 //
-// lint reports, in every test file of the main module, a skip (rule 5), a
-// sleep (rule 5), a loop that tries again until an error is nil (rule 5) and
-// a call that uses the network (rule 6); and, in every Go file outside
-// internal/crypto/, an import of a cryptography package (rule 7).
+// lint reports, in every test file of the main module and in the files that
+// help tests (everything under tests/, and a file that takes a testing value):
+//
+//   - test-skip (rule 5): t.Skip, Skipf and SkipNow, also through an
+//     interface; runtime.Goexit; setting a test.* flag; a TestMain that does
+//     not run the tests or loses their result; a test file with a build
+//     constraint, or a name that limits what builds it;
+//   - test-sleep (rule 5): time.Sleep and syscall.Nanosleep, and a receive
+//     from a timer or ticker that waits for nothing else;
+//   - test-retry (rule 5): a loop that repeats the same operation until its
+//     error says it worked (retry.go);
+//   - test-network (rule 6): dialling, listening and name lookup in net,
+//     net/http, httptest's loopback servers and the other standard clients,
+//     http.DefaultClient and DefaultTransport, and raw sockets.
+//
+// And, in every Go file outside internal/crypto/, crypto-outside-internal-crypto
+// (rule 7): an import of crypto/..., golang.org/x/crypto or a known library of
+// primitives.
 //
 // judged reports a test the change is judged by, under tests/acceptance/,
-// whose failing checks became non-failing ones or were dropped, compared with
-// the copy of tests/acceptance/ under DIR (rule 3).
+// which compared with the copy of tests/acceptance/ under DIR lost a failing
+// check (rule 3): one became a call that does not fail, was dropped, or no
+// longer runs as it did, in the test or in what it reaches (judged.go).
+//
+// These checks read source. They do not prove that a test is honest. They are
+// known not to see:
+//
+//   - retries: by recursion or goto; in a helper, a library (an "eventually"
+//     function) or a closure that sets the error it checks; of an operation
+//     that reports success by a boolean or a status, not an error; ended by a
+//     flag set inside a branch; of an operation that is given the attempt
+//     number (or a value computed from it) or its own previous result, or is
+//     a method named like a stream's next item (Next, Read, Recv, Scan,
+//     Decode, ...);
+//   - skips: a test that returns early on a condition, or that was deleted,
+//     renamed or moved where the go command does not look;
+//   - sleeps: waiting on a timer kept in a variable, on a context deadline, or
+//     in another program;
+//   - network: through a method on an interface of the test's own, through
+//     production code or a third-party library, or through another program;
+//   - crypto: an unlisted library, cgo, or go:linkname;
+//   - judged tests: changed data (a table, an expected value held in a
+//     variable, a testdata file), a changed stand-in, helpers outside
+//     tests/acceptance/, assertion libraries not handed the testing value, or
+//     a testing value this check cannot name.
+//
+// The retry rule also reports some loops that are not retries: one that reads
+// a stream through a function or a method with another name, and goes past a
+// bad item or stops at the end of it, looks the same as one that tries again.
+// A judged test may not be reorganised: moving a check to other conditions is
+// reported even when it is as strict.
 //
 // Each finding is one line, "<file>:<line>: <rule>: <message>", with <file>
 // relative to the repository root. The exit status is 0 when there is no
