@@ -289,6 +289,22 @@ BY_DIR = ('c=\'import os,sys; d=os.getcwd().endswith("docs"); '
 TOLERATED = ('rc=0; python3 -c \'import sys; print("gate-check: rejected"); sys.exit(1)\' || rc=$?')
 
 
+FOUR = 'python3 -c \'import sys; print("gate-check: second"); sys.exit(4)\''
+# A directory outside the checkout, with another name on every run.
+IN_TMP = f'(cd "$(mktemp -d)" && {FAILING_CHECK})'
+TOLERATED_THEN = ('rc=0; python3 -c \'import sys; print("gate-check: rejected"); sys.exit(1)\' || rc=$?')
+# TWICE's command, run once before Gate: Gate's run is its second occurrence.
+BEFORE_GATE = ("      - name: First run\n        if: steps.task.outputs.kind == 'task'\n        run: |\n"
+               f"          {TWICE}\n"
+               '          python3 -c "$c"\n')
+
+
+def unlistable_dir(gs):
+    return decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
+                         '          mkdir hidden && chmod 000 hidden\n'
+                         '          python3 -I tools/plan.py decision-changes "$BASE"\n')
+
+
 def big_then_removed(gs):
     # Before Gate: an oversized file under tools/ that only a recorded
     # invocation sees.
@@ -505,6 +521,16 @@ CHECKS = [
      "FAIL", "continued on another line"),
     ("a bare list item merges a checkout of another ref into the next step",
      "known-good", merged_step, "FAIL", "a bare list item"),
+    ("a list nested under a step key",
+     "known-good", later_step("        shell: bash", "          - name: nested"),
+     "FAIL", "continued on another line"),
+    ("whitespace other than spaces, tabs and line ends after a checkout",
+     "known-good", workflow_edit(CHECKOUT_LINE, CHECKOUT_LINE.rstrip("\n") + "\u00a0\n"),
+     "FAIL", "whitespace other than"),
+    ("control: a comment after jobs:",
+     "known-good", workflow_edit("jobs:\n", "jobs:  # one job\n"), "PASS", "the workflow reached Gate"),
+    ("a directory a step makes unlistable",
+     "decision-touches-gate", lazy(unlistable_dir), "FAIL", "cannot list"),
     ("another action before the title step",
      "title-missing", checkout_is("actions/setup-go@v5"), "FAIL", "comes before step"),
     # Tree files are size-checked whatever the stage.
@@ -565,6 +591,17 @@ CHECKS = [
     ("Gate tolerates the check's status and fails on its own",
      GATE_REJECT, gate_runs(TOLERATED, '[ "$rc" -le 1 ] || exit "$rc"', "false"),
      "FAIL", "still fails (exit 1) when", "FULL"),
+    ("control: a later command fails with Gate's status once the credited one exits 0",
+     GATE_REJECT, gate_runs(FAILING_CHECK, FOUR), "PASS", "gate rejects, as expected", "FULL"),
+    ("a later command fails with another status once the credited one exits 0",
+     GATE_REJECT, gate_runs(TOLERATED_THEN, f'[ "$rc" -ne 0 ] || {FOUR} || true',
+                            '[ "$rc" -le 1 ] || exit "$rc"', "false"),
+     "FAIL", "still fails (exit 1) when", "FULL"),
+    ("control: the same command line ran before Gate",
+     GATE_REJECT, edits(gate_runs(TWICE, 'python3 -c "$c"'), workflow_edit(GATE_NAME, BEFORE_GATE + GATE_NAME)),
+     "PASS", "gate rejects, as expected", "FULL"),
+    ("control: the failing command runs in a temporary directory",
+     GATE_REJECT, gate_runs(IN_TMP), "PASS", "gate rejects, as expected", "FULL"),
     ("control: the failing command prints the expected line and event",
      GATE_REJECT_EVENT, gate_runs(EVENT_CHECK), "PASS", "gate rejects, as expected", "FULL"),
     ("Gate step prints the expected event itself while the failing command does not",
@@ -939,6 +976,61 @@ def size_guard_checks(gs, cases, files, env, workdir):
     return out
 
 
+def linked_scratch_checks(gs, cases, files, env, workdir):
+    """A whole-gate rejection must still be credited when the scratch directory
+    is reached through a symbolic link, as TMPDIR may be."""
+    real = workdir / "linked-real"
+    real.mkdir()
+    link = workdir / "linked"
+    link.symlink_to(real, target_is_directory=True)
+    case = dict(next(c for c in cases if c["name"] == GATE_REJECT[0]), expect=GATE_REJECT[1])
+    label = "control: a gate rejection with the scratch directory behind a link"
+    places, real_where = [], gs.where
+
+    def spy(cwd, root):
+        places.append(real_where(cwd, root))
+        return places[-1]
+    gs.where = spy
+    try:
+        verdict, detail = gs.run_case(case, files, link, env, gate_runs(FAILING_CHECK))
+    except gs.CaseError as e:
+        verdict, detail = "FAIL", str(e)
+    finally:
+        gs.where = real_where
+    # The checkout's own directory must still be seen as inside it.
+    ok = verdict == "PASS" and set(places) == {os.curdir}
+    return [(label, ok, f"runner said {verdict}, directories seen {sorted(set(places))}: "
+             f"{detail.splitlines()[0] if detail else ''}")]
+
+
+def read_bound_checks(gs, workdir):
+    """The tree comparison asks for at most one byte past the limit."""
+    f = workdir / "small.bin"
+    f.write_bytes(b"x")
+    asked = []
+
+    class Spy:
+        def __init__(self, *a, **kw):
+            self.f = open(*a, **kw)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.f.close()
+
+        def read(self, n=-1):
+            asked.append(n)
+            return self.f.read(n)
+    gs.open = Spy
+    try:
+        gs.tree_file_id(str(f), "small.bin")
+    finally:
+        del gs.open
+    ok = asked == [gs.MAX_TREE_FILE_BYTES + 1]
+    return [("the tree comparison reads at most one byte past the limit", ok, f"read sizes asked for: {asked}")]
+
+
 def main():
     gs = load_runner()
     RUNNER.append(gs)
@@ -961,11 +1053,13 @@ def main():
                                  + required_checks(gs, cases, files, env, workdir)
                                  + patch_size_checks(gs, cases, files, env, workdir)
                                  + size_guard_checks(gs, cases, files, env, workdir)
+                                 + linked_scratch_checks(gs, cases, files, env, workdir)
+                                 + read_bound_checks(gs, workdir)
                                  + decision_rename_checks(workdir)):
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: {detail}", flush=True)
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        gs.remove_tree(workdir)
     if failed:
         print(f"gate-selftest-check: FAIL: {failed} check(s) of the runner did not hold")
         return 1
