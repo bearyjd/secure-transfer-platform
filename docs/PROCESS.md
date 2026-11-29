@@ -23,11 +23,18 @@ check.
 For every acceptance id there is a test named `Test_AT_NN` under
 `tests/acceptance/`, written by a tests task before any implementing task
 starts. The implementer's job is to make existing failing tests pass. It
-cannot edit them.
+cannot edit them. This covers L2 and L3: the first tests task writes no L4
+test (section 10), and L6 is done by people.
 
 Why: an agent that writes both the code and its test will, some fraction of
 the time, write a test that passes for the wrong reason. Separating the
 author removes that failure, and so does making the test fail first.
+
+A test written first must still compile, vet and lint on a base without the
+implementation. The gate compiles `tests/acceptance/` on every change but
+does not run its `Test_AT_NN` functions with the other tests: it runs the
+ids it requires (section 5). Anything else in those packages, `TestMain` and
+`init` included, does run and must pass.
 
 ## 3. One task, one owner, one small change
 
@@ -43,10 +50,13 @@ task.
 
 1. the plan is consistent;
 2. the change touches only the task's paths, and no protected path;
-3. format, vet, lint, vulnerability scan, unit tests with the race detector;
-4. the acceptance ratchet: every test already passing on main, plus this
-   task's own, must pass;
-5. changed packages' tests twenty times over.
+3. format, vet, lint, vulnerability scan, unit tests with the race detector
+   (all but the `Test_AT_NN` functions under `tests/acceptance/`), and the
+   plan tool's own tests;
+4. the acceptance ratchet (section 5): every required id must pass, once and
+   then twenty times over with the race detector;
+5. changed packages' tests twenty times over, again leaving the
+   `Test_AT_NN` functions under `tests/acceptance/` to step 4.
 
 The authoritative run is in CI, using the gate files from the base branch,
 not the ones in the agent's branch. An agent running the gate locally is a
@@ -54,14 +64,38 @@ convenience, not the decision.
 
 ## 5. The ratchet
 
-`acceptance/passing.txt` lists the acceptance tests that pass on main. Only
-the merge step adds to it, and nothing removes from it. Main can never
-quietly lose a behaviour it had.
+The gate requires the union of three sets, minus every L4 and L6 id
+(`tools/plan.py required TASK` prints it):
+
+- the ids in `acceptance/passing.txt`;
+- the acceptance ids of every task merged on `origin/main`, that is, every
+  task with a commit subject there that starts with its id and a colon;
+- the task's own ids.
+
+Main should never quietly lose a behaviour it had.
+
+Today the second set is what holds the ratchet. `acceptance/passing.txt` is
+meant to be written by a merge step (`tools/plan.py promote`) and by nothing
+else, but no step calls it, so the file is empty.
+
+What this depends on:
+
+- If git cannot say what is merged (no `origin/main`, a git error, a shallow
+  clone), the gate fails.
+- A merged task whose commit subject does not start `T-NNN: ` is not seen,
+  and its tests are not required. The CI title check does not insist on the
+  colon, so whoever merges must keep it.
+- Any commit on `origin/main` with that prefix counts. Merging a partial
+  change or a request under a task's id makes all its tests required of
+  every later change. Use a decision id, or finish the task.
+- A local run reads the `origin/main` it has. A stale one requires less; one
+  ahead of the branch requires tests the branch cannot pass until it is
+  rebased.
 
 ## 6. No flaky tests, ever
 
-A test that fails one time in twenty is a failing test. Step 5 of the gate
-exists for that. A test found flaky on main is fixed or deleted the same
+A test that fails one time in twenty is a failing test. Steps 4 and 5 of the
+gate exist for that. A test found flaky on main is fixed or deleted the same
 day, by a task of its own, never by adding a retry.
 
 This matters more than it looks. With retries, a one-in-fifty race passes
@@ -102,6 +136,14 @@ the ratchet exist to make it impossible.
 | L4 | System test on separate cloud machines | Ephemeral cloud environment | Every merge to main, and nightly |
 | L5 | Soak and fault injection: kill, disk full, clock skew, partition | Ephemeral cloud environment | Nightly |
 | L6 | Physical: printer, scanner, wiring, isolation | People, with a checklist | Per hardware change |
+
+**L4 is unproven.** No cloud run exists yet. The offline gate cannot prove
+an L4 behaviour, so it neither requires nor promotes an L4 acceptance id
+(today AT-20 and AT-21), and says so on each run that works out the required
+ids. A task that owns one can merge with it unproven. Until a cloud run
+exists and passes, no L4 id may be reported as passing, in any document or
+status. `tools/plan.py cloud` lists the ids such a run has to prove; the L4
+row above says what is intended, not what happens today.
 
 A defect found at a higher level than it could have been caught is fixed
 twice: once in the code, once by adding the lower-level test that would
