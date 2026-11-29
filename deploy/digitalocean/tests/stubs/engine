@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Stands in for podman in test_scripts.py. Runs nothing, records everything."""
+import json
+import os
+import pathlib
+import signal
+import sys
+
+argv = sys.argv[1:]
+with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"program": "engine", "argv": argv,
+                          "token_in_env": "DIGITALOCEAN_TOKEN" in os.environ}) + "\n")
+
+image = next(i for i, a in enumerate(argv) if a.startswith("ghcr.io/opentofu/opentofu@"))
+step = argv[image + 1]
+work = pathlib.Path(argv[argv.index("-v") + 1].split(":")[0])
+failing = os.environ.get("STUB_FAIL", "").split(",")
+
+if step == os.environ.get("STUB_HOLD_STEP"):
+    # Listen for signals again, as the real engine does, then say the step is
+    # running and stay until told to finish.
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.SIG_DFL)
+    ready, go = (int(fd) for fd in os.environ["STUB_HOLD_FDS"].split(","))
+    os.write(ready, b"running\n")
+    os.read(go, 1)
+    with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
+        log.write(json.dumps({"program": "finished", "argv": [step]}) + "\n")
+
+if step == "apply":
+    (work / "terraform.tfstate").write_text("{}\n")
+elif step == "destroy" and step not in failing:
+    (work / "terraform.tfstate").unlink(missing_ok=True)
+elif step == "output":
+    print(json.dumps({"ipv4": {"value": {
+        "bench": os.environ.get("STUB_ADDRESS", "198.51.100.10"),
+        "high-drop": "198.51.100.20", "low-drop": "198.51.100.30"}}}))
+sys.exit(1 if step in failing else 0)

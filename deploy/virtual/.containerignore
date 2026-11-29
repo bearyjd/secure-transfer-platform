@@ -1,0 +1,3 @@
+# Only appliance.py goes into the stand-in image.
+*
+!appliance.py

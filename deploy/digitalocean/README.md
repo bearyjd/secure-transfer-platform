@@ -1,0 +1,196 @@
+# Virtual test environment on DigitalOcean
+
+A stand-in for the physical hardware and the cloud appliances, to grow as
+services are built. Synthetic data only.
+
+**No live cloud run has been made.** The OpenTofu definition has been
+validated and tested with a mocked provider, the scripts and the reaper with
+offline tests and stand-ins. Treat the first real `up` as a test of this code,
+and check the control panel afterwards.
+
+## What this stands in for
+
+| Droplet | Size | Stands in for | In this slice |
+| --- | --- | --- | --- |
+| bench | s-8vcpu-16gb | CONTROL, SOURCE, clapet, HIGH-GATEWAY, LOW-GATEWAY, as containers on one kernel (profile A) | Runs the [local bench](../virtual/README.md) |
+| HIGH-DROP | s-2vcpu-4gb, Ubuntu 24.04 | The HIGH-DROP appliance | An empty host with its firewall; no receiver exists |
+| LOW-DROP | s-2vcpu-4gb, Ubuntu 24.04 | The LOW-DROP appliance | An empty host with its firewall; no receiver exists |
+
+Each droplet is in its own VPC with its own firewall; what is and is not
+restricted is in [../../infrastructure/README.md](../../infrastructure/README.md).
+
+## What this cannot show
+
+- **Physical reverse communication (AT-23) and alternative network paths
+  (AT-24).** Both are L6: people, on the real equipment.
+- **Timing channels.** The bench's components share a host, its CPU caches and
+  its scheduler. Nothing here limits or measures what leaks that way.
+- **Raspberry Pi 5 hardware.** The droplets are x86-64 virtual machines. ARM64
+  builds, boot, power, storage wear and thermals are not exercised.
+- **Peripherals.** No label printer, scanner or touchscreen.
+- **Cloud administrative separation.** One team and one token manage all three
+  droplets (see TM-34 in the threat model).
+- **Nothing here is L4 evidence yet.** There are no platform services and no
+  L4 suite. A passing run shows that the bench passes on a cloud machine.
+
+## Cost
+
+At list price, billed per second while a droplet exists (at least 60 seconds
+or 0.01 USD each; a month is capped at 672 hours):
+
+| Droplet | Per month | Per hour |
+| --- | ---: | ---: |
+| bench, s-8vcpu-16gb | 96 USD | 0.14286 USD |
+| HIGH-DROP, s-2vcpu-4gb | 24 USD | 0.03571 USD |
+| LOW-DROP, s-2vcpu-4gb | 24 USD | 0.03571 USD |
+| Total | 144 USD | 0.21429 USD |
+
+Two hours is about 0.43 USD; the longest life of 8 hours about 1.71 USD.
+Taxes and bandwidth beyond the allowance are not included. Check current
+prices before relying on these.
+
+- **Powered-off droplets still bill.** Only destroying them stops it.
+- **A spend alert does not cap spending.** It sends a message.
+- **The expiry destroys nothing by itself.** `down.sh`, a one-shot run or the
+  reaper does, and the reaper is not scheduled yet.
+
+## Setup, once
+
+1. Create a **separate DigitalOcean team** used for nothing else. The reaper
+   and the token then cannot reach anything you care about.
+2. In that team, **create one VPC by hand in the region you will use**
+   (`nyc3` unless you pass `--region`) and leave it there. DigitalOcean makes
+   the first VPC of a region its default, and a default VPC cannot be deleted.
+   The definition refuses to run in a region without one, so that no run's own
+   VPC becomes the default.
+3. Set a spend alert for the team.
+4. Create a **custom-scoped token** in that team, with a short expiry. The
+   scopes below follow from what the definition and the reaper do; they have
+   not been checked against a live run. The control panel may add read scopes
+   that these depend on.
+
+   | Resource | Scopes |
+   | --- | --- |
+   | Droplets | `droplet:create`, `droplet:read`, `droplet:delete` |
+   | VPCs | `vpc:create`, `vpc:read`, `vpc:delete` |
+   | Firewalls | `firewall:create`, `firewall:read`, `firewall:update`, `firewall:delete` |
+   | SSH keys | `ssh_key:create`, `ssh_key:read`, `ssh_key:delete` |
+   | Tags | `tag:create`, `tag:read`, `tag:delete` |
+   | Lookups | `regions:read`, `sizes:read`, `image:read`, `actions:read` |
+
+   The reaper alone needs `droplet:read`, `droplet:delete` and `tag:read`.
+5. Put it in the environment of the shell that runs the scripts, as
+   `DIGITALOCEAN_TOKEN`. Do not write it into any file in the repository. One
+   way that keeps it out of the shell history:
+
+   ```sh
+   read -rs DIGITALOCEAN_TOKEN && export DIGITALOCEAN_TOKEN
+   ```
+
+The machine that runs the scripts needs Linux, bash, podman, OpenSSH, git,
+Python 3, GNU date and util-linux. OpenTofu runs from the image pinned in
+`infrastructure/tofu-image.env`.
+
+## Use
+
+```sh
+# Create, test, destroy. Teardown runs whether creation or the test failed.
+deploy/digitalocean/test.sh --one-shot --ttl 2h \
+    --operator-cidr 203.0.113.7/32 --confirm-create
+
+# Or in steps.
+deploy/digitalocean/up.sh --ttl 2h --operator-cidr 203.0.113.7/32 --confirm-create
+deploy/digitalocean/test.sh   --run RUN_ID
+deploy/digitalocean/down.sh   --run RUN_ID
+
+deploy/digitalocean/status.sh                 # local runs and the environment's droplets
+deploy/digitalocean/reap.sh                   # what has expired (deletes nothing)
+deploy/digitalocean/reap.sh --apply           # delete it
+```
+
+Replace `203.0.113.7/32` (a documentation address) with your own public IPv4
+address.
+
+`up.sh` prints the hourly cost, then refuses without `--confirm-create`, a
+`--ttl` between 15m and 8h, a token, and an `--operator-cidr` of /24 or
+narrower. If creation fails part way, it destroys what was created.
+
+`test.sh` copies the committed tree (`git archive HEAD`; uncommitted changes
+are left out) to the bench host and runs the bench and its negative control
+there. With `--run` the environment stays up afterwards.
+
+## Runs, keys and host keys
+
+Each run has a directory, `deploy/digitalocean/.runs/RUN_ID/`, gitignored and
+readable by you only. It holds the OpenTofu state, a copy of the definition as
+it was at creation, and an SSH key pair and host keys made for that run. It is
+removed after a successful destroy. Treat it as secret, and do not delete it
+while the droplets exist (`git clean -x` would).
+
+Host keys are checked from the first connection: each droplet's host key is
+generated locally and installed by cloud-init, so `known_hosts` is written
+before contact and checking is never relaxed. The cost of this is that the
+private host key travels in the droplet's user data. Processes on that droplet
+can read it from the metadata service, and it is kept in the run directory. It
+is used for that run's test machine only.
+
+## When teardown does not happen
+
+A one-shot run destroys its droplets after success, failure, Ctrl-C, SIGTERM
+or a closed terminal (what a teardown says after a closed terminal is in
+`.runs/teardown-RUN_ID.log`). Ctrl-C and these signals do not cut short a
+creation: OpenTofu finishes first, so that it records what it made, and the
+teardown follows. They do not stop a destroy either, whether automatic or by
+`down.sh`.
+
+Teardown cannot happen if the processes are killed with SIGKILL, or the machine
+stops or loses its network, and it fails if DigitalOcean refuses the destroy.
+After any of these, run `status.sh`, then `down.sh --run RUN_ID` or
+`reap.sh --apply`, and look at the control panel.
+
+## The reaper
+
+`reaper.py`, run by `reap.sh`. A dry run unless `--apply` is given.
+
+It deletes a droplet only if the droplet carries `stp-env:NAME` for the chosen
+environment **and** exactly one tag of the form
+`stp-expires:YYYYMMDDTHHMMSSZ` naming a time in the past. A droplet of the
+environment with a missing, malformed or second expiry tag is reported and kept.
+If any page of the listing fails, nothing is deleted. It deletes droplets one
+at a time by id, never by tag.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Done; in a dry run, possibly with droplets it would delete |
+| 1 | Needs a person: a bad expiry, or a listing or deletion failed |
+| 2 | Refused to start: no token, or a bad environment name |
+
+**It does not clean up** VPCs, firewalls, tags, SSH keys, volumes, snapshots,
+reserved addresses or local run directories. After reaping a run that has a run
+directory, `down.sh --run RUN_ID` removes the rest of what that run created.
+Without the directory, remove the leftovers (their names contain
+`ENVIRONMENT-RUN_ID`) in the control panel. Droplets without the environment tag are never touched.
+
+## Tests
+
+```sh
+podman unshare unshare --net \
+    python3 -B -m unittest discover -s deploy/digitalocean/tests   # no network
+infrastructure/check.sh                                            # definition
+```
+
+The first command runs the tests in a network namespace with nothing but
+loopback; plain `python3 -B -m unittest ...` also works, since the tests use a
+fake transport and stand-ins for podman and ssh. The gate does not run any of
+these yet.
+
+## Next slices
+
+1. A virtual scanner: signed labels fed to SOURCE as scanner input.
+2. A virtual printer: print jobs captured and decoded.
+3. A virtual screen: the kiosk front ends in a headless browser.
+4. The platform services as they are built: roles on the bench, receivers on
+   the two DROP droplets, per-role users, and outbound rules narrowed to the
+   architecture's paths.
+5. Fault injection (L5): kill, disk full, clock skew, partition.
+6. The reaper scheduled in CI, with its own token limited to what it needs.

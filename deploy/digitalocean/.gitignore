@@ -1,0 +1,7 @@
+# Run directories hold OpenTofu state and per-run keys. Never commit them.
+.runs/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+__pycache__/
