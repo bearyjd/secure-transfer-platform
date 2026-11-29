@@ -51,7 +51,20 @@ title step is reached is unknown: "unsupported workflow".
 A case judged by a task stage (changes, acceptance, verify, gate), the
 known-good case included, first goes through the title step, which must
 pass and dispatch kind=task with the title's task id; a title step that
-rejects or misreads task titles fails those cases.
+rejects or misreads task titles fails those cases. Then, on a fresh copy of
+the case, the workflow runs from the title step up to its Gate step: every
+step in between that its `if:` enables must pass, the Gate step must be
+enabled and run `scripts/gate.sh <task id> origin/main`, and, for a task
+whose role at BASE is neither lead nor tests, the files under scripts,
+tools, Makefile, acceptance, tasks, clapet and deploy/dev (the gate's own
+files) must be BASE's when Gate starts: one file under each is changed in
+that copy first, and the workflow must have put it back. Otherwise the case
+fails ("never reached Gate", "did not restore") before its stage runs, so
+the stage's direct verdict is credited only when the workflow would reach
+the same Gate on the same gate files.
+
+A cases.toml over MAX_MANIFEST_BYTES (1 MiB) is refused before it is parsed
+and before any scratch copy is made.
 
 Preparing a case never follows a symbolic link: every path the runner
 copies, patches, ratchets (acceptance/passing.txt) or writes in a scratch
@@ -91,6 +104,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -101,6 +115,13 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests/gate-selftest"
 WORKFLOW = ".github/workflows/gate.yml"
 TITLE_STEP = "Task id from the title"
+GATE_STEP = "Gate"
+# The gate's own files, which the workflow restores from BASE before the Gate
+# step for a task whose role is neither lead nor tests (deploy/dev only when
+# BASE has it).
+RESTORED = ("scripts", "tools", "Makefile", "acceptance", "tasks", "clapet", "deploy/dev")
+# cases.toml larger than this is refused before it is parsed.
+MAX_MANIFEST_BYTES = 1 << 20
 
 TASK_STAGES = {"changes", "acceptance", "verify", "gate"}
 STAGES = {"title", "decision-changes"} | TASK_STAGES
@@ -139,11 +160,20 @@ def environment():
 
 def load_cases(fixtures):
     """The cases in FIXTURES/cases.toml, each with its patches resolved under
-    FIXTURES (as case["_patch"][relative path] = absolute path)."""
+    FIXTURES (as case["_patch"][relative path] = absolute path). A manifest
+    over MAX_MANIFEST_BYTES is refused before it is parsed."""
     path = fixtures / "cases.toml"
     try:
-        doc = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        with open(path, "rb") as f:
+            data = f.read(MAX_MANIFEST_BYTES + 1)
+    except OSError as e:
+        raise CaseError(f"cannot read {path}: {e}") from e
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise CaseError(f"{path} is over the size limit of {MAX_MANIFEST_BYTES} bytes; "
+                        "refusing to parse it")
+    try:
+        doc = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         raise CaseError(f"cannot read {path}: {e}") from e
     cases = doc.get("case", [])
     if not isinstance(cases, list) or not cases:
@@ -1045,6 +1075,89 @@ def title_dispatch(case, cwd, env, scratch, task):
                         f"expected kind='task' id={task!r}")
 
 
+def task_role(cwd, env, base, task):
+    text = git(cwd, env, "show", f"{base}:tasks/tasks.toml").stdout
+    try:
+        roles = [t.get("role") for t in tomllib.loads(text).get("task", []) if t.get("id") == task]
+    except tomllib.TOMLDecodeError as e:
+        raise CaseError(f"tasks/tasks.toml at BASE: {e}") from e
+    if len(roles) != 1 or not isinstance(roles[0], str):
+        raise CaseError(f"tasks/tasks.toml at BASE does not give {task} exactly one role")
+    return roles[0]
+
+
+def probe_restored(cwd, env, base):
+    """Change, in the working tree, one file BASE tracks under each path the
+    workflow restores: {file: BASE's blob id}. The workflow must put every
+    one back before Gate."""
+    probes = {}
+    for path in RESTORED:
+        listed = [ln for ln in git(cwd, env, "ls-tree", "-r", base, "--", path).stdout.splitlines() if ln]
+        blobs = [ln for ln in listed if ln.split()[1] == "blob" and ln.split()[0] != "120000"]
+        if not blobs:
+            if path == "deploy/dev" and not listed:
+                continue  # the workflow restores it only when BASE has it
+            raise CaseError(f"BASE has no file under {path} for the self-test to probe")
+        meta, rel = blobs[0].split("\t", 1)
+        f = inside(cwd, rel, "probing the BASE restoration")
+        with open(f, "ab") as fh:
+            fh.write(b"\ngate-selftest probe: the workflow must restore this file from BASE\n")
+        probes[rel] = meta.split()[2]
+    return probes
+
+
+def gate_reached(case, cwd, base, env, scratch, task):
+    """On this copy of the case (a fresh one, which it changes), run the
+    workflow as the runner would for a task title, from the title step up
+    to the Gate step, and raise unless the Gate step runs, runs
+    scripts/gate.sh with the title's task id and BASE, and, for a task whose
+    role is neither lead nor tests, every file under the paths the workflow
+    restores is BASE's when Gate starts. Only then does the gate verdict the
+    self-test gets by running that script directly stand for the workflow's."""
+    _text, steps, at = read_workflow(case, cwd)
+    names = [s.get("name") for s in steps]
+    if names.count(GATE_STEP) != 1 or names.index(GATE_STEP) < at:
+        raise CaseError(f"{WORKFLOW}: expected exactly one step named {GATE_STEP!r} after "
+                        f"step {TITLE_STEP!r}; the workflow never reached Gate")
+    gate = names.index(GATE_STEP)
+    role = task_role(cwd, env, base, task)
+    probes = {} if role in ("lead", "tests") else probe_restored(cwd, env, base)
+    ctx = event_context(case)
+    status, output = run_step(steps[at], ctx, cwd, env, scratch)
+    if status != 0:
+        raise CaseError(f"the title step rejected the task title {case['title']!r} (exit {status}); "
+                        f"the workflow never reached Gate:\n{tail(output)}")
+    for i in range(at + 1, gate):
+        s = steps[i]
+        if not condition(step_name(steps, i), s.get("if"), ctx):
+            continue
+        runnable(s, step_name(steps, i))
+        status, output = run_step(s, ctx, cwd, env, scratch)
+        if status != 0:
+            raise CaseError(f"{step_name(steps, i)} exited {status} for {case['title']!r}; "
+                            f"the workflow never reached Gate:\n{tail(output)}")
+    g = steps[gate]
+    if not condition(f"step {GATE_STEP!r}", g.get("if"), ctx):
+        raise CaseError(f"step {GATE_STEP!r} does not run (if: {g.get('if')}) for {case['title']!r}; "
+                        "the workflow never reached Gate")
+    runnable(g, f"step {GATE_STEP!r}")
+    if g["env"]:
+        raise unsupported(f"step {GATE_STEP!r} has env")
+    try:
+        argv = shlex.split(expand(g["run"], ctx))
+    except ValueError as e:
+        raise CaseError(f"step {GATE_STEP!r}: cannot read its run script: {e}") from e
+    if argv != ["scripts/gate.sh", task, "origin/main"]:
+        raise CaseError(f"step {GATE_STEP!r} runs {argv!r}, not scripts/gate.sh {task} origin/main; "
+                        "the gate verdict the self-test gets is not the workflow's")
+    for rel, want in probes.items():
+        got = git(cwd, env, "hash-object", "--", rel).stdout.strip()
+        if got != want:
+            raise CaseError(f"the workflow did not restore {rel} from BASE before Gate (role {role}); "
+                            "the Gate step would judge the change with the change's own gate files")
+    return role
+
+
 def stage_workflow(case, cwd, base, env, scratch, decision, fresh=None):
     text, steps, at = read_workflow(case, cwd)
     if not decision:
@@ -1164,17 +1277,27 @@ def run_case(case, files, workdir, env, alter=None, dispatch_only=False):
     m = re.match(r"(T-[0-9]{3}): ", case["title"])
     task = m.group(1) if m else None
     check_pre(case, cwd, base, task, env)
+
+    def fresh(d):
+        # Another copy of the case under d, broken as this one was.
+        got = prepare(case, files, d, env)
+        if alter:
+            alter(got[0])
+        return got
     if case["expect"]["stage"] in TASK_STAGES:
         if not task:
             raise CaseError(f"stage {case['expect']['stage']} needs a task id at the start of the title")
         title_dispatch(case, cwd, env, scratch, task)
+        # On a fresh copy: the probe changes the gate's own files there.
+        probe_cwd, probe_base = fresh(scratch / "gate-probe")
+        if probe_base != base:
+            raise CaseError("the probe copy has another BASE")
+        role = gate_reached(case, probe_cwd, base, env, scratch / "gate-probe", task)
         if dispatch_only:
-            return "PASS", f"the title step dispatched {case['title']!r} as kind=task id={task}"
+            return "PASS", (f"the title step dispatched {case['title']!r} as kind=task id={task}; "
+                            f"the workflow reached Gate with BASE's gate files (role {role})")
     elif dispatch_only:
         raise CaseError(f"case {case['name']} is not judged by a task stage; nothing to dispatch")
-
-    def fresh(d):
-        return prepare(case, files, d, env)
     status, output = run_stage(case, cwd, base, task, env, scratch, fresh)
     problems = judge(case, status, output)
     pending = case["expect"].get("pending")

@@ -8,15 +8,19 @@ as a fixture getting its verdict, and requires the runner to fail the case
 (or reject the manifest) with the stated reason. Controls run the same
 cases unbroken and require them to pass, so a failure cannot come from
 something else. Only the title and decision stages run here, the title
-step's dispatch of the known-good task case (run_case(dispatch_only=True)),
-manifest validation, and case preparation with symbolic links planted in
+step's dispatch of the known-good task case and the workflow's way from
+there to its Gate step with BASE's gate files restored
+(run_case(dispatch_only=True)), manifest validation (the size limit
+included), and case preparation with symbolic links planted in
 the scratch copy (a sentinel outside it must stay unchanged): nothing needs
 the toolchain image or the network.
 
 Exits 0 only if every check holds.
 """
 
+import contextlib
 import importlib.util
+import io
 import os
 import pathlib
 import shutil
@@ -55,6 +59,8 @@ EARLIER_FAILING_STEP = '''      - name: Unrelated earlier step
 FETCH_DEPTH = "          fetch-depth: 0\n"
 TASK_KIND = '          echo "kind=task" >> "$GITHUB_OUTPUT"\n'
 TASK_ID = '          echo "id=$id" >> "$GITHUB_OUTPUT"\n'
+GATE_IF = "      - name: Gate\n        if: steps.task.outputs.kind == 'task'\n"
+RESTORE = '            git checkout "$BASE" -- scripts tools Makefile acceptance tasks clapet\n'
 
 
 def load_runner():
@@ -142,7 +148,16 @@ CHECKS = [
     # The known-good case is judged by the gate stage, so here it runs only
     # as far as the title step's dispatch (no toolchain image needed).
     ("control: known-good task title dispatched as T-060", "known-good", None,
-     "PASS", "kind=task id=T-060"),
+     "PASS", "kind=task id=T-060; the workflow reached Gate with BASE's gate files (role implementer)"),
+    ("Gate step disabled (if: false)",
+     "known-good", workflow_edit(GATE_IF, "      - name: Gate\n        if: false\n"),
+     "FAIL", "never reached Gate"),
+    ("implementer BASE restoration removed",
+     "known-good", workflow_edit(RESTORE, "            true\n"),
+     "FAIL", "did not restore"),
+    ("implementer BASE restoration leaves out clapet",
+     "known-good", workflow_edit(RESTORE, RESTORE.replace(" clapet", "")),
+     "FAIL", "did not restore clapet/"),
     ("title step rejects every task title",
      "known-good", workflow_edit(TASK_KIND, "          exit 1\n"),
      "FAIL", "rejected the task title"),
@@ -283,7 +298,39 @@ def manifest_checks(gs, workdir):
         except gs.CaseError as e:
             ok = "is blank" in str(e)
             results.append((f"manifest with {label} expected line", ok, str(e).splitlines()[-1].strip()))
+    results.append(oversized_manifest(gs, workdir, text))
     return results
+
+
+def oversized_manifest(gs, workdir, text):
+    """A cases.toml over the size limit must be refused with the size error,
+    before it is parsed (the padding is not valid TOML, so a parse would
+    report that instead) and before any scratch copy is made (mkdtemp is
+    never called)."""
+    label = "manifest over the size limit"
+    d = workdir / "fixtures-oversized"
+    shutil.copytree(gs.FIXTURES, d)
+    pad = "= not toml\n" * (gs.MAX_MANIFEST_BYTES // 11 + 1)
+    (d / "cases.toml").write_text(text + pad, encoding="utf-8")
+    made = []
+
+    class NoScratch:
+        @staticmethod
+        def mkdtemp(*a, **kw):
+            made.append(a or kw)
+            raise AssertionError("a scratch directory was made for an oversized manifest")
+    real, gs.tempfile = gs.tempfile, NoScratch
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            status = gs.main(["gate-selftest", "--fixtures", str(d)])
+    except AssertionError as e:
+        return label, False, str(e)
+    finally:
+        gs.tempfile = real
+    said = out.getvalue().strip()
+    ok = status == 1 and not made and "over the size limit" in said
+    return label, ok, f"runner exited {status}: {said.splitlines()[-1] if said else ''}"
 
 
 def main():
