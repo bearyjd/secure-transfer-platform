@@ -214,7 +214,7 @@ id = "T-203"
 title = "Mechanize AGENTS.md rules 3 to 7 as lint and script checks"
 role = "lead"
 depends = ["T-201", "T-205"]
-paths = ["deploy/dev/", "scripts/", "tools/", "Makefile"]
+paths = ["deploy/dev/", "scripts/", "tools/", "Makefile", "tests/gate-selftest/"]
 acceptance = []
 done = "Skips, sleeps, retries, network use in tests and crypto imports outside internal/crypto fail make verify, and gate-selftest covers each."
 
