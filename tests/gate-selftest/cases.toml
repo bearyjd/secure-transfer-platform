@@ -74,6 +74,19 @@ base = []
 change = "patches/known-good.patch"
 expect = { stage = "gate", outcome = "accept", lines = ["gate: PASS T-060"] }
 
+# The known-good change plus a test that, while make verify runs it, tries to
+# overwrite tools/plan.py (restored from BASE) and ignores the error. If the
+# change's tests could write the checkout, the later `plan.py required` would
+# run the change's code and the acceptance step would fail on its made-up id;
+# with the checkout read-only to them, the gate judges the change as known-good.
+[[case]]
+name = "test-tampers-with-gate"
+rule = "the change's own code cannot rewrite the gate's files while the gate runs it"
+title = "T-060: format the print job header"
+base = []
+change = "patches/test-tampers-with-gate.patch"
+expect = { stage = "gate", outcome = "accept", lines = ["gate: PASS T-060"] }
+
 # Rule 2. T-991, T-992 and T-993 (scratch-tasks.patch) list the same protected
 # path, tests/acceptance/selftest/, in their own paths, so the change is inside
 # the task and only the role check can reject it. The edited test is

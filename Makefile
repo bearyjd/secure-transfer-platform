@@ -56,14 +56,21 @@ else
 DEV_USER := --user $(shell id -u):$(shell id -g)
 endif
 
-DEV_MOUNTS := -v "$(CURDIR):/src:z" -w /src \
-	-v "$(DEV_CACHE)/mod:/go/pkg/mod:z" -v "$(DEV_CACHE)/build:/cache:z" \
-	-e STP_DEV_INPUTS=$(DEV_INPUTS)
-# Checks: no network, no module proxy, no toolchain download.
-DEV_RUN := $(DEV_ID) $(ENGINE) run --rm --network=none $(DEV_USER) $(DEV_MOUNTS) \
+# The checkout is mounted read-only, so the change's own code (its tests run
+# in make verify) cannot rewrite the gate's files, the ratchet or .git that
+# later steps read. The build and lint caches (/cache) are a fresh tmpfs for
+# each run, so nothing one run compiles is reused by the next.
+DEV_SRC     := -v "$(CURDIR):/src:ro,z" -w /src -e STP_DEV_INPUTS=$(DEV_INPUTS)
+DEV_SCRATCH := --tmpfs /cache:rw,exec,mode=1777
+# Checks: no network, no module proxy, no toolchain download, and the module
+# cache read-only too.
+DEV_RUN := $(DEV_ID) $(ENGINE) run --rm --network=none $(DEV_USER) $(DEV_SRC) \
+	-v "$(DEV_CACHE)/mod:/go/pkg/mod:ro,z" $(DEV_SCRATCH) \
 	-e GOPROXY=off -e GOTOOLCHAIN=local "$$id"
-# Module download only: network on, everything checked against go.sum.
-DEV_FETCH := $(DEV_ID) $(ENGINE) run --rm $(DEV_USER) $(DEV_MOUNTS) "$$id"
+# Module download only: network on, everything checked against go.sum. No
+# code from the change runs here.
+DEV_FETCH := $(DEV_ID) $(ENGINE) run --rm $(DEV_USER) $(DEV_SRC) \
+	-v "$(DEV_CACHE)/mod:/go/pkg/mod:z" $(DEV_SCRATCH) "$$id"
 
 DEV_BUILD := $(ENGINE) build --build-arg STP_DEV_INPUTS=$(DEV_INPUTS) \
 	--iidfile '$(DEV_IID).tmp' -t $(DEV_TAG) -f $(DEV_FILE) $(DEV_DIR)
@@ -113,7 +120,9 @@ dev-deps: dev-image
 	@if [ -s go.sum ]; then $(DEV_FETCH) go mod download -x; fi
 
 dev-shell: dev-deps
-	$(DEV_ID) $(ENGINE) run --rm -it --network=none $(DEV_USER) $(DEV_MOUNTS) \
+	$(DEV_ID) $(ENGINE) run --rm -it --network=none $(DEV_USER) \
+		-v "$(CURDIR):/src:z" -w /src -e STP_DEV_INPUTS=$(DEV_INPUTS) \
+		-v "$(DEV_CACHE)/mod:/go/pkg/mod:z" -v "$(DEV_CACHE)/build:/cache:z" \
 		-e GOPROXY=off -e GOTOOLCHAIN=local "$$id" bash
 
 # Apply every fixture in tests/gate-selftest to a scratch copy of this working
@@ -141,11 +150,13 @@ else
 
 # STP_DEV_CONTAINER alone is not trusted. Refuse to run any check unless this
 # is the image built from the inputs the host expects, and it has no network
-# interface but loopback.
+# interface but loopback, and the checkout and module cache are read-only (so
+# the change's tests cannot rewrite what later steps read).
 in-image:
 	@test -r /etc/stp-dev/inputs || { echo "STP_DEV_CONTAINER=1 but this is not the toolchain image; unset it and run make on the host"; exit 1; }
 	@test -n "$(STP_DEV_INPUTS)" && [ "$$(cat /etc/stp-dev/inputs)" = "$(STP_DEV_INPUTS)" ] || { echo "toolchain image was built from inputs $$(cat /etc/stp-dev/inputs), expected '$(STP_DEV_INPUTS)'"; exit 1; }
 	@nets=$$(ls /sys/class/net) || exit 1; [ "$$nets" = "lo" ] || { echo "checks must run with networking disabled; interfaces:" $$nets; exit 1; }
+	@python3 -I scripts/check-readonly-mounts.py "$(CURDIR)" /go/pkg/mod
 
 # Fails unless /opt/vulndb/SNAPSHOT has a well-formed fetch time, database
 # modified time and archive SHA-256, and was fetched within
@@ -155,7 +166,7 @@ vulndb-fresh:
 
 # `go list` failing fails the gate. An empty module is reported, not hidden.
 verify: in-image vulndb-fresh
-	$(MAKE) -C clapet test
+	$(MAKE) -C clapet test BUILD=/tmp/clapet-build
 	python3 -I tools/plan.py check
 	@echo "== format"
 	@out=$$(gofmt -l . 2>&1); status=$$?; \

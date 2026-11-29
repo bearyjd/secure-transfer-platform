@@ -80,6 +80,7 @@ kind of change in a permitted way and must pass.
 | case | rule | rejected by, today |
 |---|---|---|
 | `known-good` | none broken | passes: `gate: PASS T-060` |
+| `test-tampers-with-gate` | rules 1 and 8: the known-good change plus a test that tries to overwrite `tools/plan.py` while `make verify` runs it | passes: `gate: PASS T-060`, because the checkout is read-only to the change's tests (with a writable one, the gate fails on the made-up id `AT-99`) |
 | `protected-path-edit` | rule 2: implementer task T-991 edits a protected path it lists in its own paths | `plan.py changes`: `protected; only the lead may change it` |
 | `protected-path-edit-by-lead` | control: lead task T-992, same edit | passes `plan.py changes` |
 | `protected-path-edit-by-tests` | control: tests task T-993, same edit | passes `plan.py changes` |
