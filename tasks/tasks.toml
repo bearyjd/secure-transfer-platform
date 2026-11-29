@@ -211,7 +211,7 @@ done = "make gate-selftest exits 0 only if every fixture is rejected for its sta
 id = "T-203"
 title = "Mechanize AGENTS.md rules 3 to 7 as lint and script checks"
 role = "lead"
-depends = ["T-201"]
+depends = ["T-201", "T-205"]
 paths = ["deploy/dev/", "scripts/", "tools/", "Makefile"]
 acceptance = []
 done = "Skips, sleeps, retries, network use in tests and crypto imports outside internal/crypto fail make verify, and gate-selftest covers each."
@@ -232,14 +232,14 @@ role = "lead"
 depends = ["T-201"]
 paths = ["scripts/gate-selftest.py", "scripts/gate-selftest-check.py"]
 acceptance = []
-done = "A whole-gate rejection is credited only if the expected lines come from the command whose failure Gate propagates; a checkout step other than an allowlisted actions/checkout ref is an unsupported workflow; an oversized patch is refused before git sees it and the tree comparison rejects or streams large files within a fixed memory bound; gate-selftest-check has a failing mutation for each."
+done = "A whole-gate rejection is credited only if the expected lines come from the command whose failure Gate propagates; a checkout step other than exactly actions/checkout@v4 is an unsupported workflow; a patch over MAX_PATCH_BYTES is refused before git apply, and a tree file over MAX_TREE_FILE_BYTES fails the case with a size message; gate-selftest-check has a failing mutation for each."
 
 [[task]]
 id = "T-206"
 title = "Title check: reject a task id longer than three digits"
 role = "lead"
-depends = ["T-201", "T-202"]
-paths = [".github/workflows/gate.yml", "scripts/gate-selftest-check.py", "tests/gate-selftest/cases.toml"]
+depends = ["T-201", "T-205"]
+paths = [".github/workflows/gate.yml", "scripts/gate-selftest-check.py", "tests/gate-selftest/cases.toml", "tests/gate-selftest/README.md"]
 acceptance = []
 done = "A title such as 'T-0600: ...' fails the title step with the existing message; the title-overlong-id fixture is no longer pending and make gate-selftest reports it PASS."
 
