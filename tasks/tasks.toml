@@ -226,6 +226,24 @@ acceptance = []
 done = "A hidden harness playbook runs validate_playbooks and gate-selftest and ends pass or fail; CI runs validate_playbooks on every change to .paseo/."
 
 [[task]]
+id = "T-205"
+title = "gate-selftest hardening: rejection attribution, checkout ref allowlist, input size limits"
+role = "lead"
+depends = ["T-201"]
+paths = ["scripts/gate-selftest.py", "scripts/gate-selftest-check.py"]
+acceptance = []
+done = "A whole-gate rejection is credited only if the expected lines come from the command whose failure Gate propagates; a checkout step other than an allowlisted actions/checkout ref is an unsupported workflow; an oversized patch is refused before git sees it and the tree comparison rejects or streams large files within a fixed memory bound; gate-selftest-check has a failing mutation for each."
+
+[[task]]
+id = "T-206"
+title = "Title check: reject a task id longer than three digits"
+role = "lead"
+depends = ["T-201", "T-202"]
+paths = [".github/workflows/gate.yml", "scripts/gate-selftest-check.py", "tests/gate-selftest/cases.toml"]
+acceptance = []
+done = "A title such as 'T-0600: ...' fails the title step with the existing message; the title-overlong-id fixture is no longer pending and make gate-selftest reports it PASS."
+
+[[task]]
 id = "T-210"
 title = "Red-first check: new tests must fail on base and pass on the branch"
 role = "lead"
