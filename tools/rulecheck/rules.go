@@ -142,7 +142,11 @@ func testMainFindings(info *types.Info, f *ast.File, report reporter) {
 			continue
 		}
 		params := fn.Type.Params.List
-		if len(params) != 1 || types.ExprString(params[0].Type) != "*testing.M" {
+		if len(params) != 1 {
+			continue
+		}
+		// By its type, whatever name testing is imported under.
+		if t := info.TypeOf(params[0].Type); t == nil || t.String() != "*testing.M" {
 			continue
 		}
 		var m types.Object

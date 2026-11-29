@@ -180,6 +180,15 @@ func TestTestMain(t *testing.T) {
 	}
 }
 
+func TestTestMainUnderAnotherName(t *testing.T) {
+	wantLines(t, lintLines(t, map[string]string{
+		"go.mod":      goMod,
+		"m/m_test.go": "package m\n\nimport tt \"testing\"\n\nfunc TestMain(m *tt.M) {}\n",
+	}), []string{
+		"m/m_test.go:5: test-skip: TestMain never runs the tests; a test that cannot run must fail, not skip",
+	})
+}
+
 func TestLintChecksHelpers(t *testing.T) {
 	got := lintLines(t, map[string]string{
 		"go.mod": goMod,
