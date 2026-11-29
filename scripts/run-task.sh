@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 task="${1:?usage: run-task.sh TASK_ID}"
 provider="${PROVIDER:?set PROVIDER to a Paseo provider, for example claude/<model> or codex/<model>}"
 
-python3 tools/plan.py check >/dev/null
-brief="$(python3 tools/plan.py prompt "$task")"
+python3 -I tools/plan.py check >/dev/null
+brief="$(python3 -I tools/plan.py prompt "$task")"
 
 exec paseo run --provider "$provider" --worktree "task-${task}" "$brief"

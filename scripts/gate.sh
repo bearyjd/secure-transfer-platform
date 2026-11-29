@@ -10,16 +10,16 @@ task="${1:?usage: gate.sh TASK_ID BASE_REF}"
 base="${2:?usage: gate.sh TASK_ID BASE_REF}"
 
 echo "== plan is consistent"
-python3 tools/plan.py check
+python3 -I tools/plan.py check
 
 echo "== change stays inside the task"
-python3 tools/plan.py changes "$task" "$base"
+python3 -I tools/plan.py changes "$task" "$base"
 
 echo "== verify"
 make verify
 
 echo "== acceptance tests that must pass: everything already passing, plus this task's own"
-ids="$(python3 tools/plan.py required "$task")"
+ids="$(python3 -I tools/plan.py required "$task")"
 make verify-acceptance IDS="$ids"
 
 echo "== repeat changed tests to catch flakes"
