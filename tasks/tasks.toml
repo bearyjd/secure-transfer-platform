@@ -314,3 +314,12 @@ depends = ["T-231"]
 paths = [".paseo/plugins/playbooks/", "scripts/", "tools/", "docs/PROCESS.md"]
 acceptance = []
 done = "Each run records attempts per task, flake count, mutation score and escapes; escape_fix adds the lower-level test before the fix."
+
+[[task]]
+id = "T-250"
+title = "Dependency updates by Renovate: Go modules only"
+role = "human"
+depends = []
+paths = ["renovate.json", "go.mod", "go.sum"]
+acceptance = []
+done = "Renovate opens Go module updates titled 'T-250: ...'; a human merges each one only after its gate passes. Container images and GitHub Actions stay manual."
