@@ -72,7 +72,7 @@ The gate requires the union of three sets, minus every L4 and L6 id
 
 - the ids in `acceptance/passing.txt`;
 - the acceptance ids of every task merged on `origin/main`, that is, every
-  task with a commit subject there that starts with its id and a colon;
+  task with a commit subject there that starts with its id;
 - the task's own ids.
 
 Main should never quietly lose a behaviour it had.
@@ -85,10 +85,12 @@ What this depends on:
 
 - If git cannot say what is merged (no `origin/main`, a git error, a shallow
   clone), the gate fails.
-- A merged task whose commit subject does not start `T-NNN: ` is not seen,
-  and its tests are not required. The CI title check does not insist on the
-  colon, so whoever merges must keep it.
-- Any commit on `origin/main` with that prefix counts. Merging a partial
+- A merged task whose commit subject does not start with its id is not seen,
+  and its tests are not required. The CI title check reads the pull request
+  title, not the subject that lands, so whoever merges must keep the id at
+  the start.
+- Any commit on `origin/main` that starts with a task id counts, with or
+  without a colon, as the CI title check accepts both. Merging a partial
   change or a request under a task's id makes all its tests required of
   every later change. Use a decision id, or finish the task.
 - A local run reads the `origin/main` it has. A stale one requires less; one
@@ -197,9 +199,11 @@ How the pieces of this process map onto a playbook run:
 - **Isolation.** `task` runs in its own git worktree off `origin/main`.
 - **A person approves** before any pull request is opened. Remove the
   `approve` step from `task.yaml` once you trust the gate and review.
-- **Done is read from git.** A task counts as merged when a commit subject
-  on `origin/main` starts with its id, so merge pull requests by squash with
-  the task id as the title.
+- **Done is read from git.** A task counts as done, so that the tasks
+  depending on it are ready, when a commit subject on `origin/main` starts
+  `T-NNN: ` (id, colon, space). Merge pull requests by squash with such a
+  title and keep it as the subject. The ratchet (section 5) is wider: any
+  subject starting with the id.
 
 To start: install and pin the plugin, commit the folder, ask any agent to
 call `validate_playbooks`, then start `task` with a task id from the

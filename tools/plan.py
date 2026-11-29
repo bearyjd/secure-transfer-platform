@@ -34,6 +34,13 @@ OFFLINE_UNPROVABLE = {CLOUD_LEVEL, "L6"}
 # touch only these paths. Anything else is a task's work and needs a task id.
 DECISION_PATHS = ("docs/DECISIONS.md", "docs/adr/", "docs/requests/")
 
+# Merged tasks, read from commit subjects. A task is done, so that tasks
+# depending on it are ready, only when a subject starts "T-NNN: ". The ratchet
+# counts every subject the CI title step accepts, colon or not: it errs towards
+# requiring more.
+DONE_SUBJECT = r"(T-[0-9]{3}): "
+RATCHET_SUBJECT = r"(T-[0-9]{3})"
+
 # One requirement as go writes it: a module path, whose first element holds a
 # dot (no go.mod verb does), and a version.
 REQUIREMENT = (r"[A-Za-z0-9-]+\.[A-Za-z0-9.-]*(?:/[A-Za-z0-9._~+-]+)*[ \t]+"
@@ -150,17 +157,17 @@ def history(*args):
     return out.stdout
 
 
-def merged():
-    """Task ids that have landed: commit subjects on origin/main starting 'T-NNN: '.
-    Exits 1 without origin/main, on a git error, or in a shallow clone, whose
-    log stops short without saying so."""
+def merged(subject=DONE_SUBJECT):
+    """Task ids that have landed: commit subjects on origin/main starting as
+    `subject` says. Exits 1 without origin/main, on a git error, or in a
+    shallow clone, whose log stops short without saying so."""
     if history("rev-parse", "--is-shallow-repository").strip() != "false":
         print("plan: shallow repository: cannot tell which tasks are merged; fetch the full history",
               file=sys.stderr)
         sys.exit(1)
     # The full ref name, so a local branch or tag called origin/main cannot stand in.
     out = history("log", "--format=%s", "refs/remotes/origin/main", "--")
-    return {m.group(1) for line in out.splitlines() if (m := re.match(r"(T-[0-9]{3}): ", line))}
+    return {m.group(1) for line in out.splitlines() if (m := re.match(subject, line))}
 
 
 def ready(from_git=False):
@@ -360,8 +367,8 @@ def unproven(tests):
 
 
 def required(task_id):
-    """The ratchet: the ids in acceptance/passing.txt, those of every task merged
-    on origin/main, and this task's own. Tests owned by unmerged tasks are allowed
+    """The ratchet: the ids in acceptance/passing.txt, those of every task with a
+    commit subject on origin/main starting with its id, and this task's own. Tests owned by unmerged tasks are allowed
     to fail. L4 tests need a cloud run and L6 tests a person: neither is required.
     Prints the ids and nothing else, on either stream, so that a caller that
     joins the two still reads only ids; check says what is left unproven."""
@@ -370,7 +377,7 @@ def required(task_id):
     if not t:
         print(f"plan: no task {task_id}", file=sys.stderr)
         return 1
-    landed = merged()
+    landed = merged(RATCHET_SUBJECT)
     ratchet = set(passing()) | {a for x in tasks if x["id"] in landed for a in x["acceptance"]}
     ids = sorted((ratchet | set(t["acceptance"])) - offline_unprovable(tests))
     print(" ".join(ids))

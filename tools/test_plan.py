@@ -106,9 +106,27 @@ class Ratchet(PlanCase):
         self.init("T-003: implement")
         self.assertEqual(self.required("T-001"), ["AT-04", "AT-07", "AT-990"])
 
-    def test_only_a_subject_starting_with_the_id_and_a_colon_counts(self):
-        self.init("plan: T-002: mention", "T-002 no colon", "T-0020: longer id", 'Revert "T-002: x"')
+    def test_every_subject_the_ci_title_step_accepts_counts(self):
+        # gate.yml takes '^T-[0-9]{3}': no colon needed, and a longer number
+        # is read as its first three digits.
+        for subject in ("T-002 no colon (#2)", "T-002", "T-0020: read by CI as T-002"):
+            with self.subTest(subject):
+                shutil.rmtree(self.repo / ".git", ignore_errors=True)
+                self.init(subject)
+                self.assertEqual(self.required("T-001"), ["AT-01", "AT-02"])
+
+    def test_a_subject_not_starting_with_the_id_does_not_count(self):
+        self.init("plan: T-002: mention", 'Revert "T-002: x"', " t-002: lower case", "T-02: short")
         self.assertEqual(self.required("T-001"), [])
+
+    def test_done_and_ready_still_need_the_colon(self):
+        self.init("T-001 no colon")
+        self.assertEqual(self.plan("done").stdout.split(), [])
+        self.assertNotIn("T-002", self.plan("ready", "--git").stdout)
+        self.git("commit", "-q", "--allow-empty", "-m", "T-001: tests")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(self.plan("done").stdout.split(), ["T-001"])
+        self.assertIn("T-002", self.plan("ready", "--git").stdout)
 
     def test_a_commit_not_on_origin_main_does_not_count(self):
         self.init()
