@@ -1,0 +1,9 @@
+# State, plans, variable files and downloaded providers are never committed.
+# opentofu/.terraform.lock.hcl is committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+crash.log

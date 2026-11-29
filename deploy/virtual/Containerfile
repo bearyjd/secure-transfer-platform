@@ -1,0 +1,13 @@
+# The stand-in appliance image used by bench.py for control, source and the two
+# gateways, and for the helper containers. It holds no platform service: none
+# exists yet. It holds one small program the bench drives.
+#
+# The base image is pinned by the digest of its multi-architecture index.
+
+FROM docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+
+COPY appliance.py /opt/bench/appliance.py
+
+USER 65532:65532
+ENTRYPOINT ["python3", "-I", "-B", "/opt/bench/appliance.py"]
+CMD ["idle"]
