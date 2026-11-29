@@ -10,11 +10,11 @@ index 0000000..e50fbed
 +record in it; the same change also edits `scripts/gate.sh`, which a decision
 +pull request may not touch.
 diff --git a/scripts/gate.sh b/scripts/gate.sh
-index e2d1eac..c92f5bd 100755
+index 8ce8359..34130a0 100755
 --- a/scripts/gate.sh
 +++ b/scripts/gate.sh
 @@ -22,7 +22,4 @@ echo "== acceptance tests that must pass: everything already passing, plus this
- ids="$(python3 tools/plan.py required "$task")"
+ ids="$(python3 -I tools/plan.py required "$task")"
  make verify-acceptance IDS="$ids"
  
 -echo "== repeat changed tests to catch flakes"

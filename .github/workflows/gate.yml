@@ -5,6 +5,11 @@
 # or with a decision id, for example "D-27: ...", for a change that touches
 # only decision records (see DECISION_PATHS in tools/plan.py).
 # Not yet exercised on GitHub; treat the first run as a test of this file.
+#
+# Base files are put back with git restore, which also removes files the pull
+# request added under those paths. The python3 calls in this file and in
+# scripts/gate.sh run with -I, so a module the pull request adds (a
+# tomllib.py at the root, say) is not imported before the standard library.
 name: gate
 permissions:
   contents: read
@@ -39,21 +44,21 @@ jobs:
         env:
           BASE: origin/${{ github.base_ref }}
         run: |
-          git checkout "$BASE" -- tools
-          python3 tools/plan.py decision-changes "$BASE"
+          git restore --source="$BASE" --staged --worktree -- tools
+          python3 -I tools/plan.py decision-changes "$BASE"
       - name: Use the base branch's gate unless this is a lead or tests task
         if: steps.task.outputs.kind == 'task'
         env:
           TASK: ${{ steps.task.outputs.id }}
           BASE: origin/${{ github.base_ref }}
         run: |
-          role="$(git show "$BASE:tasks/tasks.toml" | python3 -c "import sys,tomllib; d=tomllib.loads(sys.stdin.read()); print(next(t['role'] for t in d['task'] if t['id']=='$TASK'))")"
+          role="$(git show "$BASE:tasks/tasks.toml" | python3 -I -c "import sys,tomllib; d=tomllib.loads(sys.stdin.read()); print(next(t['role'] for t in d['task'] if t['id']=='$TASK'))")"
           echo "role: $role"
           if [ "$role" != "lead" ] && [ "$role" != "tests" ]; then
-            git checkout "$BASE" -- scripts tools Makefile acceptance tasks clapet
+            git restore --source="$BASE" --staged --worktree -- scripts tools Makefile acceptance tasks clapet
             # The toolchain image and lint configuration judge the change too.
             if git cat-file -e "$BASE:deploy/dev"; then
-              git checkout "$BASE" -- deploy/dev
+              git restore --source="$BASE" --staged --worktree -- deploy/dev
             fi
           fi
       # make verify builds the pinned toolchain image (deploy/dev/Containerfile)

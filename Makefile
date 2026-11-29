@@ -156,7 +156,7 @@ vulndb-fresh:
 # `go list` failing fails the gate. An empty module is reported, not hidden.
 verify: in-image vulndb-fresh
 	$(MAKE) -C clapet test
-	python3 tools/plan.py check
+	python3 -I tools/plan.py check
 	@echo "== format"
 	@out=$$(gofmt -l . 2>&1); status=$$?; \
 	if [ "$$status" -ne 0 ] || [ -n "$$out" ]; then echo "gofmt: exit $$status; failed or needs formatting:"; echo "$$out"; exit 1; fi

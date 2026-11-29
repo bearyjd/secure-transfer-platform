@@ -207,19 +207,39 @@ def changes(task_id, base):
 
 
 def decision_changes(base):
-    """Fail closed: an empty diff, a git error or any path outside DECISION_PATHS fails."""
-    out = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=ROOT,
+    """Fail closed: an empty diff, a git error, any path outside DECISION_PATHS,
+    or anything but a regular file (a symbolic link, a submodule) fails."""
+    out = subprocess.run(["git", "diff", "--raw", "-z", "--no-renames", f"{base}...HEAD"], cwd=ROOT,
                          capture_output=True, text=True)
     if out.returncode != 0:
         print("plan: " + out.stderr.strip(), file=sys.stderr)
         return 1
-    files = [f for f in out.stdout.splitlines() if f]
+    # Each entry is ":old_mode new_mode old_oid new_oid status" then the path.
+    fields = out.stdout.split("\0")
+    if fields and fields[-1] == "":
+        fields.pop()
+    if len(fields) % 2:
+        print("plan: cannot read git diff --raw output", file=sys.stderr)
+        return 1
+    entries = []
+    for meta, path in zip(fields[0::2], fields[1::2]):
+        parts = meta.split()
+        if len(parts) != 5 or not parts[0].startswith(":") or not path:
+            print("plan: cannot read git diff --raw output", file=sys.stderr)
+            return 1
+        entries.append((parts[1], path))
+    files = [f for _, f in entries]
     if not files:
         print("plan: a decision change must change at least one decision record", file=sys.stderr)
         return 1
     bad = [f for f in files if not any(f == p or (p.endswith("/") and f.startswith(p)) for p in DECISION_PATHS)]
     for f in bad:
         print(f"plan: {f}: not a decision record; this change needs a task id", file=sys.stderr)
+    # 000000 is a deletion; anything else must be a regular file.
+    odd = [(m, f) for m, f in entries if f not in bad and m not in ("000000", "100644", "100755")]
+    for m, f in odd:
+        print(f"plan: {f}: mode {m} is not a regular file; a decision record must be one", file=sys.stderr)
+    bad += [f for _, f in odd]
     if not bad:
         print(f"plan: {len(files)} changed file(s), all decision records")
     return 1 if bad else 0

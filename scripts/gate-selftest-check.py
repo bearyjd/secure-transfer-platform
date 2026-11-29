@@ -42,8 +42,8 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ".github/workflows/gate.yml"
 
-DECISION_RUN = '''          git checkout "$BASE" -- tools
-          python3 tools/plan.py decision-changes "$BASE"
+DECISION_RUN = '''          git restore --source="$BASE" --staged --worktree -- tools
+          python3 -I tools/plan.py decision-changes "$BASE"
 '''
 LATER_FAILING_STEP = '''      - name: Unrelated later step
         if: steps.task.outputs.kind == 'decision'
@@ -82,7 +82,7 @@ REMOVE_PACKAGE_STEP = '''      - name: Tidy the workspace
         if: steps.task.outputs.kind == 'task'
         run: rm -rf internal/printer/selftestprint
 '''
-RESTORE = '            git checkout "$BASE" -- scripts tools Makefile acceptance tasks clapet\n'
+RESTORE = '            git restore --source="$BASE" --staged --worktree -- scripts tools Makefile acceptance tasks clapet\n'
 TITLE_FIRST = '''          if printf '%s' "$TITLE" | grep -qE '^D-[0-9]{2}: '; then\n'''
 
 
@@ -135,6 +135,28 @@ def add_file(rel):
     return alter
 
 
+def commit_file(rel, text):
+    """Add rel to the change itself (amending its commit), as a pull request
+    that commits the file would: the workflow sees it tracked, not stray."""
+    def alter(root):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+        git = ["git", "-c", "user.name=gate-selftest-check", "-c", "user.email=gate-selftest-check@invalid"]
+        subprocess.run(git + ["add", "--", rel], cwd=root, check=True, capture_output=True)
+        subprocess.run(git + ["commit", "-q", "--amend", "--no-edit"], cwd=root, check=True, capture_output=True)
+    return alter
+
+
+# A module the change plants where a careless python3 would import it first.
+# It reports every task as lead, which would skip the BASE restoration.
+FAKE_TOMLLIB = ('def loads(s):\n'
+                '    return {"task": [{"id": "T-060", "role": "lead"}]}\n')
+ROLE_LOOKUP = '| python3 -I -c "import sys,tomllib;'
+OVERLAY = 'git checkout "$BASE" --'
+NO_OVERLAY = 'git restore --source="$BASE" --staged --worktree --'
+DEV_RESTORE = '              git restore --source="$BASE" --staged --worktree -- deploy/dev\n'
+
+
 def title_prints(script):
     """The title step runs script(the runner) first; script is called when
     the copy is altered, so it reads the runner's limits as they are."""
@@ -177,19 +199,19 @@ def log_flood(gs):
     # together go over the log limit. A parse would fail on them for another
     # reason ("not one the recording programs write").
     n = gs.MAX_LOG_BYTES // 3 + 1
-    return decision_step('          git checkout "$BASE" -- tools\n'
+    return decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
                          '          ' + LOG_PATH +
                          f'          awk \'BEGIN {{ for (i = 0; i < {n}; i++) print "{{}}" }}\' >> "$log"\n'
-                         '          python3 tools/plan.py decision-changes "$BASE"\n')
+                         '          python3 -I tools/plan.py decision-changes "$BASE"\n')
 
 
 def log_record(gs):
     # One record over the record limit; the log as a whole is under its own.
-    return decision_step('          git checkout "$BASE" -- tools\n'
+    return decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
                          '          ' + LOG_PATH +
                          f'          head -c {gs.MAX_LOG_RECORD_BYTES + 1} /dev/zero | tr \'\\0\' x >> "$log"\n'
                          '          echo >> "$log"\n'
-                         '          python3 tools/plan.py decision-changes "$BASE"\n')
+                         '          python3 -I tools/plan.py decision-changes "$BASE"\n')
 
 
 # A stand-in check the Gate step runs: it prints its diagnostic and fails.
@@ -220,30 +242,30 @@ CHECKS = [
     ("control: title case unbroken", "title-missing", None, "PASS", ""),
     ("decision step swallows the checker's status",
      "decision-touches-gate",
-     decision_step('          git checkout "$BASE" -- tools\n'
-                   '          python3 tools/plan.py decision-changes "$BASE" || true\n'),
+     decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
+                   '          python3 -I tools/plan.py decision-changes "$BASE" || true\n'),
      "FAIL", "swallowed the checker's verdict"),
     ("decision step swallows the status and a later step fails for an unrelated reason",
      "decision-touches-gate",
-     edits(decision_step('          git checkout "$BASE" -- tools\n'
-                         '          python3 tools/plan.py decision-changes "$BASE" || true\n'),
+     edits(decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
+                         '          python3 -I tools/plan.py decision-changes "$BASE" || true\n'),
            workflow_edit(AFTER_DECISION_STEP, LATER_FAILING_STEP + AFTER_DECISION_STEP)),
      "FAIL", "swallowed the checker's verdict"),
     ("decision step redirects the checker's output",
      "decision-touches-gate",
-     decision_step('          git checkout "$BASE" -- tools\n'
-                   '          python3 tools/plan.py decision-changes "$BASE" > /dev/null\n'),
+     decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
+                   '          python3 -I tools/plan.py decision-changes "$BASE" > /dev/null\n'),
      "FAIL", "did not print"),
     ("decision step prints the checker's output but fails on its own",
      "decision-touches-gate",
-     decision_step('          git checkout "$BASE" -- tools\n'
-                   '          python3 tools/plan.py decision-changes "$BASE" || true\n'
+     decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
+                   '          python3 -I tools/plan.py decision-changes "$BASE" || true\n'
                    '          exit 1\n'),
      "FAIL", "its failure is not the checker's"),
     ("decision step judges by output, not by the checker's status",
      "decision-touches-gate",
-     decision_step('          git checkout "$BASE" -- tools\n'
-                   '          out="$(python3 tools/plan.py decision-changes "$BASE")" || true\n'
+     decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
+                   '          out="$(python3 -I tools/plan.py decision-changes "$BASE")" || true\n'
                    '          printf \'%s\\n\' "$out"\n'
                    '          [ -z "$out" ]\n'),
      "FAIL", "its failure is not the checker's"),
@@ -292,6 +314,34 @@ CHECKS = [
      "known-good", edits(change_file("tools/plan.py"), change_file("scripts/gate.sh"),
                          workflow_edit(RESTORE, RESTORE.replace(" scripts ", " scripts/gate-selftest.py "))),
      "FAIL", "did not restore scripts/gate.sh from BASE (contents differ)"),
+    ("control: a tomllib.py the change commits at the root does not change the role",
+     "known-good", edits(commit_file("tomllib.py", FAKE_TOMLLIB), change_file("scripts/gate.sh")),
+     "PASS", "the workflow reached Gate on the change with BASE's gate files"),
+    ("role lookup without -I imports the change's tomllib.py and skips the restoration",
+     "known-good", edits(commit_file("tomllib.py", FAKE_TOMLLIB), change_file("scripts/gate.sh"),
+                         workflow_edit(ROLE_LOOKUP, ROLE_LOOKUP.replace("python3 -I -c", "python3 -c"))),
+     "FAIL", "did not restore scripts/gate.sh from BASE (contents differ)"),
+    ("control: a tools/ file the change commits is removed by the restoration",
+     "known-good", commit_file("tools/tomllib.py", FAKE_TOMLLIB),
+     "PASS", "the workflow reached Gate on the change with BASE's gate files"),
+    ("an overlay restoration keeps a tools/ file the change commits",
+     "known-good", edits(commit_file("tools/tomllib.py", FAKE_TOMLLIB),
+                         workflow_edit(RESTORE, RESTORE.replace(NO_OVERLAY, OVERLAY))),
+     "FAIL", "did not restore tools/tomllib.py from BASE (extra, not in BASE)"),
+    ("control: a deploy/dev file the change commits is removed by the restoration",
+     "known-good", commit_file("deploy/dev/extra.txt", "added by the pull request\n"),
+     "PASS", "the workflow reached Gate on the change with BASE's gate files"),
+    ("an overlay deploy/dev restoration keeps a deploy/dev file the change commits",
+     "known-good", edits(commit_file("deploy/dev/extra.txt", "added by the pull request\n"),
+                         workflow_edit(DEV_RESTORE, DEV_RESTORE.replace(NO_OVERLAY, OVERLAY))),
+     "FAIL", "did not restore deploy/dev/extra.txt from BASE (extra, not in BASE)"),
+    ("control: decision step removes a tools/ file the change commits",
+     "decision-touches-gate", commit_file("tools/tomllib.py", FAKE_TOMLLIB), "PASS", ""),
+    ("decision step with an overlay restoration keeps a tools/ file the change commits",
+     "decision-touches-gate",
+     edits(commit_file("tools/tomllib.py", FAKE_TOMLLIB),
+           decision_step(DECISION_RUN.replace(NO_OVERLAY, OVERLAY))),
+     "FAIL", "tools/ that are not BASE's"),
     ("a file added under tools/ that the restoration leaves in place",
      "known-good", edits(change_file("tools/plan.py"), add_file("tools/extra.py")),
      "FAIL", "did not restore tools/extra.py from BASE (extra, not in BASE)"),
@@ -587,6 +637,35 @@ def oversized_manifest(gs, workdir, text):
     return label, ok, f"runner exited {status}: {said.splitlines()[-1] if said else ''}"
 
 
+def decision_rename_checks(workdir):
+    """decision-changes must see both sides of a rename: moving the plan into
+    docs/requests/ deletes tasks/tasks.toml, which is not a decision record.
+    Runs this tree's tools/plan.py in a throwaway repository of its own."""
+    repo = workdir / "decision-rename"
+    (repo / "tools").mkdir(parents=True)
+    (repo / "tasks").mkdir()
+    (repo / "docs/requests").mkdir(parents=True)
+    (repo / "tools/plan.py").write_bytes((ROOT / "tools/plan.py").read_bytes())
+    (repo / "tasks/tasks.toml").write_text("protected = []\n", encoding="utf-8")
+    git = ["git", "-c", "user.name=gate-selftest-check", "-c", "user.email=gate-selftest-check@invalid",
+           "-c", "init.defaultBranch=main"]
+
+    def g(*args):
+        subprocess.run(git + list(args), cwd=repo, check=True, capture_output=True)
+    g("init", "-q")
+    g("add", "-A")
+    g("commit", "-q", "-m", "base")
+    g("tag", "base")
+    g("mv", "tasks/tasks.toml", "docs/requests/plan.md")
+    g("commit", "-q", "-m", "D-99: move the plan")
+    out = subprocess.run([sys.executable, "-I", "tools/plan.py", "decision-changes", "base"], cwd=repo,
+                         capture_output=True, text=True)
+    want = "plan: tasks/tasks.toml: not a decision record; this change needs a task id"
+    ok = out.returncode != 0 and want in out.stderr.splitlines()
+    return [("decision-changes sees the old path of a rename into docs/requests/", ok,
+             f"exit {out.returncode}: {out.stderr.strip() or out.stdout.strip()}")]
+
+
 def main():
     gs = load_runner()
     RUNNER.append(gs)
@@ -606,7 +685,8 @@ def main():
             if not ok:
                 print(f"  expected {want}" + (f" mentioning {needle!r}" if needle else "") + f"; got:\n  {detail}")
         for name, ok, detail in (manifest_checks(gs, workdir) + symlink_checks(gs, cases, files, env, workdir)
-                                 + required_checks(gs, cases, files, env, workdir)):
+                                 + required_checks(gs, cases, files, env, workdir)
+                                 + decision_rename_checks(workdir)):
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: {detail}", flush=True)
     finally:
