@@ -156,42 +156,52 @@ type later struct{ collection, outcome string }
 // laterReceipts: the state is the first row that holds over every recorded
 // receipt (section 9.3), whatever arrived last. A receipt of a lower row, served
 // by a later sync, changes nothing: a conflicting upload that is quarantined
-// after a transfer is reconciled leaves it reconciled.
+// after a transfer is reconciled leaves it reconciled. A receipt of a higher row,
+// served by a later sync, moves the transfer up: a package collected after
+// another upload under its id was quarantined reconciles it.
 func laterReceipts(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newControlBench(t, prog)
-	// then serves each receipt by a sync of its own, after which the transfer is
+	// serves serves one receipt by a sync of its own, after which the transfer is
+	// in the state.
+	serves := func(label string, a issued, state string, r later, change ...func(*records.Receipt)) {
+		t.Helper()
+		ingest := records.Direct
+		if r.collection == high && a.route == low {
+			ingest = records.Promoted
+		}
+		b.sync(label, [][]byte{b.receipt(a, r.collection, ingest, r.outcome, change...)},
+			takes(a, r.collection, r.outcome))
+		b.becomes(a, state)
+		b.status(label)
+	}
+	// then serves receipts of lower rows, after each of which the transfer is
 	// still in the state.
 	then := func(a issued, state string, receipts ...later) {
 		t.Helper()
 		for i, r := range receipts {
 			label := "after " + state + ", a " + a.route + " transfer served a " + r.collection + " receipt " +
 				r.outcome
-			ingest := records.Direct
-			if r.collection == high && a.route == low {
-				ingest = records.Promoted
-			}
-			envelope := b.receipt(a, r.collection, ingest, r.outcome, func(x *records.Receipt) {
+			serves(label, a, state, r, func(x *records.Receipt) {
 				x.ReceivedAt += uint64(i) + 1 //nolint:gosec // A small index.
 				if r.outcome == records.Quarantined {
 					x.CiphertextDigest = records.Digest([]byte("the other upload"))
 				}
 			})
-			b.sync(label, [][]byte{envelope}, takes(a, r.collection, r.outcome))
-			b.becomes(a, state)
-			b.status(label)
 		}
+	}
+	// rises serves a receipt of a higher row than the one the transfer is shown
+	// in, which moves it to that row.
+	rises := func(a issued, from, to string, r later, change ...func(*records.Receipt)) {
+		t.Helper()
+		label := "a " + a.route + " transfer shown " + from + ", then served a " + r.collection + " receipt " +
+			r.outcome
+		serves(label, a, to, r, change...)
 	}
 	first := func(a issued, state, collection, outcome string, change ...func(*records.Receipt)) {
 		t.Helper()
-		ingest := records.Direct
-		if collection == high && a.route == low {
-			ingest = records.Promoted
-		}
 		label := "a " + a.route + " transfer first shown " + state
-		b.sync(label, [][]byte{b.receipt(a, collection, ingest, outcome, change...)}, takes(a, collection, outcome))
-		b.becomes(a, state)
-		b.status(label)
+		serves(label, a, state, later{collection, outcome}, change...)
 	}
 	anotherCiphertext := func(r *records.Receipt) {
 		r.CiphertextDigest = records.Digest([]byte("another ciphertext"))
@@ -209,14 +219,29 @@ func laterReceipts(t testing.TB, prog judge.Program) {
 	first(promoted, reconciled, high, records.Collected)
 	then(promoted, reconciled, atBoth...)
 
-	held := b.issue("quarantined", low, testTime)
-	first(held, quarantined, high, records.Quarantined)
+	// A quarantine does not claim the id (section 7.4): the HIGH collection of a
+	// package that follows reconciles, whichever drop held the other upload.
+	held := b.issue("quarantined at HIGH, promoted", low, testTime)
+	first(held, quarantined, high, records.Quarantined, anotherCiphertext)
 	then(held, quarantined, later{low, records.Collected}, later{low, records.Duplicate},
 		later{high, records.Duplicate})
+	rises(held, quarantined, reconciled, later{high, records.Collected})
+
+	heldDirect := b.issue("quarantined at HIGH, direct", high, testTime)
+	first(heldDirect, quarantined, high, records.Quarantined, anotherCiphertext)
+	then(heldDirect, quarantined, later{high, records.Duplicate})
+	rises(heldDirect, quarantined, reconciled, later{high, records.Collected})
+
+	heldAtLow := b.issue("quarantined at LOW", low, testTime)
+	first(heldAtLow, quarantined, low, records.Quarantined, anotherCiphertext)
+	then(heldAtLow, quarantined, later{low, records.Collected}, later{low, records.Duplicate},
+		later{high, records.Duplicate})
+	rises(heldAtLow, quarantined, reconciled, later{high, records.Collected})
 
 	atLow := b.issue("collected at LOW", low, testTime)
 	first(atLow, lowCollected, low, records.Collected)
 	then(atLow, lowCollected, later{low, records.Duplicate}, later{high, records.Duplicate})
+	rises(atLow, lowCollected, quarantined, later{low, records.Quarantined}, anotherCiphertext)
 
 	// Two HIGH collections that disagree show CONFLICT for good, also when one
 	// that agrees with the first follows.
