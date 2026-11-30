@@ -264,7 +264,9 @@ func TestReportCoverageNeverReadsNothingMeasuredAsAllRun(t *testing.T) {
 		v       verdict
 		want    string
 	}{
-		"no statement":   {changed, verdict{ran: true, profile: []byte(measuredProfile)}, "no measured line holds a statement"},
+		"no statement": {changed, verdict{ran: true, profile: []byte(measuredProfile)}, "none of them holds a statement"},
+		"nothing recorded": {changed, verdict{ran: true, reasons: []string{"x"}, profile: []byte("mode: atomic\n")},
+			"the failed run recorded none"},
 		"not run":        {changed, verdict{}, "not measured, the tests were not run"},
 		"no profile":     {changed, verdict{ran: true}, "not measured, the run wrote no profile"},
 		"nothing here":   {map[string][][]int{"q/a.go": {{1, 1}}}, verdict{ran: true}, "no Go source line of p changed"},
@@ -274,6 +276,17 @@ func TestReportCoverageNeverReadsNothingMeasuredAsAllRun(t *testing.T) {
 		if !strings.Contains(got, c.want) || strings.Contains(got, "%") {
 			t.Errorf("%s: got %q, want %q and no percentage", name, got, c.want)
 		}
+	}
+}
+
+func TestReportCoverageGivesNoFigureWhenNothingCouldBeMeasured(t *testing.T) {
+	root := writeTree(t, map[string]string{"p/b.go": "package p\n\nfunc B() {\n\tprintln()\n}\n"})
+	got := reported(t, root, map[string][][]int{"p/b.go": {{3, 5}}}, verdict{ran: true, profile: []byte("mode: atomic\n")})
+	want := "unit-check: coverage of changed lines in p since " + testSHA + ": no figure\n" +
+		"unit-check: coverage: 3 changed line(s) of p are not measured\n" +
+		"  p/b.go: not measured: the coverage profile says nothing about it\n"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
 
