@@ -21,15 +21,26 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 )
 
+// The limits of a label, as docs/requests/T-020.md item 2 proposes them. They
+// are assumed, not measured. The tests state them here on their own and do not
+// take them from the package they judge: TestLabelLimits compares the two.
+const (
+	quietModules   = 4   // blank modules on every side (ISO/IEC 18004)
+	dotsPerInch    = 300 // the printer's assumed resolution
+	printableDots  = 696 // its assumed printable width on a 62 mm label
+	smallestModule = 5   // the smallest module assumed readable, in dots
+	largestVersion = 28  // the largest QR version a label may have
+)
+
 // printed draws the symbol and its quiet zone as the printer would: black and
 // white, with modules of dots by dots.
 func printed(s qr.Symbol, dots int) *image.Gray {
-	side := (s.Size() + 2*qr.QuietZone) * dots
+	side := (s.Size() + 2*quietModules) * dots
 	img := image.NewGray(image.Rect(0, 0, side, side))
 	for y := range side {
 		for x := range side {
 			shade := color.Gray{Y: 0xff}
-			if s.Dark(x/dots-qr.QuietZone, y/dots-qr.QuietZone) {
+			if s.Dark(x/dots-quietModules, y/dots-quietModules) {
 				shade.Y = 0
 			}
 			img.SetGray(x, y, shade)
@@ -42,8 +53,8 @@ func printed(s qr.Symbol, dots int) *image.Gray {
 // github.com/makiuchi-d/gozxing: it samples the modules, reads the format,
 // corrects errors and reads the text. The picture holds the symbol upright and
 // nothing else (PURE_BARCODE): this does not show that a symbol is found in a
-// photograph, which is the scanner's work and is not tested here
-// (docs/requests/T-020.md).
+// photograph, or that it scans reliably, which docs/PROTOCOL.md section 1
+// leaves to T-020 and no test here shows (docs/requests/T-020.md).
 func read(img image.Image) (text, level string, err error) {
 	bitmap, err := gozxing.NewBinaryBitmapFromImage(img)
 	if err != nil {
@@ -66,16 +77,19 @@ func roundTrip(t testing.TB, label string, envelope []byte) qr.Symbol {
 	if err != nil {
 		t.Fatalf("%s: %v", label, err)
 	}
-	if symbol.Version() < 1 || symbol.Version() > qr.MaxVersion || symbol.Size() != 17+4*symbol.Version() {
+	if symbol.Version() < 1 || symbol.Version() > largestVersion || symbol.Size() != 17+4*symbol.Version() {
 		t.Fatalf("%s: version %d, size %d", label, symbol.Version(), symbol.Size())
 	}
-	dots, err := symbol.ModuleDots(qr.PrintableDots)
-	if err != nil || dots < qr.MinModuleDots {
+	dots, err := symbol.ModuleDots(printableDots)
+	if err != nil || dots < smallestModule {
 		t.Fatalf("%s: %d dots a module, %v", label, dots, err)
 	}
-	for _, d := range slices.Compact([]int{qr.MinModuleDots, dots}) {
+	if want := printableDots / (symbol.Size() + 2*quietModules); dots != want {
+		t.Fatalf("%s: %d dots a module, want the largest that fits, %d", label, dots, want)
+	}
+	for _, d := range slices.Compact([]int{smallestModule, dots}) {
 		img := printed(symbol, d)
-		if img.Bounds().Dx() > qr.PrintableDots {
+		if img.Bounds().Dx() > printableDots {
 			t.Fatalf("%s: %d dots wide", label, img.Bounds().Dx())
 		}
 		text, level, err := read(img)
@@ -104,7 +118,7 @@ func longest() authorization.Authorization {
 }
 
 // The done line of T-020: a signed authorization goes through a real QR encoder
-// and decoder, within the limits of the label, and is then accepted.
+// and decoder, within the assumed limits of the label, and is then accepted.
 func TestSignedAuthorizationRoundTrip(t *testing.T) {
 	t.Parallel()
 	key := authztest.Key(t, "control")
@@ -132,7 +146,7 @@ func TestSignedAuthorizationRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text, _, err := read(printed(symbol, qr.MinModuleDots))
+		text, _, err := read(printed(symbol, smallestModule))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,6 +188,52 @@ func TestGoldenVectorsRoundTrip(t *testing.T) {
 	}
 }
 
+// The numbers "within scanner limits" rests on. Each is provisional
+// (docs/requests/T-020.md item 2): a change to one is a change to that
+// proposal, and has to be made here on purpose as well.
+func TestLabelLimits(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		got, want int
+	}{
+		{"QuietZone", qr.QuietZone, quietModules},
+		{"PrinterDotsPerInch", qr.PrinterDotsPerInch, dotsPerInch},
+		{"PrintableDots", qr.PrintableDots, printableDots},
+		{"MinModuleDots", qr.MinModuleDots, smallestModule},
+		{"MaxVersion", qr.MaxVersion, largestVersion},
+		{"authorization.Limit", authorization.Limit, 1024},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s is %d, want %d", c.name, c.got, c.want)
+		}
+	}
+	// The edges of ModuleDots, in dots. With 4 blank modules on every side, the
+	// smallest symbol (version 1) is 29 modules wide and the largest allowed
+	// (version 28) 137, which at 5 dots a module is 685 dots.
+	for _, c := range []struct {
+		name                             string
+		bytes, version, narrowest, onTop int
+	}{
+		{"the smallest", 1, 1, 145, 24},
+		{"the largest", 1024, 28, 685, 5},
+	} {
+		symbol, err := qr.Encode(make([]byte, c.bytes))
+		if err != nil || symbol.Version() != c.version {
+			t.Fatalf("%s: version %d, want %d, %v", c.name, symbol.Version(), c.version, err)
+		}
+		if dots, err := symbol.ModuleDots(c.narrowest); err != nil || dots != 5 {
+			t.Errorf("%s in %d dots: %d dots a module, %v", c.name, c.narrowest, dots, err)
+		}
+		if dots, err := symbol.ModuleDots(c.narrowest - 1); err == nil || dots != 0 {
+			t.Errorf("%s in %d dots: %d dots a module, %v", c.name, c.narrowest-1, dots, err)
+		}
+		if dots, err := symbol.ModuleDots(696); err != nil || dots != c.onTop {
+			t.Errorf("%s on the label: %d dots a module, want %d, %v", c.name, dots, c.onTop, err)
+		}
+	}
+}
+
 // Every size up to the contract's limit fits the label: the version depends on
 // the length of the label text alone, never falls as it grows, and at the limit
 // is MaxVersion. A sample of sizes is read back; the contents come from a fixed
@@ -197,17 +257,11 @@ func TestSizesFit(t *testing.T) {
 			t.Fatalf("%d zero bytes: version %d, not %d, %v", n, other.Version(), version, err)
 		}
 	}
-	// The largest envelope needs exactly the largest version allowed, and the
-	// smallest module there, so MaxVersion and PrintableDots are not slack.
-	if previous != qr.MaxVersion {
-		t.Errorf("%d bytes make version %d, want %d", authorization.Limit, previous, qr.MaxVersion)
-	}
-	symbol, err := qr.Encode(make([]byte, authorization.Limit))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dots, err := symbol.ModuleDots(qr.PrintableDots); err != nil || dots != qr.MinModuleDots {
-		t.Errorf("the largest symbol: %d dots a module, %v", dots, err)
+	// The largest envelope needs exactly the largest version allowed, so
+	// MaxVersion is not slack. The printable width has some to spare there
+	// (TestLabelLimits).
+	if previous != largestVersion {
+		t.Errorf("%d bytes make version %d, want %d", authorization.Limit, previous, largestVersion)
 	}
 }
 
@@ -220,10 +274,10 @@ func TestDamage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const dots = qr.MinModuleDots
+	const dots = smallestModule
 	blot := func(modules int) *image.Gray {
 		img := printed(symbol, dots)
-		from := (qr.QuietZone + (symbol.Size()-modules)/2) * dots
+		from := (quietModules + (symbol.Size()-modules)/2) * dots
 		for y := from; y < from+modules*dots; y++ {
 			for x := from; x < from+modules*dots; x++ {
 				img.SetGray(x, y, color.Gray{Y: 0})
@@ -276,11 +330,7 @@ func TestSymbol(t *testing.T) {
 			t.Errorf("dark outside the symbol at %v", p)
 		}
 	}
-	width := (n + 2*qr.QuietZone) * qr.MinModuleDots
-	if dots, err := symbol.ModuleDots(width); err != nil || dots != qr.MinModuleDots {
-		t.Errorf("just wide enough: %d, %v", dots, err)
-	}
-	for _, narrow := range []int{width - 1, 0, -1000} {
+	for _, narrow := range []int{0, -1000} {
 		if dots, err := symbol.ModuleDots(narrow); err == nil || dots != 0 {
 			t.Errorf("%d dots wide: %d, %v", narrow, dots, err)
 		}
@@ -289,7 +339,7 @@ func TestSymbol(t *testing.T) {
 	if empty.Dark(0, 0) || empty.Size() != 0 {
 		t.Error("the zero symbol is not empty")
 	}
-	if _, err := empty.ModuleDots(qr.PrintableDots); err == nil {
+	if _, err := empty.ModuleDots(printableDots); err == nil {
 		t.Error("the zero symbol can be printed")
 	}
 }

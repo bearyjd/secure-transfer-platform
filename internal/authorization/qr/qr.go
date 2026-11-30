@@ -5,7 +5,8 @@
 // The parameters are provisional (docs/requests/T-020.md). They are worked out
 // for 62 mm continuous labels from an assumed printable width and resolution:
 // the printer model is not confirmed (D-21), and no printed label has been read
-// with the scanner.
+// with the scanner. docs/PROTOCOL.md section 1 leaves to T-020 to prove whether
+// 1024 bytes scan reliably: nothing here proves it, and it remains open.
 //
 // The symbol shows everything the authorization says to anyone who scans it
 // (D-13, open): synthetic data only.
