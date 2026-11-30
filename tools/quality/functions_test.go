@@ -176,6 +176,94 @@ func (w wrapper) apply(b []byte) { FromMethod(b) }
 	}
 }
 
+// Only the parameter itself is a testing value: whatever else a test file
+// declares under the same name, or under an import's, has calls of its own.
+func TestFuzzNamesKeepsTheCallsOfWhatOnlySharesAName(t *testing.T) {
+	got := fuzzNames("example.test/m/a", map[string]string{
+		"a/a_test.go": `package a
+
+import (
+	"testing"
+
+	"example.test/m/b"
+	"example.test/m/c"
+)
+
+func FuzzA(f *testing.F) {
+	f.Add("x")
+	f.Fuzz(func(t *testing.T, s string) {
+		t.Log(s)
+		{
+			f := newFilter()
+			f.Defined(s)
+			f.Run(s)
+		}
+		var t2 = func(t parser) { t.Parameter(s) }
+		if f := newFilter(); f != nil {
+			f.InStatement(s)
+		}
+		for _, t := range parsers {
+			t.Ranged(s)
+		}
+		switch f := value(s).(type) {
+		case parser:
+			f.Switched(s)
+		}
+		select {
+		case f := <-queue:
+			f.Received(s)
+		}
+		var f filter
+		f.Declared(s)
+		b := newFilter()
+		b.NamedAsImport(s)
+		b.Generic[int](s)
+		c.OfAnImport(s)
+		t.Helper()
+		t2(nil)
+	})
+	f.Cleanup(nil)
+}
+
+func check(c filter, s string) { c.ParameterNamedAsImport(s) }
+
+func FuzzB(f *testing.F) { check(nil, "") }
+`,
+		"a/b_test.go": `package a
+
+import testing "example.test/m/fake"
+
+func FuzzC(f *testing.F) { f.OfAnotherTesting() }
+`,
+	})
+	for _, name := range []string{
+		"Defined", "Run", "Parameter", "InStatement", "Ranged", "Switched", "Received", "Declared",
+		"NamedAsImport", "Generic", "ParameterNamedAsImport", "OfAnotherTesting",
+	} {
+		if !got[name] {
+			t.Errorf("%s is not among %v", name, slices.Sorted(maps.Keys(got)))
+		}
+	}
+	for _, name := range []string{"Add", "Fuzz", "Log", "Helper", "Cleanup", "OfAnImport"} {
+		if got[name] {
+			t.Errorf("%s is no call of the package's", name)
+		}
+	}
+}
+
+// The parser gives up resolving names in a file nested past its limit. Such a
+// file is still read, and no call in it is left out.
+func TestFuzzNamesReadsAFileTooDeepToResolve(t *testing.T) {
+	const depth = 1100
+	got := fuzzNames("example.test/m/a", map[string]string{
+		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc FuzzDeep(f *testing.F) {\n" +
+			strings.Repeat("{\n", depth) + "f := newFilter()\nf.Deep()\n" + strings.Repeat("}\n", depth) + "}\n",
+	})
+	if !got["Deep"] {
+		t.Errorf("Deep is not among %v", slices.Sorted(maps.Keys(got)))
+	}
+}
+
 func required(fork, head tree) (names []string, unparsed []string) {
 	decls, found := toCheck(fork, head)
 	for _, d := range decls {

@@ -290,6 +290,20 @@ func TestFuzzRequiredRejectsARemovedTarget(t *testing.T) {
 	}
 }
 
+func TestFuzzRequiredRejectsARemovedTargetThatNamedALocalLikeATestingValue(t *testing.T) {
+	source := "package p\n\ntype Job struct{}\n\n" +
+		"func (Job) Parse(line string) (int, error) { return len(line), nil }\n"
+	target := "package p\n\nimport \"testing\"\n\n" +
+		"func FuzzParseJob(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, s string) {\n" +
+		"\t\tf := Job{}\n\t\t_, _ = f.Parse(s)\n\t})\n}\n"
+	fork := module(t, map[string]string{"p/p.go": source, "p/p_test.go": target})
+	head := module(t, map[string]string{"p/p.go": source, "p/p_test.go": "package p\n"})
+	out, passed := judged(t, fork, head)
+	if got := findings(out); passed || !slices.Equal(got, []string{"Job.Parse"}) {
+		t.Errorf("passed %v, findings %q:\n%s", passed, got, out)
+	}
+}
+
 func TestAFuzzTargetInTheExternalTestPackageAloneCounts(t *testing.T) {
 	head := module(t, map[string]string{
 		"p/p.go": "package p\n\nfunc Parse(b []byte) error { return nil }\n",
