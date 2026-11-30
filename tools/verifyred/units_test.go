@@ -567,6 +567,33 @@ func TestPruneSourceRefuses(t *testing.T) {
 	}
 }
 
+// A constant goes alone only when nothing else in its group follows from it:
+// otherwise a test of another constant would be counted as not building.
+func TestPruneConstants(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ group, kept string }{
+		"own values":        {"a = 1\nb = Missing\nc = 3", "a = 1\nc = 3"},
+		"counting":          {"a = iota\nb = Missing\nc = 3", ""},
+		"counting anywhere": {"a = 1\nb = Missing\nc = 2 + iota", ""},
+		"repeated values":   {"a = 1\nb = Missing\nc", ""},
+	} {
+		out, _, err := pruneSource("a_test.go", []byte("package a\n\nconst (\n"+c.group+"\n)\n"),
+			[]compileError{at(5, 5, "undefined: Missing")})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var kept []string
+		for _, l := range strings.Split(string(out), "\n") {
+			if l = strings.TrimSpace(l); l != "" && l != "package a" && l != "const (" && l != ")" {
+				kept = append(kept, l)
+			}
+		}
+		if got := strings.Join(kept, "\n"); got != c.kept {
+			t.Errorf("%s: kept %q, want %q", name, got, c.kept)
+		}
+	}
+}
+
 // A method called init or TestMain is not the package's.
 func TestPruneSourceTakesMethods(t *testing.T) {
 	t.Parallel()
