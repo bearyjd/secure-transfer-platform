@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Tests of scripts/unit-input.py, the host side of make unit-check and
+make next-unit.
+
+    python3 -I tools/test_unit_input.py
+
+The spec parser is tested in this process; the commands run on a copy of the
+script in a throwaway repository. Offline; no third-party packages. `make
+verify` runs this.
+"""
+
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+import unittest
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+# Loading the script by its path must not leave compiled files beside it.
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("unit_input", SCRIPTS / "unit-input.py")
+ui = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ui)
+
+SPEC = b'''task = "T-020"
+
+[[unit]]
+package = "internal/a"
+function = "Parse"
+tests = ["TestParse", "FuzzParse"]
+
+[[unit]]
+package = "internal/a"
+function = "Store.Put"
+tests = ["Test_store_put"]
+'''
+
+
+def spec(task='"T-020"', package='"p"', function='"F"', tests='["TestF"]', more=""):
+    return (f"task = {task}\n[[unit]]\npackage = {package}\nfunction = {function}\n"
+            f"tests = {tests}\n{more}").encode()
+
+
+def unit(package, function, test):
+    return f'[[unit]]\npackage = "{package}"\nfunction = "{function}"\ntests = ["{test}"]\n'
+
+
+class ParseSpec(unittest.TestCase):
+    def refused(self, data, why):
+        with self.assertRaises(ui.InputError) as caught:
+            ui.parse_spec(data)
+        self.assertIn(why, str(caught.exception))
+
+    def test_reads_the_units_in_order(self):
+        self.assertEqual(ui.parse_spec(SPEC), {"task": "T-020", "units": [
+            {"package": "internal/a", "function": "Parse", "tests": ["TestParse", "FuzzParse"]},
+            {"package": "internal/a", "function": "Store.Put", "tests": ["Test_store_put"]},
+        ]})
+
+    def test_reads_the_root_package_and_one_test_name_in_two_packages(self):
+        got = ui.parse_spec(spec(package='"."', more=unit("q", "F", "TestF")))
+        self.assertEqual([u["package"] for u in got["units"]], [".", "q"])
+
+    def test_a_spec_without_units_never_reads_as_done(self):
+        self.refused(b'task = "T-020"\n', "missing keys ['unit']")
+        self.refused(b'task = "T-020"\nunit = []\n', "lists no [[unit]]")
+        self.refused(b"", "missing keys")
+
+    def test_refuses_what_is_not_a_unit_spec(self):
+        self.refused(b"task = ", "not UTF-8 TOML")
+        self.refused(b"\xff\xfe", "not UTF-8 TOML")
+        self.refused(b"a = " + b"[" * 5000 + b"]" * 5000, "not UTF-8 TOML")
+        self.refused(b'task = "T-020"\nunit = 3\n', "lists no [[unit]]")
+        self.refused(b'task = "T-020"\nunit = [3]\n', "unit 1 must be a table")
+        self.refused(b'task = "T-020"\n[unit]\npackage = "p"\n', "lists no [[unit]]")
+        self.refused(b'extra = 1\n' + spec(), "unknown keys ['extra']")
+        self.refused(spec(more='extra = 1\n'), "unknown keys ['extra']")
+        self.refused(b'task = "T-020"\n[[unit]]\npackage = "p"\nfunction = "F"\n', "missing keys ['tests']")
+
+    def test_refuses_bad_values(self):
+        for task in ('"T-20"', '"t-020"', '"T-0200"', '"T-020 "', "20"):
+            self.refused(spec(task=task), "task")
+        for package in ('""', '"../a"', '"/a"', '"a/"', '"a//b"', '"./a"', '"-x"', '"a b"', '"a/..."',
+                        '"a..."', '"a/.b"', '"_a"', '"a\\n"', '"a$b"', '"a\'b"', "1", '"' + "a" * 201 + '"'):
+            self.refused(spec(package=package), "package")
+        for package in ('"tests"', '"tests/acceptance"', '"a/testdata"', '"vendor/a"'):
+            self.refused(spec(package=package), "hold no units")
+        for function in ('""', '"a b"', '"a.b.c"', '"(*T).F"', '"F;"', '"F\\n"', "[]"):
+            self.refused(spec(function=function), "function")
+        for function in ('"init"', '"_"', '"T._"'):
+            self.refused(spec(function=function), "cannot be a unit")
+        for tests in ("[]", '"TestF"', "[" + ", ".join(f'"TestF{i}"' for i in range(51)) + "]"):
+            self.refused(spec(tests=tests), "tests must be a list")
+        for test in ('"Testing"', '"testF"', '"BenchmarkF"', '"ExampleF"', '"TestF/sub"', '"TestF|TestG"',
+                     '"Test.*"', '"TestF\\n"', '""', "1"):
+            self.refused(spec(tests=f"[{test}]"), "test")
+        for test in ('"TestMain"', '"Test_AT_01"'):
+            self.refused(spec(tests=f"[{test}]"), "cannot be a unit test")
+
+    def test_refuses_repeats(self):
+        self.refused(spec(tests='["TestF", "TestF"]'), "listed twice")
+        self.refused(spec(more=unit("p", "F", "TestG")), "p:F is listed twice")
+        self.refused(spec(more=unit("p", "G", "TestF")), "already belongs to another unit")
+
+    def test_holds_the_d30_limit_of_twenty_units(self):
+        def many(n):
+            return ('task = "T-020"\n' + "".join(unit("p", f"F{i}", f"TestF{i}") for i in range(n))).encode()
+        self.assertEqual(ui.MAX_UNITS, 20)
+        self.assertEqual(len(ui.parse_spec(many(20))["units"]), 20)
+        self.refused(many(21), "D-30 allows 20")
+
+    def test_refuses_a_spec_over_the_size_limit(self):
+        self.refused(spec(more="#" * ui.MAX_SPEC_BYTES), "over")
+
+    def test_damaged_specs_are_read_or_refused(self):
+        """Random damage to a good spec, from a fixed seed: whatever comes back
+        is a spec within the rules, and nothing else is raised."""
+        rng = random.Random(211)
+        pieces = [b'"', b"[", b"]", b"\n", b".", b"=", b"/", b"..", b"\\", b"\x00", b"\xff", b"{", b"}",
+                  b"tests", b"[[unit]]", b"task", b"T-021", b"Test", b" "]
+        read = 0
+        for _ in range(3000):
+            data = bytearray(SPEC)
+            for _ in range(rng.randint(1, 4)):
+                at = rng.randrange(len(data) + 1)
+                data[at:at + rng.randint(0, 6)] = rng.choice(pieces) * rng.randint(0, 3)
+            try:
+                got = ui.parse_spec(bytes(data))
+            except ui.InputError:
+                continue
+            read += 1
+            self.assertRegex(got["task"], r"\AT-[0-9]{3}\Z")
+            self.assertTrue(1 <= len(got["units"]) <= 20)
+            for u in got["units"]:
+                self.assertRegex(u["package"], r"\A(\.|[A-Za-z0-9][A-Za-z0-9_./-]*)\Z")
+                self.assertNotIn("..", u["package"].split("/"))
+                self.assertTrue(u["tests"])
+                for t in u["tests"]:
+                    self.assertRegex(t, r"\A(Test|Fuzz)[A-Za-z0-9_]*\Z")
+            self.assertEqual(got, ui.parse_spec(bytes(data)))
+        self.assertGreater(read, 0, "no damaged spec was still readable; the check above judged nothing")
+
+
+class HunkRanges(unittest.TestCase):
+    def test_reads_the_new_side_of_each_hunk(self):
+        diff = (b"diff --git a/f b/f\n--- a/f\n+++ b/f\n"
+                b"@@ -1 +1 @@\n-a\n+b\n"
+                b"@@ -3,0 +4,3 @@ func x() {\n+c\n+@@ -9 +9 @@\n+d\n"
+                b"@@ -8,2 +10,0 @@\n-e\n-f\n")
+        self.assertEqual(ui.hunk_ranges(diff), [[1, 1], [4, 6]])
+
+    def test_refuses_a_hunk_header_it_cannot_read(self):
+        for line in (b"@@@ -1 -1 +1 @@@", b"@@ -1 +x @@", b"@@ -1 @@", b"@@ -0,0 +0 @@"):
+            with self.assertRaises(ui.InputError, msg=line):
+                ui.hunk_ranges(line + b"\n")
+
+    def test_counts_lines(self):
+        for data, n in ((b"", 0), (b"a", 1), (b"a\n", 1), (b"a\nb", 2), (b"\n\n", 2)):
+            self.assertEqual(ui.line_count(data), n, data)
+
+
+class Commands(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name).resolve()
+        self.repo = self.tmp / "repo"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_CEILING_DIRECTORIES=str(self.tmp),
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@invalid",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@invalid")
+        (self.repo / "scripts").mkdir(parents=True)
+        for name in ("unit-input.py", "export-tree.py"):
+            shutil.copy(SCRIPTS / name, self.repo / "scripts" / name)
+        self.spec = self.tmp / "units.toml"
+        self.spec.write_bytes(SPEC)
+        self.write("internal/a/a.go", "package a\n\nfunc A() {}\n\nfunc B() {}\n")
+        self.write("internal/a/gone.go", "package a\n")
+        self.write("internal/a/a_test.go", "package a\n")
+        self.write("notes.txt", "one\n")
+        self.write(".gitignore", "ignored.go\n")
+        self.git("init", "-q", "-b", "main")
+        self.commit("start")
+        self.start = self.git("rev-parse", "HEAD").strip()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def write(self, name, text):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode() if isinstance(text, str) else text)
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True,
+                              capture_output=True, text=True).stdout
+
+    def commit(self, subject):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", subject)
+
+    def run_script(self, *args):
+        return subprocess.run([sys.executable, "-I", "scripts/unit-input.py", *args], cwd=self.repo,
+                              env=self.env, capture_output=True)
+
+    def request(self, *args):
+        out = self.run_script(*args)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        line, _, rest = out.stdout.partition(b"\n")
+        return json.loads(line), rest
+
+    def check(self, base="origin/main"):
+        got, rest = self.request("check", str(self.spec), "internal/a:Parse", base)
+        self.assertEqual(rest, b"")
+        return got
+
+    def refused(self, why, *args):
+        out = self.run_script(*args)
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertEqual(out.stdout, b"", "a refused request must write nothing")
+        self.assertIn(why, out.stderr.decode())
+
+    def test_check_request_for_an_unchanged_tree(self):
+        self.assertEqual(self.check(), {"mode": "check", **ui.parse_spec(SPEC), "unit": "internal/a:Parse",
+                                        "base": self.start, "changed": {}})
+
+    def test_changed_lines_are_committed_uncommitted_and_untracked(self):
+        self.write("internal/a/a.go", "package a\n\nfunc A() { B() }\n\nfunc B() {}\n")
+        self.commit("T-020: committed")
+        self.write("internal/a/a.go", "package a\n\nfunc A() { B() }\n\nfunc B() {}\n\nfunc C() {}\n")
+        self.write("internal/a/staged.go", "package a\n\nvar S = 1\n")
+        self.git("add", "internal/a/staged.go")
+        self.write("internal/a/new.go", "package a\n\nvar N = 1")
+        self.write("internal/a/ignored.go", "package a\n")
+        self.write("other/space name.go", "package other\n")
+        self.write("internal/a/new_test.go", "package a\n")
+        self.write("internal/a/empty.go", "")
+        self.write("notes.txt", "two\n")
+        (self.repo / "internal/a/gone.go").unlink()
+        self.assertEqual(self.check()["changed"], {
+            "internal/a/a.go": [[3, 3], [6, 7]],
+            "internal/a/staged.go": [[1, 3]],
+            "internal/a/new.go": [[1, 3]],
+            "internal/a/ignored.go": [[1, 1]],
+            "other/space name.go": [[1, 1]],
+        })
+
+    def test_changes_are_counted_from_where_the_branch_left_base(self):
+        self.git("checkout", "-q", "-b", "work")
+        self.write("internal/a/mine.go", "package a\n")
+        self.commit("T-020: mine")
+        self.git("checkout", "-q", "main")
+        self.write("internal/a/theirs.go", "package a\n")
+        self.commit("someone else's")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "work")
+        got = self.check()
+        self.assertEqual(got["base"], self.start)
+        self.assertEqual(got["changed"], {"internal/a/mine.go": [[1, 1]]})
+
+    def test_no_attribute_or_setting_hides_changed_lines(self):
+        self.write(".gitattributes", "*.go -diff\n")
+        self.git("config", "diff.external", "false")
+        self.git("config", "diff.noprefix", "true")
+        self.write("internal/a/a.go", "package a\n\nfunc A() { B() }\n\nfunc B() {}\n")
+        self.assertEqual(self.check()["changed"], {"internal/a/a.go": [[3, 3]]})
+
+    def test_a_link_for_a_new_source_file_is_refused(self):
+        (self.repo / "internal/a/link.go").symlink_to("a.go")
+        self.refused("not a regular file", "check", str(self.spec), "internal/a:Parse", "origin/main")
+
+    def test_check_refuses_an_unknown_unit_or_base(self):
+        self.refused("is not a unit of the spec", "check", str(self.spec), "internal/a:Other", "origin/main")
+        self.refused("unit-input:", "check", str(self.spec), "internal/a:Parse", "origin/gone")
+        self.refused("unit-input:", "check", str(self.spec), "internal/a:Parse", "--all")
+
+    def test_refuses_a_spec_it_cannot_read(self):
+        self.refused("cannot read the unit spec", "check", str(self.tmp / "none"), "internal/a:Parse", "main")
+        self.refused("not a regular file", "next", str(self.tmp), "HEAD")
+        fifo = self.tmp / "fifo"
+        os.mkfifo(fifo)
+        self.refused("not a regular file", "next", str(fifo), "HEAD")
+        self.spec.write_text("task = 1\n")
+        self.refused("unit-input:", "next", str(self.spec), "HEAD")
+
+    def test_next_streams_the_request_then_the_commit_only(self):
+        self.write("internal/a/a.go", "package a // not committed\n")
+        self.write("internal/a/untracked.go", "package a\n")
+        got, stream = self.request("next", str(self.spec), "HEAD")
+        self.assertEqual(got, {"mode": "next", **ui.parse_spec(SPEC), "head": self.start, "uncommitted": 2})
+        with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as tar:
+            names = tar.getnames()
+            body = tar.extractfile("head/internal/a/a.go").read()
+        self.assertEqual(body, b"package a\n\nfunc A() {}\n\nfunc B() {}\n")
+        self.assertNotIn("head/internal/a/untracked.go", names)
+        self.assertEqual(names[-1], "complete")
+
+    def test_next_counts_no_change_in_a_clean_tree_and_writes_nothing(self):
+        before = self.snapshot()
+        got, _ = self.request("next", str(self.spec), self.start)
+        self.assertEqual(got["uncommitted"], 0)
+        self.check()
+        self.assertEqual(self.snapshot(), before)
+
+    def snapshot(self):
+        """Every file of the repository, .git included, with its contents."""
+        return {str(p.relative_to(self.repo)): p.read_bytes() for p in sorted(self.repo.rglob("*")) if p.is_file()}
+
+    def test_next_refuses_a_commit_that_is_not_there_or_cannot_be_exported(self):
+        self.refused("unit-input:", "next", str(self.spec), "0" * 40)
+        (self.repo / "link").symlink_to("notes.txt")
+        self.commit("a link")
+        self.refused("cannot export the tree", "next", str(self.spec), "HEAD")
+
+    def test_usage(self):
+        for args in ((), ("check", "a", "b"), ("next", "a"), ("list", "a", "b")):
+            out = self.run_script(*args)
+            self.assertEqual((out.returncode, out.stdout), (2, b""), args)
+            self.assertIn(b"usage:", out.stderr)
+
+
+class ExampleInTheDocstring(unittest.TestCase):
+    def test_the_documented_spec_is_accepted(self):
+        lines = ui.__doc__.split("are built:\n\n", 1)[1].split("\n\nEvery key", 1)[0]
+        example = "\n".join(line[2:] for line in lines.split("\n"))
+        self.assertEqual(tomllib.loads(example)["task"], "T-020")
+        self.assertEqual(ui.parse_spec(example.encode())["units"][0]["function"], "Verify")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,317 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	// testTimeout is the longest one run of a package's tests may take.
+	testTimeout = 2 * time.Minute
+	// maxOutput is the most one go command may print.
+	maxOutput = 16 << 20
+)
+
+// goRunner runs the go command in dir and returns what it printed, standard
+// error included, and its exit status. An error means there is no status to go
+// by.
+type goRunner func(ctx context.Context, dir string, args ...string) (string, int, error)
+
+// capped keeps the first maxOutput bytes written to it and notes that there
+// were more.
+type capped struct {
+	buf  bytes.Buffer
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := maxOutput - c.buf.Len(); len(p) > room {
+		c.over = true
+		c.buf.Write(p[:room])
+	} else {
+		c.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+// goCommand runs the toolchain's go command.
+func goCommand(ctx context.Context, dir string, args ...string) (string, int, error) {
+	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // G204: the program is fixed; the arguments are built here, no shell
+	cmd.Dir = dir
+	// A process a test leaves behind must not hold the output open for ever.
+	cmd.WaitDelay = 10 * time.Second
+	var out capped
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	if out.over {
+		return "", 0, fmt.Errorf("go %s printed more than %d bytes", strings.Join(args, " "), maxOutput)
+	}
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return out.buf.String(), 0, nil
+	case errors.As(err, &exit) && exit.ExitCode() > 0:
+		return out.buf.String(), exit.ExitCode(), nil
+	}
+	return "", 0, fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+}
+
+// result is what go test -json said about one test.
+type result struct {
+	passed, failed, skipped bool
+	// subFailed and subSkipped are about the test's subtests.
+	subFailed, subSkipped bool
+}
+
+// why says what keeps a result from being a pass, or "" if it is one.
+func (r result) why() string {
+	switch {
+	case r.failed || r.subFailed:
+		return "fails"
+	case r.skipped || r.subSkipped:
+		return "is skipped, in whole or in part; a skip is not a pass"
+	case !r.passed:
+		return "gave no result; it did not run and pass"
+	}
+	return ""
+}
+
+// readEvents reads the output of go test -json: what it says about each
+// top-level test, and the text a reader wants to see.
+func readEvents(output string) (map[string]result, string) {
+	results := map[string]result{}
+	var printed strings.Builder
+	for line := range strings.SplitSeq(output, "\n") {
+		var ev struct{ Action, Test, Output string }
+		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &ev) != nil || ev.Action == "" {
+			if line != "" {
+				printed.WriteString(line + "\n")
+			}
+			continue
+		}
+		// The lines that say a test started or passed are left out.
+		if text := strings.TrimLeft(ev.Output, " "); !strings.HasPrefix(text, "=== ") && !strings.HasPrefix(text, "--- PASS") {
+			printed.WriteString(ev.Output)
+		}
+		name, _, sub := strings.Cut(ev.Test, "/")
+		if name == "" {
+			continue
+		}
+		r := results[name]
+		switch {
+		case ev.Action == "pass" && !sub:
+			r.passed = true
+		case ev.Action == "fail" && !sub:
+			r.failed = true
+		case ev.Action == "skip" && !sub:
+			r.skipped = true
+		case ev.Action == "fail":
+			r.subFailed = true
+		case ev.Action == "skip":
+			r.subSkipped = true
+		}
+		results[name] = r
+	}
+	return results, printed.String()
+}
+
+// verdict is the judgement of one unit.
+type verdict struct {
+	// reasons is why the unit is not finished; empty if it is.
+	reasons []string
+	// passed names the unit's tests and those of the earlier units of its
+	// package, once each has passed.
+	passed []string
+	// excluded names the test files left out of the build.
+	excluded []string
+	// output is what the run printed.
+	output string
+	// ran is whether the tests were run, and profile the coverage profile the
+	// run wrote, nil if it wrote none.
+	ran     bool
+	profile []byte
+}
+
+func (v verdict) finished() bool { return len(v.reasons) == 0 }
+
+// checker judges the units of one spec in the tree at root.
+type checker struct {
+	root   string
+	units  []unit
+	goTool goRunner
+}
+
+// plan is how the tests of one unit's package are to be built and which of
+// them must pass.
+type plan struct {
+	due      []string
+	excluded []string
+	missing  []string
+}
+
+// planTests sorts the package's test files for unit k: those that hold only
+// tests of later units are left out. It fails if the files cannot be sorted,
+// which the unit spec or the tests have to put right.
+func planTests(units []unit, k int, src pkgSources) (plan, error) {
+	pkg := units[k].Package
+	owner := map[string]int{}
+	for i, u := range units {
+		if u.Package != pkg {
+			continue
+		}
+		for _, t := range u.Tests {
+			owner[t] = i
+		}
+	}
+	var p plan
+	declared := map[string]string{}
+	for _, f := range src.testFiles {
+		due, later := "", ""
+		for _, t := range f.tests {
+			i, owned := owner[t]
+			if !owned {
+				continue
+			}
+			if other, ok := declared[t]; ok {
+				return plan{}, fmt.Errorf("%s: %s is declared in both %s and %s, so a result cannot be told apart", pkg, t, other, f.name)
+			}
+			declared[t] = f.name
+			if i <= k {
+				due = t
+			} else {
+				later = t
+			}
+		}
+		switch {
+		case due != "" && later != "":
+			return plan{}, fmt.Errorf("%s/%s holds %s and %s, a test of a later unit; put each unit's tests in a file of their own",
+				pkg, f.name, due, later)
+		case later != "":
+			p.excluded = append(p.excluded, f.name)
+		}
+	}
+	for i := 0; i <= k; i++ {
+		if units[i].Package != pkg {
+			continue
+		}
+		for _, t := range units[i].Tests {
+			p.due = append(p.due, t)
+			if _, ok := declared[t]; !ok {
+				p.missing = append(p.missing,
+					fmt.Sprintf("%s of unit %s is not declared in a test file of %s that is built", t, units[i].id(), pkg))
+			}
+		}
+	}
+	return p, nil
+}
+
+// unit judges unit k. An error means no judgement could be made.
+func (c *checker) unit(ctx context.Context, k int) (verdict, error) {
+	u := c.units[k]
+	src, err := inspect(c.root, u.Package)
+	var bad unreadable
+	switch {
+	case errors.As(err, &bad):
+		return verdict{reasons: []string{bad.why}}, nil
+	case err != nil:
+		return verdict{}, err
+	}
+	p, err := planTests(c.units, k, src)
+	if err != nil {
+		return verdict{}, err
+	}
+	v := verdict{excluded: p.excluded}
+	for i := 0; i <= k; i++ {
+		if e := c.units[i]; e.Package == u.Package && !src.functions[e.Function] {
+			v.reasons = append(v.reasons, fmt.Sprintf("%s is not declared, with a body, in %s", e.Function, e.Package))
+		}
+	}
+	v.reasons = append(v.reasons, p.missing...)
+	if !v.finished() {
+		return v, nil
+	}
+	if err := c.runTests(ctx, u.Package, p, &v); err != nil {
+		return verdict{}, err
+	}
+	return v, nil
+}
+
+// runTests runs the package's tests once and adds what it learns to v.
+func (c *checker) runTests(ctx context.Context, pkg string, p plan, v *verdict) (err error) {
+	tmp, err := os.MkdirTemp("", "unitloop-")
+	if err != nil {
+		return fmt.Errorf("create a temporary directory: %w", err)
+	}
+	defer func() {
+		if rerr := os.RemoveAll(tmp); rerr != nil && err == nil {
+			err = fmt.Errorf("remove %s: %w", tmp, rerr)
+		}
+	}()
+	profile := filepath.Join(tmp, "cover.out")
+	args := []string{"test", "-race", "-count=1", "-json", "-timeout", testTimeout.String(),
+		"-covermode=atomic", "-coverprofile=" + profile}
+	if len(p.excluded) > 0 {
+		// An overlay entry with no replacement hides the file from the build.
+		replace := map[string]string{}
+		for _, name := range p.excluded {
+			replace[filepath.Join(c.root, filepath.FromSlash(pkg), name)] = ""
+		}
+		data, err := json.Marshal(map[string]any{"Replace": replace})
+		if err != nil {
+			return fmt.Errorf("encode the build overlay: %w", err)
+		}
+		overlay := filepath.Join(tmp, "overlay.json")
+		if err := os.WriteFile(overlay, data, 0o600); err != nil {
+			return fmt.Errorf("write the build overlay: %w", err)
+		}
+		args = append(args, "-overlay="+overlay)
+	}
+	target := "."
+	if pkg != "." {
+		target = "./" + path.Clean(pkg)
+	}
+	// Beyond the test's own limit, for a build that hangs.
+	ctx, cancel := context.WithTimeout(ctx, testTimeout+3*time.Minute)
+	defer cancel()
+	output, status, err := c.goTool(ctx, c.root, append(args, target)...)
+	if err != nil {
+		return fmt.Errorf("run the tests of %s: %w", pkg, err)
+	}
+	v.ran = true
+	results, printed := readEvents(output)
+	due := slices.Clone(p.due)
+	slices.Sort(due)
+	for _, name := range due {
+		if why := results[name].why(); why != "" {
+			v.reasons = append(v.reasons, name+" "+why)
+		} else {
+			v.passed = append(v.passed, name)
+		}
+	}
+	if status != 0 {
+		v.reasons = append(v.reasons, fmt.Sprintf("go test -race of %s exited %d", pkg, status))
+	}
+	if !v.finished() {
+		v.output = printed
+	}
+	data, err := readCapped(profile, maxOutput)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read the coverage profile of %s: %w", pkg, err)
+	default:
+		v.profile = data
+	}
+	return nil
+}

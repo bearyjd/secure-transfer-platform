@@ -5,14 +5,21 @@
 # (or docker). Two steps use the network, before any check runs, and both are
 # verified: building the image (base pinned by digest, tools checked against
 # the Go checksum database) and downloading modules listed in go.sum
-# (verify-red also downloads those of the base's go.sum).
+# (verify-red also downloads those of the base's go.sum). unit-check and
+# next-unit run no networked step: they need the image and the modules to be
+# there already.
 #
-#   make verify                       format, vet, lint, vulnerability scan, tests,
+#   make verify                      format, vet, lint, vulnerability scan, tests,
 #                                     golden vector cross-check
 #   make verify-acceptance IDS="AT-01 AT-02"
 #   make verify-repeat BASE=origin/main
 #   make verify-judged BASE=origin/main IDS="AT-01 AT-02"
 #   make verify-red BASE=origin/main  new tests fail on base and pass on the branch
+#   make -s --no-print-directory next-unit SPEC=<unit spec>
+#                                     the first unfinished function of the spec
+#   make unit-check SPEC=<unit spec> UNIT=<package>:<function> [BASE=<ref>]
+#                                     test that function's package with the race
+#                                     detector; coverage of the changed lines
 #   make dev-shell                    a shell inside the image
 #   make dev-image-refresh            rebuild the image, new vulnerability snapshot
 #   make gate-selftest                every gate self-test fixture gets its verdict
@@ -149,6 +156,46 @@ verify-red: dev-deps
 	if [ "$$failed" -ne 0 ]; then echo "verify-red: FAIL"; exit 1; fi; \
 	echo "verify-red: PASS"
 
+# The unit loop (tools/unitloop): quick feedback while a task is built one
+# function at a time. Not a gate: scripts/gate.sh alone decides. The unit spec
+# is described in scripts/unit-input.py.
+#
+# Neither target builds the image or downloads a module, so neither uses the
+# network; run make dev-deps once first. Unlike a check of the gate, they keep
+# the Go build cache between runs, which is what makes them take seconds: one
+# directory for each checkout and image under $(DEV_CACHE)/unit, which no other
+# target mounts. Code from the change can write to it. Delete it at any time.
+#
+# UNIT_PREPARE sets id (the image) and cache (the build cache's directory).
+UNIT_PREPARE = id=$$(bash scripts/dev-image-id.sh check '$(ENGINE)' '$(DEV_IID)' '$(DEV_INPUTS)') || \
+		{ echo "unit loop: no toolchain image for these inputs; run make dev-deps once (it uses the network)"; exit 1; }; \
+	key=$$(printf '%s %s' '$(CURDIR)' '$(DEV_INPUTS)' | sha256sum | cut -c1-32) || exit 1; \
+	cache="$(DEV_CACHE)/unit/$$key"; mkdir -p "$$cache" || exit 1
+# The request, and for next-unit the tree, come in on standard input and are
+# held on the container's own tmpfs: no other file is written on the host.
+UNIT_RUN = $(ENGINE) run --rm -i --network=none $(DEV_USER) $(DEV_SRC) \
+	-v "$(DEV_CACHE)/mod:/go/pkg/mod:ro,z" -v "$$cache:/cache:z" --tmpfs /judge:rw,mode=1777 \
+	-e GOPROXY=off -e GOTOOLCHAIN=local
+
+# Judges the working tree, committed or not.
+unit-check: dev-check-host
+	@test -n "$$SPEC" && test -n "$$UNIT" || \
+		{ echo "usage: make unit-check SPEC=<unit spec> UNIT=<package>:<function> [BASE=<ref>]"; exit 1; }; \
+	$(UNIT_PREPARE); \
+	request=$$(python3 -I scripts/unit-input.py check "$$SPEC" "$$UNIT" "$${BASE:-origin/main}") || exit 1; \
+	printf '%s\n' "$$request" | \
+		$(UNIT_RUN) "$$id" bash -euc 'cat >/judge/request.json; exec make --no-print-directory unit-check'
+
+# Judges the commit at HEAD, so that the answer comes from what is in git. The
+# stream holds bytes a shell variable cannot, so it goes straight through the
+# pipe; if the script fails it writes nothing, and the container fails too.
+next-unit: dev-check-host
+	@test -n "$$SPEC" || { echo "usage: make next-unit SPEC=<unit spec>"; exit 1; }; \
+	$(UNIT_PREPARE); \
+	head=$$(git rev-parse --verify 'HEAD^{commit}') || exit 1; \
+	python3 -I scripts/unit-input.py next "$$SPEC" "$$head" | \
+		$(UNIT_RUN) "$$id" bash -euc 'IFS= read -r request; printf "%s\n" "$$request" >/judge/request.json; tar -x -C /judge -f -; test -f /judge/complete; chmod -R a-w /judge/head; exec make --no-print-directory next-unit'
+
 dev-check-host:
 	@test -n "$(ENGINE)" || { echo "need podman or docker"; exit 1; }
 	@echo '$(DEV_INPUTS)' | grep -qxE '[0-9a-f]{64}' || { echo "could not hash $(DEV_DIR)"; exit 1; }
@@ -245,6 +292,7 @@ verify: in-image vulndb-fresh
 	fi
 	python3 -I tools/test_plan.py
 	python3 -I tools/test_refdecode.py
+	python3 -I tools/test_unit_input.py
 
 # Run the named acceptance tests (space-separated ids such as "AT-01 AT-02").
 # Test functions are named Test_AT_NN. Every named id must run and pass: the
@@ -290,6 +338,19 @@ verify-red: in-image
 	test -d "$(FORKDIR)" && test -d "$(HEADDIR)" || { echo "verify-red: FORKDIR '$(FORKDIR)' and HEADDIR '$(HEADDIR)' must be directories"; exit 1; }; \
 	go run ./tools/verifyred -side '$(SIDE)' -fork "$(FORKDIR)" -head "$(HEADDIR)" -work /cache/verify-red
 
+# The container side of the unit loop. The checkout is read-only; the tool is
+# built from it.
+UNITLOOP = test -s /judge/request.json && go build -o /tmp/unitloop ./tools/unitloop && \
+	/tmp/unitloop -input /judge/request.json
+
+unit-check: in-image
+	@$(UNITLOOP) -mode check -root "$(CURDIR)"
+
+# The tree judged is the one the host piped in.
+next-unit: in-image
+	@test -f /judge/complete || { echo "next-unit: no complete tree in /judge"; exit 1; }
+	@$(UNITLOOP) -mode next -root /judge/head
+
 gate-selftest:
 	@echo "gate-selftest runs on the host: it needs git and the container engine"; exit 1
 
@@ -297,4 +358,4 @@ gate-selftest:
 
 endif
 
-.PHONY: verify verify-acceptance verify-repeat verify-judged verify-red
+.PHONY: verify verify-acceptance verify-repeat verify-judged verify-red unit-check next-unit
