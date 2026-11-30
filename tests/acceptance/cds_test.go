@@ -596,8 +596,9 @@ func without(tree judge.Tree, names ...string) judge.Tree {
 // answer says and every other one left; received files appearing in the
 // destination complete and replacing nothing; refused entries, themselves, in
 // the quarantine under names of their own with their content, replacing
-// nothing; the destination otherwise unchanged. What else a program may put in
-// the quarantine directory the contract does not say, so it is not judged.
+// nothing; each received or refused entry there before it left the spool; the
+// destination otherwise unchanged. What else a program may put in the
+// quarantine directory the contract does not say, so it is not judged.
 func (b *cdsBench) receive(label string, r reception, want expected) {
 	t := b.t
 	t.Helper()
@@ -617,13 +618,17 @@ func (b *cdsBench) receive(label string, r reception, want expected) {
 		}
 		contents[name], sizes[name] = content, spoolBefore[name].Size
 	}
-	dest, err := filepath.EvalSymlinks(r.dest)
-	b.check(err)
-	watch := judge.Watch(t, dest)
-	// Nothing else on the bench is receive's to change: not the ingress spool,
-	// and not the other route's egress spool.
 	from, err := filepath.EvalSymlinks(r.spool)
 	b.check(err)
+	dest, err := filepath.EvalSymlinks(r.dest)
+	b.check(err)
+	quarantine, err := filepath.EvalSymlinks(r.quarantine)
+	b.check(err)
+	// One watch on all three, so that what happens in one is in order with what
+	// happens in the others.
+	watch := judge.Watch(t, from, dest, quarantine)
+	// Nothing else on the bench is receive's to change: not the ingress spool,
+	// and not the other route's egress spool.
 	untouchable := []string{b.spool, b.packages}
 	for _, egress := range []string{b.high, b.low} {
 		if resolved, err := filepath.EvalSymlinks(egress); err != nil || resolved != from {
@@ -665,7 +670,7 @@ func (b *cdsBench) receive(label string, r reception, want expected) {
 	watch.Close(t)
 	appeared := map[string]int{}
 	for _, e := range events {
-		if !slices.Contains(want.received, e.Name) {
+		if e.Dir != dest || !slices.Contains(want.received, e.Name) {
 			continue
 		}
 		if e.Mask&(syscall.IN_MODIFY|syscall.IN_DELETE|syscall.IN_MOVED_FROM) != 0 {
@@ -715,13 +720,33 @@ func (b *cdsBench) receive(label string, r reception, want expected) {
 		b.check(err)
 		found = append(found, content)
 	}
+	left := slices.Clone(found)
 	for _, name := range slices.Sorted(maps.Keys(want.refused)) {
-		i := slices.Index(found, contents[name])
+		i := slices.Index(left, contents[name])
 		if i < 0 {
 			t.Fatalf("%s: %q is not in quarantine: new there are %q %q, want the entry itself, %q",
 				label, name, added, found, contents[name])
 		}
-		found = slices.Delete(found, i, i+1) // each stands for one entry
+		left = slices.Delete(left, i, i+1) // each stands for one entry
+	}
+
+	// The order: an entry leaves the spool only once it is where it goes, so
+	// that a run that stops anywhere has lost nothing.
+	var stores []judge.Store
+	for _, name := range want.received {
+		stores = append(stores, judge.Store{Name: name, To: dest, As: []string{name}, Named: true})
+	}
+	for _, name := range slices.Sorted(maps.Keys(want.refused)) {
+		var as []string
+		for i, content := range found {
+			if content == contents[name] {
+				as = append(as, added[i])
+			}
+		}
+		stores = append(stores, judge.Store{Name: name, To: quarantine, As: as})
+	}
+	if err := judge.KeptUntilStored(events, from, stores); err != nil {
+		t.Fatalf("%s: %v: %v", label, err, events)
 	}
 	others(label + ": receive may change only its three directories")
 }

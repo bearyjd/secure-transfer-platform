@@ -39,6 +39,50 @@ func at02(t testing.TB, prog judge.Program) {
 	modifiedEncoding(parts, signed, refuse)
 	modifiedEnvelope(b.control.key, parts, refuse)
 	signedButInvalid(b, record, refuse)
+	for _, s := range onTheSystemClock() {
+		modifiedAsRun(b, s)
+	}
+}
+
+// modifiedAsRun shows each kind of refusal of a modified authorization where
+// the program reads the system clock, as an appliance does.
+func modifiedAsRun(b *authzBench, s setting) {
+	b.t.Helper()
+	run := b.shows(s, "before it is modified", b.configIn(s), b.control)
+	record := run.want
+	payload := records.Encode(record.Payload())
+	parts := b.control.key.SignParts(b.control.key.KID(), payload)
+	signed := parts.Envelope()
+	kept := func(label string, m records.Map) {
+		b.t.Helper()
+		p := parts
+		p.Payload = records.Encode(m)
+		run.refuses("signature kept, "+label, "BAD_SIGNATURE", p.Envelope())
+	}
+	kept("route changed to LOW", record.Payload().With(6, records.Low))
+	kept("expiry moved back", record.Payload().With(5, record.ExpiresAt-1))
+	kept("issuer changed to the other trusted appliance", record.Payload().With(3, b.second.id))
+	kept("an unknown field added", record.Payload().With(9, "x"))
+	run.refuses("a payload byte changed", "BAD_SIGNATURE",
+		flipped(signed, bytes.Index(signed, payload)+len(payload)/2, 0x01))
+	run.refuses("a zero byte appended", "MALFORMED", joined(signed, []byte{0}))
+	run.refuses("the last byte removed", "MALFORMED", signed[:len(signed)-1])
+	run.refuses("padded to one byte over the limit", "TOO_LARGE",
+		joined(signed, make([]byte, records.AuthorizationLimit+1-len(signed))))
+	run.refuses("the tag in a longer form", "NON_CANONICAL",
+		joined(records.WideHead(records.Tagged, 18, 1), signed[len(records.Head(records.Tagged, 18)):]))
+	run.refuses("no tag", "ENVELOPE", signed[len(records.Head(records.Tagged, 18)):])
+
+	again := func(label, code string, m records.Map) {
+		b.t.Helper()
+		run.refuses("signed again, "+label, code, b.control.key.SignPayload(records.Encode(m)))
+	}
+	again("another record type", "WRONG_RECORD", record.Payload().With(0, records.ManifestType))
+	again("version 2", "UNSUPPORTED_VERSION", record.Payload().With(1, 2))
+	again("an unknown field", "UNKNOWN_FIELD", record.Payload().With(9, "x"))
+	again("no route", "MISSING_FIELD", record.Payload().Without(6))
+	again("a route in small letters", "BAD_VALUE", record.Payload().With(6, "high"))
+	again("expires_at equal to issued_at", "INCONSISTENT", record.Payload().With(5, record.IssuedAt))
 }
 
 type refusal func(label, code string, authorization []byte)

@@ -4,7 +4,10 @@
 //
 // Run under its own name it keeps the contract. A self-test starts it through a
 // link named "<anything>+<fault>", and then it breaks the contract in that one
-// way, to show that the acceptance tests fail it.
+// way, to show that the acceptance tests fail it. A fault named
+// "<fault>@system-clock" is there only in a run without --now, and one named
+// "<fault>@production" only in a run whose appliance file names the production
+// environment, as a wrong program may check less where the tests look less.
 package main
 
 import (
@@ -24,13 +27,26 @@ import (
 	"time"
 )
 
-// fault is how this run breaks the contract, empty for the correct fake.
-var fault = func() string {
+// fault is how this run breaks the contract, empty for the correct fake, and
+// only is the kind of run it is limited to, empty for every run.
+var fault, only = func() (string, string) {
 	_, name, _ := strings.Cut(filepath.Base(os.Args[0]), "+")
-	return name
+	name, kind, _ := strings.Cut(name, "@")
+	return name, kind
 }()
 
 func faulty(name string) bool { return fault == name }
+
+// restrict drops a fault that is not for a run of this kind.
+func restrict(a arguments) {
+	switch {
+	case only == "":
+	case only == "system-clock" && a.now == nil:
+	case only == "production" && peekProduction(a.appliance):
+	default:
+		fault = ""
+	}
+}
 
 const (
 	accepted = 0
@@ -103,6 +119,7 @@ func run(args []string) int {
 	if !ok {
 		return usage
 	}
+	restrict(a)
 	if faulty("refuses-everything") {
 		return refuse(badSignature)
 	}

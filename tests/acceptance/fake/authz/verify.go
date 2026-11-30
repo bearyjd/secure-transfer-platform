@@ -282,6 +282,12 @@ func verifyAuthorization(data []byte, trusted []entry) (authorization, string) {
 		candidates = slices.DeleteFunc(candidates, func(e entry) bool { return string(e.kid) != string(trusted[0].kid) })
 	}
 	if len(candidates) == 0 {
+		if faulty("trusts-unknown-kid") {
+			// Whatever the payload says, with no key to hold it against.
+			a, code := payloadRecord(payload)
+			a.payload, a.wholeMessage = payload, data
+			return a, code
+		}
 		return none, untrustedKey
 	}
 	var signer *entry
@@ -300,7 +306,7 @@ func verifyAuthorization(data []byte, trusted []entry) (authorization, string) {
 			}
 		}
 	}
-	if faulty("no-signature-check") {
+	if faulty("no-signature-check") || unverified(kid, trusted) {
 		signer = &candidates[0]
 	}
 	if faulty("payload-first") {
@@ -319,10 +325,18 @@ func verifyAuthorization(data []byte, trusted []entry) (authorization, string) {
 		return none, code
 	}
 	a.payload, a.wholeMessage = payload, data
-	if !issuerMatches(signer.appliance, a.issuer) {
+	later := slices.IndexFunc(trusted, func(e entry) bool { return string(e.kid) == string(kid) }) >= 2
+	if !issuerMatches(signer.appliance, a.issuer) && (!later || !faulty("checks-first-issuers-only")) {
 		return a, wrongIssuer
 	}
 	return a, ""
+}
+
+// unverified reports whether a wrong fake takes the signature under this kid
+// without looking at it, as one that verifies for some trusted keys only.
+func unverified(kid []byte, trusted []entry) bool {
+	at := slices.IndexFunc(trusted, func(e entry) bool { return string(e.kid) == string(kid) })
+	return faulty("verifies-first-key-only") && at > 0 || faulty("verifies-first-keys-only") && at >= 8
 }
 
 func issuerMatches(trusted, claimed string) bool {

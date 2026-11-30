@@ -25,9 +25,91 @@ func at05(t testing.TB, prog judge.Program) {
 	b.showAccepted()
 	untrustedKeys(b)
 	wrongIssuers(b)
+	everyKeysIssuer(b)
 	unusableConfigurations(b)
 	otherRoles(b)
 	smallOrderKeys(b)
+	for _, s := range onTheSystemClock() {
+		unauthorizedAsRun(b, s)
+	}
+}
+
+// unauthorizedAsRun shows who is refused, and with what configuration nobody is
+// accepted, where the program reads the system clock, as an appliance does.
+func unauthorizedAsRun(b *authzBench, s setting) {
+	t := b.t
+	t.Helper()
+	stranger := records.NewSigningKey(t)
+	run := b.shows(s, "a trusted issuer", b.configIn(s), b.control)
+	record := run.want
+	own := record
+	own.Issuer = "control-09"
+	run.refuses("signed by a key nobody trusts", "UNTRUSTED_KEY", record.Signed(stranger))
+	run.refuses("an unknown issuer with its own key", "UNTRUSTED_KEY", own.Signed(stranger))
+	run.refuses("signed by a trusted key under an unknown kid", "UNTRUSTED_KEY",
+		b.control.key.SignParts(stranger.KID(), records.Encode(record.Payload())).Envelope())
+	run.refuses("the appliance's own signing key", "UNTRUSTED_KEY", record.Signed(b.source))
+	for _, c := range []struct {
+		label, issuer string
+		key           records.SigningKey
+	}{
+		{"the first issuer's key naming the second", b.second.id, b.control.key},
+		{"the second issuer's key naming the first", b.control.id, b.second.key},
+		{"a trusted key naming an unknown appliance", "control-03", b.control.key},
+		{"a trusted key naming a name that begins its own", "control-0", b.control.key},
+	} {
+		a := record
+		a.Issuer = c.issuer
+		run.refuses(c.label, "ISSUER_MISMATCH", a.Signed(c.key))
+	}
+	for _, purpose := range []string{records.RecipientHigh, records.RecipientLow} {
+		config := b.configIn(s)
+		config.Trusted = append(config.Trusted, records.Trusted("control-09", purpose, stranger.Public))
+		label := "a key trusted only as " + purpose
+		b.shows(s, "a trusted issuer beside "+label, config, b.control).
+			refuses(label, "UNTRUSTED_KEY", own.Signed(stranger))
+	}
+
+	// A configuration that cannot be used, each beside the one that can.
+	unusable := func(label string, appliance []byte, authorization []byte) {
+		t.Helper()
+		r := run.good
+		r.appliance, r.authorization = appliance, authorization
+		b.refusesBeside(s.label+": "+label, r, "CONFIG_INVALID", run.good, run.want)
+	}
+	signed := run.good.authorization
+	valid := run.good.appliance
+	unusable("appliance file with a byte after it", joined(valid, []byte{0}), signed)
+	unusable("appliance file that is empty", []byte{}, signed)
+	change := func(label string, change func(a *records.Appliance)) {
+		t.Helper()
+		a := b.configIn(s)
+		change(&a)
+		unusable(label, a.Bytes(), signed)
+	}
+	change("appliance file with a trusted key twice", func(a *records.Appliance) {
+		a.Trusted = append(a.Trusted, a.Trusted[0])
+	})
+	change("appliance file in which a SOURCE trusts a manifest key", func(a *records.Appliance) {
+		a.Trusted = append(a.Trusted, records.Trusted("other-01", records.ManifestSigning, stranger.Public))
+	})
+	change("appliance file of another role", func(a *records.Appliance) {
+		a.Role, a.Keys, a.Trusted = records.HighGateway, nil, nil
+	})
+	for _, public := range smallOrderEncodings(t) {
+		change(fmt.Sprintf("a trusted key of small order %X", public), func(a *records.Appliance) {
+			a.Trusted = append(a.Trusted, records.Trusted("control-09", records.AuthorizationSigning, public))
+		})
+	}
+	// Signed with no private key at all, under the identity point.
+	identity := append([]byte{1}, make([]byte, 31)...)
+	forged := records.Parts{
+		Protected: records.Protected(records.KID(identity)), Unprotected: records.Map{},
+		Payload: records.Encode(own.Payload()), Signature: append(slices.Clone(identity), make([]byte, 32)...),
+	}
+	config := b.configIn(s)
+	config.Trusted = append(config.Trusted, records.Trusted(own.Issuer, records.AuthorizationSigning, identity))
+	unusable("a forged authorization under a key of small order", config.Bytes(), forged.Envelope())
 }
 
 func untrustedKeys(b *authzBench) {
@@ -127,6 +209,36 @@ func wrongIssuers(b *authzBench) {
 	a.Issuer, a.ExpiresAt = b.second.id, a.IssuedAt
 	b.refuses("naming another issuer with an impossible window", b.ordinary(a.Signed(b.control.key)),
 		"INCONSISTENT")
+}
+
+// everyKeysIssuer: whichever trusted key signed, and wherever it stands in the
+// list, it authorizes for its own appliance only.
+func everyKeysIssuer(b *authzBench) {
+	t := b.t
+	t.Helper()
+	others := b.fullList()
+	for _, s := range append([]setting{toldTheTime()}, onTheSystemClock()...) {
+		config := b.trusting(s, others)
+		last := others[len(others)-1]
+		run := b.shows(s, "the last key of a full list", config, last)
+		a := run.want
+		a.Issuer = b.control.id
+		run.refuses("the last key of a full list naming the first issuer", "ISSUER_MISMATCH", a.Signed(last.key))
+		rotated := others[0]
+		a.Issuer = b.second.id
+		run.refuses("a second key of the first issuer naming the second", "ISSUER_MISMATCH", a.Signed(rotated.key))
+	}
+	// Every further key, each naming the appliance of the first.
+	s := toldTheTime()
+	run := b.shows(s, "a full list", b.trusting(s, others), b.control)
+	for i, other := range others {
+		a := b.recordIn(s, fmt.Sprintf("further key %d of a full list", i))
+		if other.id == a.Issuer {
+			a.Issuer = b.second.id
+		}
+		run.refuses(fmt.Sprintf("further key %d of a full list naming another appliance", i),
+			"ISSUER_MISMATCH", a.Signed(other.key))
+	}
 }
 
 // unusableConfigurations gives the program configurations it must not run

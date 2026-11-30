@@ -101,6 +101,69 @@ func at03(t testing.TB, prog judge.Program) {
 	forged("an expired window", record.Payload().With(5, testNow-1))
 	forged("a window not yet open", record.Payload().With(4, testNow+1))
 	forged("another issuer", record.Payload().With(3, b.second.id))
+
+	everyTrustedKey(b)
+}
+
+// everyTrustedKey: the signature is verified under whichever trusted key the
+// header names, not only under the first, and also where the program reads the
+// system clock.
+func everyTrustedKey(b *authzBench) {
+	t := b.t
+	t.Helper()
+	// A full list of 64 trusted keys: the two issuers first, the recipients,
+	// then a second key of the first issuer and 59 further issuers.
+	others := b.fullList()
+	rotated := others[0]
+	stranger := records.NewSigningKey(t)
+	// under signs the record with the key but names the kid of the one trusted.
+	under := func(trusted, signer records.SigningKey, record records.Authorization) []byte {
+		return signer.SignParts(trusted.KID(), records.Encode(record.Payload())).Envelope()
+	}
+
+	for _, s := range append([]setting{toldTheTime()}, onTheSystemClock()...) {
+		for _, c := range []struct {
+			label   string
+			trusted issuer
+		}{
+			{"the first trusted key", b.control},
+			{"the second issuer", b.second},
+			{"a second key of the first issuer", rotated},
+			{"the last key of a full list", others[len(others)-1]},
+		} {
+			run := b.shows(s, c.label, b.trusting(s, others), c.trusted)
+			record, signed := run.want, run.good.authorization
+			refuse := func(label string, authorization []byte) {
+				t.Helper()
+				run.refuses(c.label+": "+label, "BAD_SIGNATURE", authorization)
+			}
+			parts := c.trusted.key.SignParts(c.trusted.key.KID(), records.Encode(record.Payload()))
+			zeros := parts
+			zeros.Signature = make([]byte, 64)
+			changed := parts
+			changed.Payload = records.Encode(record.Payload().With(6, records.Low))
+			another := b.control.key
+			if c.trusted.id == b.control.id {
+				another = b.second.key
+			}
+			refuse("the first byte of the signature changed", flipped(signed, len(signed)-64, 0x01))
+			refuse("the last byte of the signature changed", flipped(signed, len(signed)-1, 0x01))
+			refuse("a signature of zeros", zeros.Envelope())
+			refuse("signature kept, route changed to LOW", changed.Envelope())
+			refuse("signed by an unknown key under its kid", under(c.trusted.key, stranger, record))
+			refuse("signed by another trusted issuer under its kid", under(c.trusted.key, another, record))
+		}
+	}
+
+	// Every key of the full list, wherever it stands.
+	s := toldTheTime()
+	run := b.shows(s, "a full list", b.trusting(s, others), b.control)
+	for i, other := range others {
+		record := b.recordIn(s, fmt.Sprintf("key %d of a full list", i))
+		record.Issuer = other.id
+		run.refuses(fmt.Sprintf("a signature by an unknown key under further key %d of a full list", i),
+			"BAD_SIGNATURE", under(other.key, stranger, record))
+	}
 }
 
 // addOrder returns the signature with L, the order of Ed25519's base point,

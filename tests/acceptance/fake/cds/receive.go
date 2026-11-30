@@ -232,9 +232,67 @@ func take(r *report, spool, dest, quarantine, name string, most int64) error {
 	}
 }
 
+// removeThenStore reads the entry, takes it out of the spool and only then
+// writes it where it goes, under a temporary name that it renames: a run that
+// stops in between has lost it.
+func removeThenStore(path, target string) error {
+	data, err := os.ReadFile(path) //nolint:gosec // A spool entry.
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	temporary := target + ".tmp"
+	if err := os.WriteFile(temporary, data, 0o600); err != nil { //nolint:gosec // This fault stores late.
+		return err
+	}
+	return os.Rename(temporary, target)
+}
+
+// storeAroundRemoval takes the entry out of the spool half way through storing
+// it: after a complete copy that does not have its name yet, for the fault
+// removes-before-naming, and otherwise after the name and before the content.
+func storeAroundRemoval(path, target string) error {
+	data, err := os.ReadFile(path) //nolint:gosec // A spool entry.
+	if err != nil {
+		return err
+	}
+	if faulty("removes-before-naming") {
+		// A complete copy, but not yet under its name.
+		temporary := target + ".tmp"
+		if err := os.WriteFile(temporary, data, 0o600); err != nil { //nolint:gosec // This fault names late.
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		return os.Rename(temporary, target)
+	}
+	// The name first and the content after the entry has gone.
+	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // This fault writes late.
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	_, err = f.Write(data)
+	return errors.Join(err, f.Close())
+}
+
 // moveTo moves a file into the destination, atomically and replacing nothing.
 func moveTo(path, target string) error {
 	switch {
+	case faulty("removes-before-storing"):
+		return removeThenStore(path, target)
+	case faulty("removes-before-naming"):
+		return storeAroundRemoval(path, target)
+	case faulty("keeps-under-another-name"):
+		if err := os.Link(path, target); err != nil {
+			return err
+		}
+		return os.Rename(path, filepath.Join(filepath.Dir(path), ".done-"+filepath.Base(path)))
 	case faulty("overwrites"):
 		return os.Rename(path, target)
 	case faulty("copies-in-place"):
@@ -324,6 +382,12 @@ func refuseEntry(path, target, quarantine, name, code string) error {
 	}
 	if info.IsDir() || faulty("quarantine-replaces") {
 		return os.Rename(path, moved)
+	}
+	if info.Mode().IsRegular() && faulty("removes-before-quarantine") {
+		return removeThenStore(path, moved)
+	}
+	if info.Mode().IsRegular() && faulty("removes-while-quarantining") {
+		return storeAroundRemoval(path, moved)
 	}
 	// A link to the entry itself, also when it is a symbolic link.
 	if err := os.Link(path, moved); err != nil {

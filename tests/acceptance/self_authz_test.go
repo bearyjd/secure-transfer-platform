@@ -56,6 +56,10 @@ func TestSelfAT02(t *testing.T) {
 		fails("no-text-check", "with the control character"),
 		fails("exit-0-refusals", "signature kept, route changed to LOW", "exit status 0"),
 		fails("refusal-explains", "signature kept, route changed to LOW", "not allowed [detail]"),
+		fails("no-signature-check@system-clock", "without --now", "signature kept"),
+		fails("no-signature-check@production", "production, without --now", "signature kept"),
+		fails("no-unknown-check@system-clock", "without --now", "an unknown field"),
+		fails("no-canonical-check@production", "production, without --now", "in a longer form"),
 	)
 }
 
@@ -71,6 +75,12 @@ func TestSelfAT03(t *testing.T) {
 		fails("any-trusted-key", "signed by the other trusted issuer under the first one's kid"),
 		fails("payload-first", "a bad signature and another record type", "WRONG_RECORD"),
 		fails("time-before-signature", "a bad signature and an expired window", "EXPIRED"),
+		fails("verifies-first-key-only", "the second issuer", "signature"),
+		fails("verifies-first-keys-only", "the last key of a full list", "signature"),
+		fails("verifies-first-key-only@system-clock", "without --now", "the second issuer"),
+		fails("verifies-first-key-only@production", "production, without --now", "the second issuer"),
+		fails("no-signature-check@system-clock", "without --now", "signature"),
+		fails("no-signature-check@production", "production, without --now", "signature"),
 	)
 }
 
@@ -115,5 +125,13 @@ func TestSelfAT05(t *testing.T) {
 		fails("no-role-check", "a production appliance of another role"),
 		fails("no-small-order", "a trusted key of small order"),
 		fails("drops-small-order-entry", "a trusted key of small order"),
+		fails("trusts-unknown-kid@system-clock", "without --now", "nobody trusts"),
+		fails("trusts-unknown-kid@production", "production, without --now", "nobody trusts"),
+		fails("no-issuer-check@system-clock", "without --now", "naming"),
+		fails("no-issuer-check@production", "production, without --now", "naming"),
+		fails("no-small-order@system-clock", "without --now", "small order"),
+		fails("no-appliance-rules@system-clock", "without --now", "trusted key twice"),
+		fails("no-role-check@system-clock", "without --now", "of another role"),
+		fails("checks-first-issuers-only", "the last key of a full list naming", "ISSUER_MISMATCH"),
 	)
 }

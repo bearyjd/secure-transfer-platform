@@ -8,6 +8,7 @@ package acceptance
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -191,11 +192,86 @@ func (b *authzBench) accepts(label string, r request, want records.Authorization
 // and then accepts the baseline again.
 func (b *authzBench) refuses(label string, r request, code string) {
 	b.t.Helper()
+	good, want := b.baseline()
+	b.refusesBeside(label, r, code, good, want)
+}
+
+// refusesBeside is refuses with the good case that follows the refusal given.
+func (b *authzBench) refusesBeside(label string, r request, code string, good request, want records.Authorization) {
+	b.t.Helper()
 	if err := b.invoke(label, r).RefusesWith(code); err != nil {
 		b.t.Fatalf("%s: %v", label, err)
 	}
-	good, want := b.baseline()
 	b.accepts(label+": the good case after the refusal", good, want)
+}
+
+// setting is a way an appliance is run: its environment, whether the program is
+// told the time, and a window in which an authorization is valid when run so.
+type setting struct {
+	label, environment string
+	// now is the value of --now, absent when nil.
+	now             *uint64
+	issued, expires uint64
+}
+
+// toldTheTime is how most cases run: a test appliance with --now.
+func toldTheTime() setting {
+	return setting{"test, with --now", records.Test, seconds(testNow), testNow - window, testNow + window}
+}
+
+// onTheSystemClock is how an appliance really runs: without --now, in every
+// environment. The windows are open at every date, and what is refused in these
+// settings is refused before the time is looked at, or whatever it is.
+func onTheSystemClock() []setting {
+	var all []setting
+	for _, environment := range []string{records.Development, records.Test, records.Production} {
+		all = append(all, setting{environment + ", without --now", environment, nil, 0, records.MaxTime})
+	}
+	return all
+}
+
+// configIn returns the ordinary configuration in the setting's environment.
+func (b *authzBench) configIn(s setting) records.Appliance {
+	config := b.appliance()
+	config.Environment = s.environment
+	return config
+}
+
+// recordIn returns a HIGH authorization of the first issuer that is valid in the
+// setting.
+func (b *authzBench) recordIn(s setting, seed string) records.Authorization {
+	a := b.record(s.label + ": " + seed)
+	a.IssuedAt, a.ExpiresAt = s.issued, s.expires
+	return a
+}
+
+// runIn is a check of one configuration in one setting.
+type runIn struct {
+	b *authzBench
+	s setting
+	// good is accepted with the configuration, and want is what it says.
+	good request
+	want records.Authorization
+}
+
+// shows runs the accepted case of the configuration in the setting, signed with
+// the key by the issuer, and returns what its refusals are checked against.
+func (b *authzBench) shows(s setting, label string, config records.Appliance, signer issuer) runIn {
+	b.t.Helper()
+	want := b.recordIn(s, label)
+	want.Issuer = signer.id
+	good := request{appliance: config.Bytes(), authorization: want.Signed(signer.key), now: s.now}
+	b.accepts(s.label+": "+label+": the accepted case", good, want)
+	return runIn{b, s, good, want}
+}
+
+// refuses expects the authorization refused with the code, with the same
+// configuration and setting as the accepted case, which then holds again.
+func (r runIn) refuses(label, code string, authorization []byte) {
+	r.b.t.Helper()
+	changed := r.good
+	changed.authorization = authorization
+	r.b.refusesBeside(r.s.label+": "+label, changed, code, r.good, r.want)
 }
 
 // showAccepted shows the accepted case with the ordinary program and
@@ -204,6 +280,32 @@ func (b *authzBench) showAccepted() {
 	b.t.Helper()
 	good, want := b.baseline()
 	b.accepts("the accepted case", good, want)
+}
+
+// fullList returns further issuers that, trusted beside the ordinary appliance's
+// four keys, make a list of 64, the most there is: a second key of the first
+// issuer and then 59 appliances of their own.
+func (b *authzBench) fullList() []issuer {
+	further := []issuer{{b.control.id, records.NewSigningKey(b.t)}}
+	for i := range 59 {
+		further = append(further, issuer{fmt.Sprintf("control-%d", i+10), records.NewSigningKey(b.t)})
+	}
+	return further
+}
+
+// trusting returns the ordinary configuration in the setting with the further
+// issuers trusted after the others.
+func (b *authzBench) trusting(s setting, further []issuer) records.Appliance {
+	b.t.Helper()
+	config := b.configIn(s)
+	for _, other := range further {
+		config.Trusted = append(config.Trusted,
+			records.Trusted(other.id, records.AuthorizationSigning, other.key.Public))
+	}
+	if len(config.Trusted) != 64 {
+		b.t.Fatalf("the test made %d trusted keys", len(config.Trusted))
+	}
+	return config
 }
 
 // positions returns the places in n bytes that a test changes: both ends, the

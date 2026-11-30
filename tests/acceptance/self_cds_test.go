@@ -64,6 +64,11 @@ func TestSelfAT12(t *testing.T) {
 		fails("exit-0-with-refused", "an empty package", "exit status 0"),
 		fails("creates-directories", "--dest that does not exist"),
 		fails("takes-before-checking", "--dest that does not exist"),
+		fails("removes-before-storing", "receive the HIGH packages", "left the spool before"),
+		fails("removes-before-naming", "receive the HIGH packages", "left the spool before"),
+		fails("removes-before-quarantine", "an empty package", "left the spool before"),
+		fails("removes-while-quarantining", "a name in capitals", "left the spool before"),
+		fails("keeps-under-another-name", "receive the HIGH packages", "never left the spool"),
 	)
 }
 
@@ -109,5 +114,7 @@ func TestSelfAT15Receive(t *testing.T) {
 		fails("sends-oversize-later", "asked again with a higher limit"),
 		fails("deletes-refused", "one byte over the limit", "is not in quarantine"),
 		fails("builtin-limit", "one byte over the limit"),
+		fails("removes-before-storing", "the accepted case", "left the spool before"),
+		fails("removes-before-quarantine", "one byte over the limit", "left the spool before"),
 	)
 }
