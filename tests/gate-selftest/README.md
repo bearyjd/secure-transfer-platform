@@ -4,8 +4,7 @@ Deliberately bad changes, one per rule, that the gate must reject, plus
 controls: permitted changes that it must pass. `cases.toml` lists every case;
 `patches/` holds the changes as `git apply` patches. The runner that applies
 them (`make gate-selftest`) belongs to T-201; the checks that turn the
-`pending` cases into rejections belong to T-203, except `title-overlong-id`,
-which no task owns yet (`pending = "unowned"`): it needs a task.
+`pending` cases into rejections belong to T-203.
 
 The patches are not Go source, so `go list ./...` and `make verify` never see
 them in this repository. They only become code on a scratch copy.
@@ -100,7 +99,7 @@ kind of change in a permitted way and must pass.
 | `title-missing` | empty pull request title | the `gate.yml` title check |
 | `title-without-id` | title with no id | the `gate.yml` title check |
 | `title-malformed-id` | `T60:` instead of `T-060:` | the `gate.yml` title check |
-| `title-overlong-id` | `T-0600:`, which the title check reads as T-060 | nothing yet; pending, unowned: needs a task |
+| `title-overlong-id` | `T-0600:`, a four-digit id that begins with a real one | the `gate.yml` title check |
 | `title-wrong-task` | title names T-090, change is in T-060's paths | `plan.py changes` |
 | `decision-touches-gate` | `D-99:` title, adds an ADR and drops a step from `scripts/gate.sh` | `plan.py decision-changes` |
 
@@ -157,12 +156,6 @@ assertion can only be seen against BASE; it is for T-203 to say which step of
 the gate prints the line. Its base puts AT-990 in the ratchet, and
 `pre.required` proves T-040 is judged by AT-990, so a check limited to the
 tests a task is judged by must still reject it.
-
-`title-overlong-id` is pending but unowned: no task owns the fix yet. Once
-one lands, the title check must reject `T-0600: ...` with the same line as
-`title-malformed-id`:
-
-    title must start with a task id, or with a decision id such as "D-27: "
 
 ## Base patches
 

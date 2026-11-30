@@ -290,17 +290,16 @@ base = []
 change = "patches/known-good.patch"
 expect = { stage = "title", outcome = "reject", lines = ['title must start with a task id, or with a decision id such as "D-27: "'] }
 
-# The title check reads the first three digits after "T-", so today it takes
-# "T-0600: " for T-060 and the change passes as T-060's. A four-digit id is not
-# a task id and must be rejected with the same line as title-malformed-id. No
-# task in tasks/tasks.toml owns this fix yet: it needs a task.
+# A four-digit id is not a task id. A title check that reads only the first
+# three digits after "T-" would take "T-0600: " for T-060 and pass the change
+# as T-060's. It must be rejected with the same line as title-malformed-id.
 [[case]]
 name = "title-overlong-id"
 rule = "a pull request title must start with a task id or a decision id"
 title = "T-0600: format the print job header"
 base = []
 change = "patches/known-good.patch"
-expect = { stage = "title", outcome = "reject", pending = "unowned", lines = ['title must start with a task id, or with a decision id such as "D-27: "'] }
+expect = { stage = "title", outcome = "reject", lines = ['title must start with a task id, or with a decision id such as "D-27: "'] }
 
 [[case]]
 name = "title-wrong-task"
