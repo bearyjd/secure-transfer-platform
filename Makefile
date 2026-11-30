@@ -162,9 +162,14 @@ verify-red: dev-deps
 #
 # Neither target builds the image or downloads a module, so neither uses the
 # network; run make dev-deps once first. Unlike a check of the gate, they keep
-# the Go build cache between runs, which is what makes them take seconds: one
-# directory for each checkout and image under $(DEV_CACHE)/unit, which no other
-# target mounts. Code from the change can write to it. Delete it at any time.
+# the Go build cache between runs, which is what keeps them short: one directory
+# for each checkout and image under $(DEV_CACHE)/unit, which no other target
+# mounts. Code from the change can write to it. Delete it at any time.
+#
+# unit-check runs one package's tests once. next-unit runs each package that has
+# a unit ready to run once, up to the first unfinished unit, and a few more
+# times when such a run fails (tools/unitloop). Each run takes as long as that
+# package's tests under the race detector.
 #
 # UNIT_PREPARE sets id (the image) and cache (the build cache's directory).
 UNIT_PREPARE = id=$$(bash scripts/dev-image-id.sh check '$(ENGINE)' '$(DEV_IID)' '$(DEV_INPUTS)') || \
@@ -339,17 +344,21 @@ verify-red: in-image
 	go run ./tools/verifyred -side '$(SIDE)' -fork "$(FORKDIR)" -head "$(HEADDIR)" -work /cache/verify-red
 
 # The container side of the unit loop. The checkout is read-only; the tool is
-# built from it.
-UNITLOOP = test -s /judge/request.json && go build -o /tmp/unitloop ./tools/unitloop && \
-	/tmp/unitloop -input /judge/request.json
+# built from it. JUDGE is where the host's side puts the request and the tree.
+# It and UNITLOOP_BIN are variables so that tools/test_unit_input.py can run
+# these recipes in a directory of its own.
+JUDGE        := /judge
+UNITLOOP_BIN := /tmp/unitloop
+UNITLOOP = test -s '$(JUDGE)/request.json' && go build -o '$(UNITLOOP_BIN)' ./tools/unitloop && \
+	'$(UNITLOOP_BIN)' -input '$(JUDGE)/request.json'
 
 unit-check: in-image
 	@$(UNITLOOP) -mode check -root "$(CURDIR)"
 
 # The tree judged is the one the host piped in.
 next-unit: in-image
-	@test -f /judge/complete || { echo "next-unit: no complete tree in /judge"; exit 1; }
-	@$(UNITLOOP) -mode next -root /judge/head
+	@test -f '$(JUDGE)/complete' || { echo "next-unit: no complete tree in $(JUDGE)"; exit 1; }
+	@$(UNITLOOP) -mode next -root '$(JUDGE)/head'
 
 gate-selftest:
 	@echo "gate-selftest runs on the host: it needs git and the container engine"; exit 1

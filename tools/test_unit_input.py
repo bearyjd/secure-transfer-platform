@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Tests of scripts/unit-input.py, the host side of make unit-check and
-make next-unit.
+"""Tests of scripts/unit-input.py and of the recipes of make unit-check and
+make next-unit, on the host and in the container.
 
     python3 -I tools/test_unit_input.py
 
 The spec parser is tested in this process; the commands run on a copy of the
-script in a throwaway repository. Offline; no third-party packages. `make
-verify` runs this.
+script in a throwaway repository. The make recipes run with stand-ins for the
+container engine and for go. Offline; no third-party packages. `make verify`
+runs this.
 """
 
 import importlib.util
@@ -389,6 +390,7 @@ class MakeTargets(unittest.TestCase):
         self.assertEqual([a for a in argv if a.startswith("--net")], ["--network=none"])
         self.assertIn(f"{self.repo}:/src:ro,z", argv)
         self.assertIn(f"{self.cache}/mod:/go/pkg/mod:ro,z", argv)
+        self.assertIn("/judge:rw,exec,mode=1777", argv)
         self.assertIn("GOPROXY=off", argv)
         self.assertIn("GOTOOLCHAIN=local", argv)
         self.assertIn(self.image, argv)
@@ -469,6 +471,189 @@ class MakeTargets(unittest.TestCase):
             out = subprocess.run(["bash", "-euc", local], input=cut, capture_output=True)
             self.assertNotEqual(out.returncode, 0, name)
             self.assertNotIn(b"reached", out.stdout, name)
+
+
+# A stand-in for go. "go build -o OUT PACKAGE" writes OUT, a stand-in for the
+# tool, which records its arguments and exits with TOOL_STATUS.
+FAKE_GO = """#!/usr/bin/env python3
+import json, os, sys
+
+def record(entry):
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write(json.dumps(entry) + "\\n")
+
+args = sys.argv[1:]
+record({"go": args})
+if os.environ.get("BUILD_STATUS", "0") != "0":
+    sys.exit(int(os.environ["BUILD_STATUS"]))
+if args[:2] != ["build", "-o"] or len(args) != 4:
+    sys.exit(97)
+with open(args[2], "w") as tool:
+    tool.write('#!/usr/bin/env python3\\n'
+               'import json, os, sys\\n'
+               'with open(os.environ["FAKE_LOG"], "a") as log:\\n'
+               '    log.write(json.dumps({"tool": sys.argv[1:]}) + chr(10))\\n'
+               'sys.exit(int(os.environ.get("TOOL_STATUS", "0")))\\n')
+os.chmod(args[2], 0o755)
+"""
+
+
+class ContainerTargets(unittest.TestCase):
+    """The side of make unit-check and make next-unit that runs in the image,
+    with a stand-in for go and a directory of its own for /judge. All but one
+    test leave out in-image, the check that this is the toolchain image."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name).resolve()
+        self.repo, self.judge, self.bin = self.tmp / "repo", self.tmp / "judge", self.tmp / "unitloop"
+        for d in (self.repo, self.judge, self.tmp / "path"):
+            d.mkdir()
+        shutil.copy(SCRIPTS.parent / "Makefile", self.repo / "Makefile")
+        go = self.tmp / "path" / "go"
+        go.write_text(FAKE_GO)
+        go.chmod(0o755)
+        self.log = self.tmp / "log"
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "STP_DEV_INPUTS")}
+        self.env.update(PATH=f"{go.parent}{os.pathsep}{os.environ['PATH']}", FAKE_LOG=str(self.log))
+
+    def variables(self):
+        return ["STP_DEV_CONTAINER=1", f"JUDGE={self.judge}", f"UNITLOOP_BIN={self.bin}"]
+
+    def make(self, target, *args, skip=("-o", "in-image")):
+        return subprocess.run(["make", "-s", "--no-print-directory", *self.variables(), *skip, *args, target],
+                              cwd=self.repo, env=self.env, capture_output=True, text=True)
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.log.unlink()
+        return calls
+
+    def given(self, request=True, complete=True):
+        """What the host's side leaves in /judge before it runs make."""
+        if request:
+            (self.judge / "request.json").write_text("{}\n")
+        if complete:
+            (self.judge / "complete").write_text("")
+
+    def ran(self, mode, root):
+        return [{"go": ["build", "-o", str(self.bin), "./tools/unitloop"]},
+                {"tool": ["-input", str(self.judge / "request.json"), "-mode", mode, "-root", str(root)]}]
+
+    def test_by_default_they_use_the_directory_the_host_mounts(self):
+        for target, root in (("unit-check", '"{}"'.format(self.repo)), ("next-unit", "'/judge/head'")):
+            out = subprocess.run(["make", "-n", "STP_DEV_CONTAINER=1", "-o", "in-image", target], cwd=self.repo,
+                                 env=self.env, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("'/tmp/unitloop' -input '/judge/request.json'", out.stdout, target)
+            self.assertIn(f"-root {root}", out.stdout, target)
+
+    def test_unit_check_judges_the_checkout(self):
+        self.given(complete=False)
+        out = self.make("unit-check")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(self.calls(), self.ran("check", self.repo))
+
+    def test_next_unit_judges_the_tree_that_was_piped_in_and_not_the_checkout(self):
+        self.given()
+        out = self.make("next-unit")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(self.calls(), self.ran("next", self.judge / "head"))
+
+    def test_a_failing_tool_fails_the_target(self):
+        self.given()
+        for target in ("unit-check", "next-unit"):
+            for status in ("1", "2"):
+                self.env["TOOL_STATUS"] = status
+                self.assertNotEqual(self.make(target).returncode, 0, (target, status))
+                self.assertEqual([list(c) for c in self.calls()], [["go"], ["tool"]], (target, status))
+
+    def test_a_tool_that_does_not_build_fails_the_target_and_is_not_run(self):
+        self.given()
+        # One that an earlier run left behind must not stand in for it.
+        self.bin.write_text("#!/bin/sh\nexit 0\n")
+        self.bin.chmod(0o755)
+        self.env["BUILD_STATUS"] = "1"
+        for target in ("unit-check", "next-unit"):
+            self.assertNotEqual(self.make(target).returncode, 0, target)
+            self.assertEqual([list(c) for c in self.calls()], [["go"]], target)
+
+    def test_nothing_is_judged_without_a_request(self):
+        self.given(request=False)
+        for empty in (False, True):
+            if empty:
+                (self.judge / "request.json").write_text("")
+            for target in ("unit-check", "next-unit"):
+                self.assertNotEqual(self.make(target).returncode, 0, (target, empty))
+                self.assertEqual(self.calls(), [], (target, empty))
+
+    def test_next_unit_judges_no_tree_that_is_not_complete(self):
+        self.given(complete=False)
+        (self.judge / "head").mkdir()
+        out = self.make("next-unit")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("no complete tree", out.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_neither_target_runs_unless_this_is_the_toolchain_image(self):
+        self.given()
+        # On a host there is no image record; in the image these are not the
+        # inputs it was built from.
+        for target in ("unit-check", "next-unit"):
+            out = self.make(target, "STP_DEV_INPUTS=not-the-inputs", skip=())
+            self.assertNotEqual(out.returncode, 0, target)
+            self.assertIn("toolchain image", out.stdout, target)
+            self.assertEqual(self.calls(), [], target)
+
+
+class BothSides(unittest.TestCase):
+    """What the host's side sends, handed to the shell it asks the container to
+    run, and on to the container's side of the target."""
+
+    host = MakeTargets
+    container = ContainerTargets
+
+    def run_both(self, target, *args):
+        host = self.host("test_missing_arguments_start_nothing")
+        host.setUp()
+        self.addCleanup(host.doCleanups)
+        inside = self.container("test_unit_check_judges_the_checkout")
+        inside.setUp()
+        self.addCleanup(inside.doCleanups)
+        out = host.make(target, f"SPEC={host.spec}", *args)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        run = host.runs()[0]
+        script = run["argv"][-1]
+        last = f"exec make --no-print-directory {target}"
+        self.assertTrue(script.endswith(last), script)
+        make = " ".join(["exec make --no-print-directory", *inside.variables(), "-o in-image", target])
+        script = script.removesuffix(last).replace("/judge", str(inside.judge)) + make
+        # Cleanups run last first: the tree is made writable, then removed.
+        self.addCleanup(subprocess.run, ["chmod", "-R", "u+w", str(inside.judge)], check=True)
+        sent = run["stdin"].encode("latin-1")
+        out = subprocess.run(["bash", "-euc", script], cwd=inside.repo, env=inside.env, input=sent,
+                             capture_output=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return inside, sent
+
+    def test_unit_check(self):
+        inside, sent = self.run_both("unit-check", "UNIT=internal/a:Parse")
+        self.assertEqual((inside.judge / "request.json").read_bytes(), sent)
+        self.assertEqual(inside.calls(), inside.ran("check", inside.repo))
+
+    def test_next_unit(self):
+        inside, sent = self.run_both("next-unit")
+        self.assertEqual((inside.judge / "request.json").read_bytes(), sent.partition(b"\n")[0] + b"\n")
+        head = inside.judge / "head"
+        self.assertEqual((head / "internal/a/a.go").read_bytes(), b"package a\n\nfunc A() {}\n\nfunc B() {}\n")
+        # The tests that are run cannot rewrite the tree they are judged in.
+        writable = [str(p) for p in (head, *head.rglob("*")) if p.stat().st_mode & 0o222]
+        self.assertEqual(writable, [])
+        self.assertEqual(inside.calls(), inside.ran("next", head))
 
 
 class ExampleInTheDocstring(unittest.TestCase):
