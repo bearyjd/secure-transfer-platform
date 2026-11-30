@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -160,9 +161,11 @@ type plan struct {
 	missing  []string
 }
 
-// planTests sorts the package's test files for unit k: those that hold only
-// tests of later units are left out. It fails if the files cannot be sorted,
-// which the unit spec or the tests have to put right.
+// planTests sorts the package's test files for unit k: those that hold tests
+// of later units are left out. A file may be left out only if nothing that has
+// to run goes with it, so it fails if such a file also holds a test of unit k
+// or of an earlier one, or one that no unit lists (TestMain and examples
+// included), which the unit spec or the tests have to put right.
 func planTests(units []unit, k int, src pkgSources) (plan, error) {
 	pkg := units[k].Package
 	owner := map[string]int{}
@@ -177,10 +180,11 @@ func planTests(units []unit, k int, src pkgSources) (plan, error) {
 	var p plan
 	declared := map[string]string{}
 	for _, f := range src.testFiles {
-		due, later := "", ""
+		due, later, unlisted := "", "", ""
 		for _, t := range f.tests {
 			i, owned := owner[t]
 			if !owned {
+				unlisted = t
 				continue
 			}
 			if other, ok := declared[t]; ok {
@@ -194,10 +198,11 @@ func planTests(units []unit, k int, src pkgSources) (plan, error) {
 			}
 		}
 		switch {
-		case due != "" && later != "":
-			return plan{}, fmt.Errorf("%s/%s holds %s and %s, a test of a later unit; put each unit's tests in a file of their own",
-				pkg, f.name, due, later)
-		case later != "":
+		case later == "":
+		case due != "" || unlisted != "":
+			return plan{}, fmt.Errorf("%s/%s holds %s, a test of a later unit, and %s, which is not; "+
+				"give each unit's tests a file of their own", pkg, f.name, later, cmp.Or(due, unlisted))
+		default:
 			p.excluded = append(p.excluded, f.name)
 		}
 	}

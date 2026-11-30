@@ -19,7 +19,8 @@ import (
 // maxSource is the largest source file read.
 const maxSource = 8 << 20
 
-// testFile is a test file this platform builds and the tests it declares.
+// testFile is a test file this platform builds and the functions it declares
+// that go test may run: Test, Fuzz and Example functions, TestMain included.
 type testFile struct {
 	name  string
 	tests []string
@@ -125,7 +126,8 @@ func inspect(root, pkg string) (pkgSources, error) {
 			}
 			switch {
 			case isTest:
-				if fn.Recv == nil && (isTestName(fn.Name.Name, "Test") || isTestName(fn.Name.Name, "Fuzz")) {
+				if name := fn.Name.Name; fn.Recv == nil &&
+					(isTestName(name, "Test") || isTestName(name, "Fuzz") || isTestName(name, "Example")) {
 					tf.tests = append(tf.tests, fn.Name.Name)
 				}
 			case fn.Body == nil:

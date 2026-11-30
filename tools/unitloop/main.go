@@ -11,12 +11,12 @@
 // this platform builds, every test it lists is declared, and one run of its
 // package's tests with the race detector exits 0 with each of those tests, and
 // each test of an earlier unit of the package, reporting a pass with nothing in
-// it failing or skipped. Test files that hold only tests of later units of the
+// it failing or skipped. Test files that hold tests of later units of the
 // package are left out of that build, so that a test written for a function
 // that does not exist yet does not stop the units before it. Every other test
-// of the package runs and must not fail. A test file must therefore hold the
-// tests of at most one unit, and helpers that several units share belong in a
-// test file with no unit's test.
+// file is built, and every test in it runs and must not fail. Each unit's
+// tests therefore need a file of their own, holding no other test, and helpers
+// that several units share belong in a test file that holds no unit's test.
 //
 //   - check: judge one unit, say which of the changed lines of its package the
 //     run reached, and exit 0 if it is finished, 1 if it is not. The coverage

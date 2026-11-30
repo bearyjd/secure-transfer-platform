@@ -71,7 +71,7 @@ func helper()                     {}
 	for _, f := range got.testFiles {
 		tests = append(tests, f.name+": "+strings.Join(f.tests, " "))
 	}
-	wantTests := []string{"a_test.go: TestA Test Test_b", "x_test.go: FuzzX"}
+	wantTests := []string{"a_test.go: TestA Test Test_b ExampleT", "x_test.go: FuzzX"}
 	if !slices.Equal(tests, wantTests) {
 		t.Errorf("test files %q, want %q", tests, wantTests)
 	}

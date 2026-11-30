@@ -326,6 +326,151 @@ class Commands(unittest.TestCase):
             self.assertIn(b"usage:", out.stderr)
 
 
+FAKE_ENGINE = """#!/usr/bin/env python3
+import json, os, sys
+body = sys.stdin.buffer.read() if sys.argv[1] == "run" else b""
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "stdin": body.decode("latin-1")}) + "\\n")
+if sys.argv[1:3] == ["image", "inspect"]:
+    print(sys.argv[-1], os.environ["FAKE_INPUTS"])
+sys.exit(int(os.environ.get("FAKE_STATUS", "0")) if sys.argv[1] == "run" else 0)
+"""
+
+
+class MakeTargets(unittest.TestCase):
+    """The host side of make unit-check and make next-unit, with a stand-in for
+    the container engine that records what it is asked to do."""
+
+    make_repository = Commands.setUp
+    write, git, commit = Commands.write, Commands.git, Commands.commit
+
+    def setUp(self):
+        self.make_repository()
+        shutil.copy(SCRIPTS.parent / "Makefile", self.repo / "Makefile")
+        shutil.copytree(SCRIPTS.parent / "deploy/dev", self.repo / "deploy/dev")
+        for name in ("dev-inputs.py", "dev-image-id.sh"):
+            shutil.copy(SCRIPTS / name, self.repo / "scripts" / name)
+        self.commit("the make targets")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.engine, self.cache, self.log = self.tmp / "engine", self.tmp / "cache", self.tmp / "log"
+        self.engine.write_text(FAKE_ENGINE)
+        self.engine.chmod(0o755)
+        inputs = subprocess.run([sys.executable, "-I", "scripts/dev-inputs.py", "deploy/dev"], cwd=self.repo,
+                                check=True, capture_output=True, text=True).stdout.strip()
+        self.cache.mkdir()
+        self.image = "sha256:" + "a" * 64
+        self.record = self.cache / f"image-{inputs}.id"
+        self.record.write_text(self.image + "\n")
+        # make verify runs these tests under a make of its own, in the image.
+        for name in ("STP_DEV_CONTAINER", "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES",
+                     "SPEC", "UNIT", "BASE"):
+            self.env.pop(name, None)
+        self.env.update(FAKE_LOG=str(self.log), FAKE_INPUTS=inputs)
+
+    def make(self, *args):
+        return subprocess.run(["make", "-s", "--no-print-directory", f"ENGINE={self.engine}",
+                               f"DEV_CACHE={self.cache}", *args], cwd=self.repo, env=self.env,
+                              capture_output=True, text=True)
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def runs(self):
+        return [c for c in self.calls() if c["argv"][0] == "run"]
+
+    def one_run(self):
+        """The one container started, after checking that nothing else was asked
+        of the engine but to inspect the image: no build, no download."""
+        other = [c["argv"] for c in self.calls() if c["argv"][:2] != ["image", "inspect"]]
+        self.assertEqual([argv[0] for argv in other], ["run"], other)
+        argv = other[0]
+        self.assertEqual([a for a in argv if a.startswith("--net")], ["--network=none"])
+        self.assertIn(f"{self.repo}:/src:ro,z", argv)
+        self.assertIn(f"{self.cache}/mod:/go/pkg/mod:ro,z", argv)
+        self.assertIn("GOPROXY=off", argv)
+        self.assertIn("GOTOOLCHAIN=local", argv)
+        self.assertIn(self.image, argv)
+        mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+        self.assertEqual(len(mounts), 3, mounts)
+        # The build cache that is kept is one no other target mounts.
+        self.assertRegex(mounts[2], rf"\A{self.cache}/unit/[0-9a-f]{{32}}:/cache:z\Z")
+        return self.runs()[0]
+
+    def test_unit_check_sends_the_request_to_one_offline_container(self):
+        self.write("internal/a/new.go", "package a\n")
+        out = self.make("unit-check", f"SPEC={self.spec}", "UNIT=internal/a:Parse")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        run = self.one_run()
+        self.assertIn("make --no-print-directory unit-check", run["argv"][-1])
+        request = json.loads(run["stdin"])
+        self.assertEqual((request["mode"], request["unit"]), ("check", "internal/a:Parse"))
+        self.assertEqual(request["changed"], {"internal/a/new.go": [[1, 1]]})
+
+    def test_next_unit_sends_the_request_and_the_commit(self):
+        out = self.make("next-unit", f"SPEC={self.spec}")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        run = self.one_run()
+        self.assertIn("make --no-print-directory next-unit", run["argv"][-1])
+        line, _, stream = run["stdin"].encode("latin-1").partition(b"\n")
+        self.assertEqual(json.loads(line)["head"], self.git("rev-parse", "HEAD").strip())
+        with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as tar:
+            self.assertIn("complete", tar.getnames())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_a_failing_container_fails_the_target(self):
+        self.env["FAKE_STATUS"] = "1"
+        for args in (("next-unit",), ("unit-check", "UNIT=internal/a:Parse")):
+            self.assertNotEqual(self.make(*args, f"SPEC={self.spec}").returncode, 0, args)
+        self.assertEqual(len(self.runs()), 2)
+
+    def test_a_refused_request_fails_the_target(self):
+        self.spec.write_text("task = 1\n")
+        out = self.make("unit-check", f"SPEC={self.spec}", "UNIT=internal/a:Parse")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("unit-input:", out.stderr)
+        self.assertEqual(self.runs(), [])
+        # next-unit pipes into the container, which gets nothing; it is the
+        # container that then fails the target.
+        self.env["FAKE_STATUS"] = "1"
+        out = self.make("next-unit", f"SPEC={self.spec}")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("unit-input:", out.stderr)
+        self.assertEqual([c["stdin"] for c in self.runs()], [""])
+
+    def test_missing_arguments_start_nothing(self):
+        for args in (("next-unit",), ("unit-check",), ("unit-check", f"SPEC={self.spec}")):
+            out = self.make(*args)
+            self.assertNotEqual(out.returncode, 0, args)
+            self.assertIn("usage:", out.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_without_an_image_nothing_is_built_or_started(self):
+        self.record.unlink()
+        for args in (("next-unit",), ("unit-check", "UNIT=internal/a:Parse")):
+            out = self.make(*args, f"SPEC={self.spec}")
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn("run make dev-deps once", out.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_bytes_the_container_runs_check_what_it_was_given(self):
+        """The shell next-unit runs inside the container, run here on a pipe:
+        it must fail on a stream that was cut short."""
+        self.assertEqual(self.make("next-unit", f"SPEC={self.spec}").returncode, 0)
+        script = self.runs()[0]["argv"][-1]
+        stream = self.runs()[0]["stdin"].encode("latin-1")
+        for name, cut in (("empty", b""), ("request only", stream.partition(b"\n")[0] + b"\n"),
+                          ("half", stream[:len(stream) // 2])):
+            judge = self.tmp / f"judge-{name.split()[0]}"
+            judge.mkdir()
+            local = script.replace("/judge", str(judge)).replace("exec make --no-print-directory next-unit",
+                                                                 "echo reached")
+            out = subprocess.run(["bash", "-euc", local], input=cut, capture_output=True)
+            self.assertNotEqual(out.returncode, 0, name)
+            self.assertNotIn(b"reached", out.stdout, name)
+
+
 class ExampleInTheDocstring(unittest.TestCase):
     def test_the_documented_spec_is_accepted(self):
         lines = ui.__doc__.split("are built:\n\n", 1)[1].split("\n\nEvery key", 1)[0]

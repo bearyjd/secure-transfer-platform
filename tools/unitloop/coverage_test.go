@@ -243,14 +243,14 @@ func TestReportCoverageSaysWhichChangedLinesRan(t *testing.T) {
 	})
 	got := reported(t, root, map[string][][]int{
 		"p/a.go": {{4, 9}}, "p/b.go": {{3, 5}}, "p/a_plan9.go": {{1, 1}},
-		"q/c.go": {{1, 2}}, "d.go": {{5, 5}}, "p/sub/e.go": {{1, 1}},
+		"q/c.go": {{1, 2}}, "d.go": {{5, 5}}, "p/sub/e.go": {{1, 1}}, "q/f.go": {{7, 8}},
 	}, verdict{ran: true, profile: []byte(measuredProfile)})
 	want := "unit-check: coverage of changed lines in p since " + testSHA + ": 3 of 4 run by this package's tests (75.0%)\n" +
 		"unit-check: coverage: 4 changed line(s) of p are not measured\n" +
 		"  p/a.go: not run: line(s) 9\n" +
 		"  p/a_plan9.go: not measured: it is not built on this platform\n" +
 		"  p/b.go: not measured: the coverage profile says nothing about it\n" +
-		"unit-check: not measured here: 4 changed line(s) of Go outside p: d.go p/sub/e.go q/c.go\n"
+		"unit-check: not measured here: 6 changed line(s) of Go outside p, in: . p/sub q\n"
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
