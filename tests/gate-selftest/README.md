@@ -106,6 +106,10 @@ kind of change in a permitted way and must pass.
 | `red-first` | control for red first: `Footer` and its test, which does not build on base | passes: `verify-red: PASS` |
 | `red-first-passes-on-base` | red first: a new test of behaviour base already has | `make verify-red`: `red-first-passes-on-base` |
 | `red-first-fails-on-branch` | red first: a new test the branch does not satisfy | `make verify-red`: `red-first-fails-on-branch` |
+| `coverage-met` | control for D-28: a new function that the package's tests run | passes: `gate: PASS T-060` |
+| `coverage-below-floor` | D-28: the same function, with a test that runs 2 of its 6 lines | `make verify-quality`: `coverage-not-run` |
+| `fuzz-required-met` | control: a new exported parser with a fuzz target | passes: `gate: PASS T-060` |
+| `fuzz-required-missing` | the same parser and tests without the fuzz target | `make verify-quality`: `fuzz-required` |
 
 A compile error, or another test failing, also makes `go test` exit 1, but it
 prints no failure event for `Test_AT_990` in package
@@ -190,5 +194,6 @@ These are applied to the scratch copy only, never merged.
 - `known-good.patch` adds the fixture package `selftestprint`,
   `internal/printer/selftestprint/header.go` and `header_test.go`; the
   `t-skip`, `time-sleep`, `network-call`, `crypto-import`, `test-retry`,
-  `red-first`, `red-first-passes-on-base` and `red-first-fails-on-branch`
-  changes apply on top of it.
+  `red-first`, `red-first-passes-on-base`, `red-first-fails-on-branch`,
+  `coverage-met`, `coverage-below-floor`, `fuzz-required-met` and
+  `fuzz-required-missing` changes apply on top of it.
