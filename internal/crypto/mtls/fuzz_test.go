@@ -1,0 +1,96 @@
+package mtls
+
+import (
+	"bytes"
+	"crypto/tls"
+	"errors"
+	"net/url"
+	"strconv"
+	"testing"
+)
+
+// One fuzz target for each exported function that parses outside input. Each
+// checks what must hold of whatever the function accepts, with the standard
+// library's own readers.
+
+// oneBlock reports whether a file is one PEM block of the type with only white
+// space around it, as far as its first and last bytes show.
+func oneBlock(file []byte, kind string) bool {
+	text := bytes.Trim(file, " \t\r\n\v\f")
+	return bytes.HasPrefix(text, []byte("-----BEGIN "+kind+"-----")) &&
+		bytes.HasSuffix(text, []byte("-----END "+kind+"-----")) &&
+		bytes.Count(text, []byte("-----BEGIN ")) == 1
+}
+
+func FuzzNewClient(f *testing.F) {
+	p := newPKI(f)
+	good := p.clientFiles()
+	add := func(u string, files ClientFiles) {
+		f.Add(u, files.ServerCA, files.ServerCert, files.ClientCert, files.ClientKey)
+	}
+	add(testURL, good)
+	add("https://[::1]:1/", good)
+	add("https://high-drop.test:443", good)
+	add("http://user@127.0.0.1:8443/v1?q#f", good)
+	add(testURL, ClientFiles{})
+	add(testURL, ClientFiles{ServerCA: good.ClientKey, ServerCert: good.ClientKey,
+		ClientCert: good.ClientKey, ClientKey: good.ClientCert})
+
+	f.Fuzz(func(t *testing.T, serverURL string, ca, server, cert, key []byte) {
+		c, err := NewClient(serverURL, ClientFiles{ServerCA: ca, ServerCert: server, ClientCert: cert, ClientKey: key})
+		if err != nil {
+			if c != nil || !errors.Is(err, ErrConfig) {
+				t.Fatalf("client %t with error %v", c != nil, err)
+			}
+			return
+		}
+		u, err := url.Parse(serverURL)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+			(u.Path != "" && u.Path != "/") || c.URL() != "https://"+u.Host || u.Hostname() == "" {
+			t.Fatalf("accepted URL %q as %q (%v)", serverURL, c.URL(), err)
+		}
+		if port, err := strconv.Atoi(u.Port()); err != nil || port < 1 || port > 65535 {
+			t.Fatalf("accepted port of %q", serverURL)
+		}
+		for _, certificate := range [][]byte{ca, server, cert} {
+			if !oneBlock(certificate, "CERTIFICATE") {
+				t.Fatalf("accepted certificate file %q", certificate)
+			}
+		}
+		if _, err := tls.X509KeyPair(cert, key); err != nil || !oneBlock(key, "PRIVATE KEY") {
+			t.Fatalf("accepted a key file that is not its certificate's: %v", err)
+		}
+	})
+}
+
+func FuzzNewServer(f *testing.F) {
+	p := newPKI(f)
+	f.Add(p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.management.cert)
+	f.Add(p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.gateway.cert)
+	f.Add(p.server.key, p.server.cert, p.ca.key, p.gateway.key, []byte(nil))
+	f.Add([]byte(nil), []byte(nil), []byte(nil), []byte(nil), []byte(nil))
+
+	f.Fuzz(func(t *testing.T, cert, key, ca, first, second []byte) {
+		s, err := NewServer(ServerFiles{Certificate: cert, Key: key, ClientCA: ca,
+			Roles: map[string][]byte{"first": first, "second": second}})
+		if err != nil {
+			if s != nil || !errors.Is(err, ErrConfig) {
+				t.Fatalf("server %t with error %v", s != nil, err)
+			}
+			return
+		}
+		for _, certificate := range [][]byte{cert, ca, first, second} {
+			if !oneBlock(certificate, "CERTIFICATE") {
+				t.Fatalf("accepted certificate file %q", certificate)
+			}
+		}
+		if _, err := tls.X509KeyPair(cert, key); err != nil || !oneBlock(key, "PRIVATE KEY") {
+			t.Fatalf("accepted a key file that is not its certificate's: %v", err)
+		}
+		a, errA := loadCertificate(first)
+		b, errB := loadCertificate(second)
+		if errA != nil || errB != nil || bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo) {
+			t.Fatalf("accepted two roles with one key (%v, %v)", errA, errB)
+		}
+	})
+}
