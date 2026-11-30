@@ -11,7 +11,8 @@
 // this platform builds, every test it lists is declared, and one run of its
 // package's tests with the race detector exits 0 with each of those tests, and
 // each test of an earlier unit of the package, reporting a pass with nothing in
-// it failing or skipped. Test files that hold tests of later units of the
+// it failing or skipped. That run is the unit's own, described next; next may
+// instead count the run of a later unit of the package. Test files that hold tests of later units of the
 // package are left out of that build, so that a test written for a function
 // that does not exist yet does not stop the units before it. Every other test
 // file is built, and every test in it runs and must not fail. Each unit's
@@ -22,8 +23,13 @@
 //     run reached, and exit 0 if it is finished, 1 if it is not. The coverage
 //     is reported only: no floor is applied here.
 //   - next: judge the units in order and name the first that is not finished.
-//     The last line of output is a playbook script report, with the outcome
-//     "item" or "empty", and the exit status is 0 for both.
+//     A run for one unit builds and passes the tests of the earlier units of
+//     its package too, so next judges a package's units together: it runs the
+//     furthest one that can be run, and a pass finishes every unit up to it,
+//     with the test files of all of those units built. Only when that run fails
+//     are earlier units run. The last line of output is a playbook script
+//     report, with the outcome "item" or "empty", and the exit status is 0 for
+//     both.
 //
 // The exit status is 2 when no judgement could be made. This is feedback for
 // whoever is building, not a gate: it reads results from a process that runs
@@ -37,6 +43,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,10 +210,17 @@ func next(ctx context.Context, c *checker, req request, r *report) (int, error) 
 		Summary: fmt.Sprintf("all %d unit(s) of %s are finished", len(req.Units), req.Task),
 		Outputs: map[string]string{"item": "none", "package": "none", "function": "none", "tests": "none"},
 	}
+	// The verdicts reached so far: one run can judge several units.
+	verdicts := map[int]verdict{}
 	for k, u := range req.Units {
-		v, err := c.unit(ctx, k)
-		if err != nil {
-			return 0, fmt.Errorf("unit %s: %w", u.id(), err)
+		v, ok := verdicts[k]
+		if !ok {
+			reached, err := c.settle(ctx, k)
+			if err != nil {
+				return 0, err
+			}
+			maps.Copy(verdicts, reached)
+			v = verdicts[k]
 		}
 		if v.finished() {
 			r.say("next-unit: unit %d of %d: %s is finished", k+1, len(req.Units), u.id())

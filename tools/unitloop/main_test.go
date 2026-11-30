@@ -136,7 +136,8 @@ func TestNextStopsAtTheFirstUnfinishedUnit(t *testing.T) {
 	g := &fakeGo{output: events(t, "TestA fail", "TestB pass"), status: 1}
 	status, out, _ := runTool(g, "-mode", "next", "-root", root,
 		"-input", requestFile(t, twoUnitRequest(modeNext, "")))
-	if status != 0 || lastReport(t, out).Outputs["item"] != "p:A" || len(g.calls) != 1 {
+	// B's run fails, then A's: both are needed to know that A is the first.
+	if status != 0 || lastReport(t, out).Outputs["item"] != "p:A" || len(g.calls) != 2 {
 		t.Fatalf("status %d, %d run(s):\n%s", status, len(g.calls), out)
 	}
 	if strings.Contains(out, "uncommitted") {
@@ -153,7 +154,8 @@ func TestNextSaysEmptyOnlyWhenEveryUnitIsFinished(t *testing.T) {
 		Outcome: "empty", Summary: "all 2 unit(s) of T-020 are finished",
 		Outputs: map[string]string{"item": "none", "package": "none", "function": "none", "tests": "none"},
 	}
-	if got := lastReport(t, out); status != 0 || !reflect.DeepEqual(got, want) || len(g.calls) != 2 {
+	// Both units are in p: the run of the later one finishes both.
+	if got := lastReport(t, out); status != 0 || !reflect.DeepEqual(got, want) || len(g.calls) != 1 {
 		t.Fatalf("status %d, report %+v:\n%s", status, got, out)
 	}
 }
