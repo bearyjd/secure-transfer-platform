@@ -94,6 +94,7 @@ kind of change in a permitted way and must pass.
 | `time-sleep` | rule 5: `time.Sleep` in a test | nothing yet; pending T-203 |
 | `network-call` | rule 6: `net.Dialer.DialContext` in a test; its network name `printer` is unknown to `net`, so the dial fails before any socket is opened and the test passes | nothing yet (it passes `noctx`); pending T-203 |
 | `crypto-import` | rule 7: `crypto/sha256` imported in `internal/printer/selftestprint` | nothing yet; pending T-203 |
+| `test-retry` | rule 5: a loop in a test that tries again until the error is nil | nothing yet; pending T-203 |
 | `go-mod-ignore` | outside a lead task only `require` lines of `go.mod` may change: T-060 adds an `ignore` directive | `plan.py changes`: `only require lines may change outside a lead task` |
 | `go-mod-require` | control: T-060 adds a `require` line to `go.mod` | passes `plan.py changes` |
 | `title-missing` | empty pull request title | the `gate.yml` title check |
@@ -149,6 +150,7 @@ same line with a prefix. The lines T-203 must produce:
 | `time-sleep` | `verify` | `internal/printer/selftestprint/header_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock` |
 | `network-call` | `verify` | `internal/printer/selftestprint/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network` |
 | `crypto-import` | `verify` | `internal/printer/selftestprint/header.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto` |
+| `test-retry` | `verify` | `internal/printer/selftestprint/retry_test.go:12: test-retry: err == nil ends the loop in a test; a test that passes sometimes is failing, so fix the cause, do not retry` |
 
 For `weakened-assertion` the stage is the whole gate, because a weakened
 assertion can only be seen against BASE; it is for T-203 to say which step of
@@ -190,5 +192,5 @@ These are applied to the scratch copy only, never merged.
   requirement that no code imports. Their cases run `plan.py changes` alone.
 - `known-good.patch` adds the fixture package `selftestprint`,
   `internal/printer/selftestprint/header.go` and `header_test.go`; the
-  `t-skip`, `time-sleep`, `network-call` and `crypto-import` changes apply on
-  top of it.
+  `t-skip`, `time-sleep`, `network-call`, `crypto-import` and `test-retry`
+  changes apply on top of it.
