@@ -32,7 +32,7 @@ judged. SOURCE is not fixed yet (T-006).
 
 A point marked **(provisional)** was chosen so that work could proceed. A
 person has not confirmed it. Each point of sections 1 to 4 so marked is listed
-in [requests/T-004.md](requests/T-004.md), and each of sections 5 to 9 in
+in [requests/T-004.md](requests/T-004.md), and each of sections 5 to 10 in
 [requests/T-005.md](requests/T-005.md). The program interface as a whole
 (directories, subcommands, flags, output lines, codes, file rules, the
 receiver's API and the bundle's form) is the lead's proposal until a person
@@ -589,11 +589,20 @@ and has its own key and serial number. One CA may issue them all, so that only
 the exact certificate separates one identity from another. A program requires
 nothing else of a certificate.
 
+A case about a certificate that must be refused changes only what it names: a
+second CA issued it; or a server certificate has `127.0.0.2` as its only subject
+alternative name; or its validity ended before the case began; or it is a second
+client certificate with the gateway certificate's subject and a key of its own.
+
 ### 5.3 Files
 
 A flag below that names a file is followed by a path. A file that cannot be
 read, or is not in its form, makes the run `CONFIG_INVALID`. All three forms
 are **(provisional)** and a cryptographic choice (requests/T-005.md, item 3).
+
+A program does not judge a configured certificate's issuer, host or validity
+when it reads the file. Section 5.1 judges them at each connection
+**(provisional**, cryptographic; requests/T-005.md, item 2**)**.
 
 | Flags | Content |
 | --- | --- |
@@ -663,6 +672,13 @@ cases a package reaches the spool through the real `clapet-sim` of section 4.5,
 from a flow directory the judge writes. Only what `clapet-sim` would not release
 is put in the spool directly.
 
+While it runs, `clapet-sim` remembers what it released under each transfer id,
+and drops other content under that id, also after the file has left the egress
+spool (its record says `different_content_after_delivery`). So a test that sends
+other bytes under an id already released, such as the unchanged package after a
+corrupted one, first stops `clapet-sim` and starts it again, once the gateway has
+taken the earlier file from the spool.
+
 ### 6.1 Checks on the whole run
 
 | Step | Check | Code |
@@ -728,6 +744,10 @@ this: no test can change the state directory). The first row that holds decides
 | Status 200, members `result` (`"COLLECTED"` or `"DUPLICATE"`), `transfer_id`, `package_digest`, both matching what was sent | **acknowledged**: no run sends it again | |
 | Status 409, members `result` (`"QUARANTINED"`), `transfer_id`, `package_digest`, `code` (`"CONFLICT"` or `"INCONSISTENT"`), id and digest matching | **held**: kept, and no run sends it again | the answer's `code` |
 | Anything else: another status, a redirect, a body that is not exactly one of the two above | stays queued | `NOT_ACKNOWLEDGED` |
+
+An answer acknowledges or holds only if it is also as section 5.5 says: the
+content type `application/json`, at most 4096 bytes. Without either it is
+"anything else" **(provisional**, item 5**)**.
 
 A gateway never discards a package it has queued on the strength of any other
 answer. It cannot verify a receipt (record 10 gives it no key to), so an
@@ -804,11 +824,16 @@ the idempotency key, is what stores it once.
 | --- | --- | --- |
 | AT-09 | A LOW package in a HIGH gateway's spool, and a HIGH package in a LOW gateway's | `WRONG_ROUTE`; no request, in this run or the next |
 | AT-09 | A package whose name carries another id than its manifest | `ID_MISMATCH`; no request |
-| AT-11 | One byte of the ciphertext changed | `INCONSISTENT`; no request; the unchanged package is then queued and sent |
+| AT-11 | One byte of the ciphertext changed | `INCONSISTENT`; no request; the unchanged package, sent through a `clapet-sim` started again (above), is then queued and sent |
 | AT-11 | A byte of the manifest's signature changed | `BAD_SIGNATURE`; no request |
 | AT-16 | The receiver closes every connection, or answers 503 | pending (`SERVER_UNAVAILABLE`, `NOT_ACKNOWLEDGED`); sent once when it answers again, with the spool empty meanwhile |
 | AT-16 | The server shows a certificate that chains to the CA but is not `--server-cert` | pending, `SERVER_UNTRUSTED`; no request arrives |
+| AT-16 | The server shows the very certificate in `--server-cert`, but `--server-ca` did not issue it, or it is not valid for `127.0.0.1`, or it has expired (also with a `--now` inside its validity) | pending, `SERVER_UNTRUSTED`; no request arrives |
+| AT-16 | The server offers at most TLS 1.2 | pending, `SERVER_UNAVAILABLE`; no request arrives |
 | AT-16 | A redirect to a second server | pending, `NOT_ACKNOWLEDGED`; the second server gets nothing |
+| AT-16 | Status 200 with another `package_digest`, another `transfer_id`, the `result` `"RECEIVED"`, an added member, a body that is not JSON, or the content type `text/plain`; status 202 or 204 | pending, `NOT_ACKNOWLEDGED`; the next run sends the same bytes again, and an exact answer then acknowledges them |
+| AT-16 | Status 409 with another `package_digest` or `transfer_id`, the `code` `"WRONG_ROUTE"`, or a body that is not JSON | pending, `NOT_ACKNOWLEDGED`; sent again |
+| AT-16 | An exact 409 answer, once with `CONFLICT` and once with `INCONSISTENT` | held with that code; exit status 3; no later run sends it |
 | AT-17 | Each kill of section 6.5 | the table there |
 
 ## 7. Receiver
@@ -948,7 +973,7 @@ envelope in base64 (RFC 4648 section 4, padded).
 `GET /v1/receipts/<transfer id>` answers the same for one id, with an empty
 array for an id it has none for. A receipt this receiver was only sent, inside a
 bundle, is not listed. Paging is not fixed, and no test has a receiver sign more
-than 1000 receipts.
+than 1000 receipts. Section 9.2 says what a long history does to CONTROL.
 
 ### 7.6 The promotion outbox (LOW-DROP)
 
@@ -1000,6 +1025,8 @@ check or promotion policy beyond the table is fixed here (D-13 is open).
 | AT-13 | Killed after the answer, restarted, sent again | the receipt is served; `DUPLICATE` |
 | AT-14 | A second, validly signed package with other bytes under a collected id | 409 `CONFLICT`; a `QUARANTINED` receipt; the first package, its receipt and its outbox entry unchanged |
 | AT-14 | Two different packages under a new id at once | exactly one `COLLECTED`; the other `CONFLICT` |
+| AT-14 | After a package is collected, a second one with other bytes under its id, a package under a new id, and both receipt requests, each tried by a client with no certificate; with a certificate `--client-ca` issued that has the gateway certificate's subject and is no role certificate; and with the role certificate that may ask, offering at most TLS 1.2 | no HTTP answer; receipts and outbox as before; the right certificates then get `CONFLICT`, `COLLECTED` and the receipts |
+| AT-14 | A receiver started with a `--gateway-cert` that its `--client-ca` did not issue, and one started with an expired `--gateway-cert` (also with a `--now` inside its validity); the client shows that very certificate | the receiver starts (section 5.3); no HTTP answer; no receipt; started again with a good certificate, it collects the package |
 | AT-27 | A package one byte over `max_package_size`, set below the ceiling | `PACKAGE_OVER_LIMIT`; no receipt, no outbox entry; one exactly at the limit is collected |
 | AT-27 | A `Content-Length` over the ceiling | `TOO_LARGE` |
 | AT-27 | A package cut short, sent whole as it is | `MALFORMED`; no receipt |
@@ -1008,6 +1035,10 @@ check or promotion policy beyond the table is fixed here (D-13 is open).
 | AT-27 | A bundle body that stops before its declared length | `INCOMPLETE`; no HIGH receipt |
 | AT-27 | A truncated bundle sent whole as it is | `BAD_BUNDLE`; no HIGH receipt |
 | AT-27 | A good bundle whose package is over HIGH-DROP's `max_package_size` | `PACKAGE_OVER_LIMIT`; no HIGH receipt |
+
+No id is about who may connect. The last two AT-14 rows are placed there so that
+section 5.1 is judged at the receiver at all **(provisional**, requests/T-005.md,
+item 17**)**.
 
 The 403 rules of section 7.3 and the bundle refusals of steps 6 and 7 of
 section 7.7 belong to no L2 or L3 id (section 10).
@@ -1091,7 +1122,8 @@ body a bundle whose first two byte strings are the outbox files unchanged.
 
 The transfer is **acknowledged**, and never sent again, only on status 200 with
 exactly `result` `"RECEIVED"`, `transfer_id` and `package_digest`, both
-matching. Otherwise it stays queued with `SERVER_UNTRUSTED`,
+matching, in an answer as section 5.5 says **(provisional**, item 5**)**.
+Otherwise it stays queued with `SERVER_UNTRUSTED`,
 `SERVER_UNAVAILABLE` or `NOT_ACKNOWLEDGED`, each as in section 6.3; a HIGH-DROP
 refusal is `NOT_ACKNOWLEDGED`. `RECEIVED` says HIGH-DROP took the bundle. It
 does not say HIGH collected it: only a HIGH receipt does.
@@ -1123,6 +1155,10 @@ The exit status is 3 if `refused` is not empty, and 0 otherwise.
 | A HIGH-route package, with a LOW receipt naming it, planted in the outbox | `BUNDLE_MISMATCH`; no request |
 | A receipt or package changed in the outbox | the contract's code, or `BUNDLE_MISMATCH`; no request; the repaired entry is then sent |
 | A server certificate that is not `--server-cert` | pending, `SERVER_UNTRUSTED`; no request arrives |
+| The very certificate in `--server-cert`, not issued by `--server-ca`, not valid for `127.0.0.1`, or expired (also with a `--now` inside its validity) | pending, `SERVER_UNTRUSTED`; no request arrives |
+| A server that offers at most TLS 1.2 | pending, `SERVER_UNAVAILABLE`; no request arrives |
+| HIGH-DROP reads the request and closes the connection | pending, `SERVER_UNAVAILABLE`; the next run sends the same promotion bytes |
+| Status 200 with another `package_digest` or `transfer_id`, the `result` `"COLLECTED"`, an added member, a body that is not JSON, or the content type `text/plain`; status 202 with the right body; status 422 or 503; a redirect to a second server | pending, `NOT_ACKNOWLEDGED`; the second server gets nothing; the next run sends the same promotion bytes, and an exact answer then acknowledges them |
 
 ## 9. CONTROL
 
@@ -1180,6 +1216,15 @@ the whole run: the appliance file, URL and certificate and key files
 | `SERVER_UNAVAILABLE` | No complete answer |
 | `BAD_RESPONSE` | Anything but status 200, `application/json`, at most 8388608 bytes, exactly the member `receipts`, an array of strings that are each padded base64 |
 
+**A limit of this interface** **(provisional**, requests/T-005.md, item 18**)**:
+the one answer holds every receipt HIGH-DROP has signed, so once it is over
+8388608 bytes, **every later `sync` is `BAD_RESPONSE` and records nothing
+more**. That is about 20,000 receipts of the golden vectors' sizes, and fewer if
+they are longer. Duplicate and quarantined uploads add receipts without bound,
+so whoever holds a certificate that may upload to HIGH-DROP can bring this
+about. No transfer is wrongly reconciled, but reconciliation stops. A way to
+read receipts in parts is needed before a drop keeps such a history.
+
 Each receipt, in the answer's order, is checked in this order
 **(provisional**, requests/T-005.md, item 15, for steps 2 to 4**)**:
 
@@ -1231,9 +1276,16 @@ the authorization; no state is called delivered.
 | AT-18 | A `receipt-signing-low` key signing a HIGH receipt, or a `receiver` that is not the key's appliance | `ISSUER_MISMATCH` |
 | AT-18 | A valid receipt for an id never issued, with another authorization's digest, or `PROMOTED` for a HIGH authorization | `UNKNOWN_TRANSFER`, `AUTHORIZATION_MISMATCH`, `ROUTE_MISMATCH` |
 | AT-18 | A server certificate that is not `--server-cert` | `SERVER_UNTRUSTED`; the state is unchanged |
+| AT-18 | The very certificate in `--server-cert`, not issued by `--server-ca`, not valid for `127.0.0.1`, or expired | `SERVER_UNTRUSTED`; no request arrives; the state is unchanged |
+| AT-18 | A server that offers at most TLS 1.2 | `SERVER_UNAVAILABLE`; no request arrives; the state is unchanged |
+| AT-18 | Status 503 or a redirect to a second server, and status 200 with a good receipt beside an added member | `BAD_RESPONSE`; the state is unchanged; the second server gets nothing |
+| AT-18 | Two good HIGH `COLLECTED` receipts for one transfer that differ in `ciphertext_digest`, and for another two that differ in `manifest_digest`; each pair served in one answer, and again with the second served only by a later `sync` | all accepted; `CONFLICT` |
+| AT-18 | Two good HIGH `COLLECTED` receipts for one transfer that differ only in `received_at` | both accepted; `RECONCILED` |
 | AT-25 | No receipt, also for an authorization issued with a `--now` long past | `AWAITING_RECEIPT` |
 | AT-25 | A submission record saying `CDS_SUBMITTED`, or a gateway receipt, served as a receipt | `ENVELOPE`; `AWAITING_RECEIPT` |
 | AT-25 | A good LOW receipt for a LOW transfer, then the HIGH receipt `PROMOTED` | `LOW_COLLECTED`, then `RECONCILED` |
+| AT-25 | A good HIGH receipt with outcome `QUARANTINED`, and no other | accepted; `QUARANTINED`, not `RECONCILED` |
+| AT-25 | A good HIGH receipt with outcome `DUPLICATE`, and no other | accepted; `AWAITING_RECEIPT` |
 
 CONTROL takes no input from SOURCE or the CDS, so what a CDS sender reports can
 reach it only as something HIGH-DROP serves.
@@ -1251,12 +1303,20 @@ reach it only as something HIGH-DROP serves.
 - No L2 or L3 id judges the receiver's 403 rules (section 7.3), HIGH-DROP's
   bundle refusals (section 7.7, steps 6 and 7), or a gateway's size limit
   (requests/T-005.md, "Gaps in the plan"). AT-20 and AT-21 are L4 and unproven.
-- The TLS tests show whom each end accepts. They do not examine cipher suites,
-  key exchange, certificate rotation or revocation.
+- The TLS cases are the examples of sections 6.6, 7.8, 8.6 and 9.4. At a
+  client: a server certificate other than the one given, and the given one with
+  the wrong issuer, host or validity. At the receiver, under AT-14: no client
+  certificate, one that is no role certificate, and a role certificate with the
+  wrong issuer or validity. At each end: a peer that stops at TLS 1.2. They do
+  not examine certificate usage fields, cipher suites, key exchange, rotation or
+  revocation.
+- No test has a receiver sign enough receipts to reach the limit of section 9.2.
 - Audit events (record 9) and gateway receipts (record 6) are not observed. No
   load, rate limit, quota or paging is tested, and no cloud database.
-- The cases of the receiver, promotion and CONTROL do not run the CDS or a
-  gateway: the judge hands each program its input.
+- The ids of the receiver, promotion and CONTROL are level L3, which
+  PROCESS.md section 10 describes as local end-to-end with the real
+  `clapet-sim`. Their cases here run without the CDS or a gateway: the judge
+  hands each program its input **(provisional**, requests/T-005.md, item 19**)**.
 - AT-01 is shown without a QR symbol.
 - The requirement that the two flows be apart (section 4.2) is judged on what
   the adapter sees when it looks. It does not cover a change made later (also
