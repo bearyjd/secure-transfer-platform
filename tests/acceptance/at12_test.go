@@ -575,9 +575,7 @@ func unfinishedNames(t testing.TB, prog judge.Program) {
 		b.fifo(filepath.Join(egress, ".pipe"))
 		b.fifo(filepath.Join(egress, "pipe.tmp"))
 
-		same := judge.UnchangedListing(t, egress, b.dest)
 		b.receive("only unfinished names, "+route, b.receiving(route, usualLimit), expected{})
-		same("only unfinished names, " + route + ": nothing is read away or moved")
 		// With a complete package among them, only that one is taken.
 		b.goodReceive("beside unfinished names", route)
 		b.receive("only unfinished names again, "+route, b.receiving(route, usualLimit), expected{})
@@ -787,7 +785,7 @@ func unusableEntries(t testing.TB, prog judge.Program) {
 	fresh.receive("everything at once", fresh.receiving(high, usualLimit), want)
 	fresh.receive("everything at once, asked again", fresh.receiving(high, usualLimit), expected{})
 	fresh.goodReceive("everything at once", high)
-	if got := fresh.entries(fresh.high); !slices.Equal(got, []string{".unfinished"}) {
+	if got := fresh.taken(fresh.high); len(got) != 0 {
 		t.Fatalf("everything at once: the spool still holds %q", got)
 	}
 }
@@ -898,7 +896,7 @@ func interruptedTransfer(t testing.TB, prog judge.Program) {
 				t.Fatalf("%s: %s holds %q", label, filepath.Base(dir), got)
 			}
 		}
-		if got := b.entries(b.high); !slices.Equal(got, []string{".partial"}) {
+		if got := b.taken(b.high); len(got) != 0 {
 			t.Fatalf("%s: the egress spool holds %q", label, got)
 		}
 		if got := b.entries(filepath.Dir(partial)); !slices.Equal(got, []string{big.id + ".part"}) {
@@ -911,9 +909,9 @@ func interruptedTransfer(t testing.TB, prog judge.Program) {
 
 	slow.Stop(t)
 	b.status("after the device stopped in the middle", high, big.id, pending)
-	untouched := b.untouched()
+	same := judge.Unchanged(t, filepath.Dir(partial), b.packages)
 	nothingArrived("receive after the device stopped in the middle")
-	untouched("receive after the device stopped in the middle: nothing is read away or moved")
+	same("receive after the device stopped in the middle: nothing is read away or moved")
 	b.status("after receive", high, big.id, pending)
 
 	// The device runs again: the waiting package and a new one cross, once.

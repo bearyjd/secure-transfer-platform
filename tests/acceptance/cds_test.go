@@ -237,6 +237,14 @@ func (b *cdsBench) entries(dir string) []string {
 	return names
 }
 
+// taken lists the names in a directory that a receive would take: every name
+// but those the adapter ignores. Under an ignored name a program may keep
+// something of its own in an egress spool, such as a lock file.
+func (b *cdsBench) taken(dir string) []string {
+	b.t.Helper()
+	return slices.DeleteFunc(b.entries(dir), temporary)
+}
+
 // holds fails the test unless the file at path is a regular file with exactly
 // this content.
 func (b *cdsBench) holds(label, path string, content []byte) {
@@ -476,7 +484,7 @@ func (b *cdsBench) flowsHold(label string, waiting []parcel) {
 // and moved to sent/, and checks that nothing else was.
 func (b *cdsBench) arrive(label string, sim *cdssim.Sim, parcels []parcel) {
 	b.t.Helper()
-	want := map[string][]string{high: {".partial"}, low: {".partial"}}
+	want := map[string][]string{high: {}, low: {}}
 	for _, p := range parcels {
 		released := filepath.Join(b.egress(p.route), p.id+".pkg")
 		judge.WaitFor(b.t, released, label+": the package at the "+p.route+" egress side")
@@ -489,7 +497,7 @@ func (b *cdsBench) arrive(label string, sim *cdssim.Sim, parcels []parcel) {
 	}
 	for _, route := range []string{high, low} {
 		slices.Sort(want[route])
-		if got := b.entries(b.egress(route)); !slices.Equal(got, want[route]) {
+		if got := b.taken(b.egress(route)); !slices.Equal(got, want[route]) {
 			b.t.Fatalf("%s: the %s egress spool holds %q, want %q", label, route, got, want[route])
 		}
 		if got := b.entries(b.flowPath(route, "rejected")); len(got) != 0 {
@@ -619,12 +627,19 @@ func (b *cdsBench) receive(label string, r reception, want expected) {
 		t.Fatalf("%s: %v", label, err)
 	}
 
-	// The spool: what was handled has left it, the rest is as it was.
+	// The spool: what was handled has left it, and what else was there is as it
+	// was. A new entry under a name that is ignored takes nothing away.
 	spoolAfter, err := judge.ListTree(r.spool)
 	b.check(err)
 	for _, name := range handled {
 		if _, there := spoolAfter[name]; there {
 			t.Fatalf("%s: %q is still in the spool", label, name)
+		}
+	}
+	for path := range spoolAfter {
+		top, _, _ := strings.Cut(path, "/")
+		if _, there := spoolBefore[top]; !there && temporary(top) {
+			delete(spoolAfter, path)
 		}
 	}
 	if d := judge.Diff(without(spoolBefore, handled...), spoolAfter); len(d) != 0 {

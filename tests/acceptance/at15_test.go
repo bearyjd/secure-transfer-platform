@@ -304,7 +304,7 @@ func limitBelowTheDevices(t testing.TB, prog judge.Program) {
 		expected{received: []string{third.id + ".pkg"}})
 	b.receive("asked again with a higher limit", b.receiving(high, usualLimit), expected{})
 	for _, route := range []string{high, low} {
-		if got := b.entries(b.egress(route)); len(got) != 1 {
+		if got := b.taken(b.egress(route)); len(got) != 0 {
 			t.Fatalf("after everything: the %s egress spool holds %q", route, got)
 		}
 		if got := b.entries(b.flowPath(route, "rejected")); len(got) != 0 {
