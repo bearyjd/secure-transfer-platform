@@ -221,20 +221,22 @@ func planTests(units []unit, k int, src pkgSources) (plan, error) {
 	return p, nil
 }
 
-// unit judges unit k. An error means no judgement could be made.
-func (c *checker) unit(ctx context.Context, k int) (verdict, error) {
+// prepare judges what it can of unit k without a run: whether everything the
+// unit needs is declared. A verdict with no reason says only that the unit can
+// be run, with the plan returned. An error means no judgement could be made.
+func (c *checker) prepare(k int) (plan, verdict, error) {
 	u := c.units[k]
 	src, err := inspect(c.root, u.Package)
 	var bad unreadable
 	switch {
 	case errors.As(err, &bad):
-		return verdict{reasons: []string{bad.why}}, nil
+		return plan{}, verdict{reasons: []string{bad.why}}, nil
 	case err != nil:
-		return verdict{}, err
+		return plan{}, verdict{}, err
 	}
 	p, err := planTests(c.units, k, src)
 	if err != nil {
-		return verdict{}, err
+		return plan{}, verdict{}, err
 	}
 	v := verdict{excluded: p.excluded}
 	for i := 0; i <= k; i++ {
@@ -243,13 +245,89 @@ func (c *checker) unit(ctx context.Context, k int) (verdict, error) {
 		}
 	}
 	v.reasons = append(v.reasons, p.missing...)
-	if !v.finished() {
-		return v, nil
+	return p, v, nil
+}
+
+// unit judges unit k by its own run. An error means no judgement could be made.
+func (c *checker) unit(ctx context.Context, k int) (verdict, error) {
+	p, v, err := c.prepare(k)
+	if err != nil || !v.finished() {
+		return v, err
 	}
-	if err := c.runTests(ctx, u.Package, p, &v); err != nil {
+	if err := c.runTests(ctx, c.units[k].Package, p, &v); err != nil {
 		return verdict{}, err
 	}
 	return v, nil
+}
+
+// candidate is a unit that can be run.
+type candidate struct {
+	k       int
+	plan    plan
+	verdict verdict
+}
+
+// settle judges unit k, and the later units of its package that can be run, in
+// few runs. The run for a unit builds the tests of every earlier unit of its
+// package and needs them to pass, so one that passes finishes all of those
+// units too. The furthest unit is run first; only if that fails is the one
+// before it run, and only if that fails as well are the rest searched by
+// halves. It returns verdicts by unit: a finished one for each unit up to the
+// furthest run that passed and, if units are left over, that of the first of
+// them, which its own run did not finish. There is always one for unit k. An
+// error means no judgement could be made.
+func (c *checker) settle(ctx context.Context, k int) (map[int]verdict, error) {
+	pkg := c.units[k].Package
+	var ready []candidate
+	for j := k; j < len(c.units); j++ {
+		if c.units[j].Package != pkg {
+			continue
+		}
+		p, v, err := c.prepare(j)
+		if j == k {
+			if err != nil {
+				return nil, fmt.Errorf("unit %s: %w", c.units[k].id(), err)
+			}
+			if !v.finished() {
+				return map[int]verdict{k: v}, nil
+			}
+		} else if err != nil || !v.finished() {
+			// The units before this one are judged first. It is judged
+			// again, and any error reported, if they are all finished.
+			break
+		}
+		ready = append(ready, candidate{k: j, plan: p, verdict: v})
+	}
+	// ready[:passed] are finished. If failed is less than len(ready),
+	// ready[failed] was run, did not finish, and why is its verdict.
+	passed, failed := 0, len(ready)
+	var why verdict
+	for i := len(ready) - 1; passed < failed; {
+		v := ready[i].verdict
+		if err := c.runTests(ctx, pkg, ready[i].plan, &v); err != nil {
+			return nil, fmt.Errorf("unit %s: %w", c.units[ready[i].k].id(), err)
+		}
+		first := failed == len(ready)
+		if v.finished() {
+			passed = i + 1
+		} else {
+			failed, why = i, v
+		}
+		if first && failed > passed {
+			// Most often the furthest unit is the only one unfinished.
+			i = failed - 1
+		} else {
+			i = passed + (failed-passed)/2
+		}
+	}
+	verdicts := map[int]verdict{}
+	for _, r := range ready[:passed] {
+		verdicts[r.k] = verdict{}
+	}
+	if failed < len(ready) {
+		verdicts[ready[failed].k] = why
+	}
+	return verdicts, nil
 }
 
 // runTests runs the package's tests once and adds what it learns to v.

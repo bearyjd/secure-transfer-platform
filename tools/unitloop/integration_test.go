@@ -137,3 +137,36 @@ func TestRealRunDoesNotFinishAUnit(t *testing.T) {
 		})
 	}
 }
+
+// next over a package of its own: the finished unit, the one that is wrong and
+// the one not written, with the real go command.
+func TestRealNextNamesTheFirstUnfinishedUnit(t *testing.T) {
+	t.Parallel()
+	root := writeTree(t, map[string]string{
+		"go.mod":      goMod,
+		"p/a.go":      "package p\n\nfunc Double(n int) int { return n * 2 }\n\nfunc Triple(n int) int { return n }\n",
+		"p/a_test.go": testFor("TestDouble", doubled),
+		"p/b_test.go": testFor("TestTriple", "\tif got := Triple(2); got != 6 {\n\t\tt.Fatal(got)\n\t}"),
+		"p/c_test.go": testFor("TestQuad", "\tif got := Quad(2); got != 8 {\n\t\tt.Fatal(got)\n\t}"),
+	})
+	units := []unit{
+		oneUnit("p", "Double", "TestDouble"), oneUnit("p", "Triple", "TestTriple"), oneUnit("p", "Quad", "TestQuad"),
+	}
+	c := &checker{root: root, units: units, goTool: goCommand}
+	var out strings.Builder
+	status, err := next(context.Background(), c, request{Task: "T-020", Head: testSHA, Units: units}, &report{out: &out})
+	if err != nil || status != 0 {
+		t.Fatalf("status %d: %v\n%s", status, err, out.String())
+	}
+	if got := lastReport(t, out.String()).Outputs["item"]; got != "p:Triple" {
+		t.Fatalf("item %q:\n%s", got, out.String())
+	}
+	for _, want := range []string{
+		"unit 1 of 3: p:Double is finished\n", "next-unit: TestTriple fails\n", "b_test.go:7: 2",
+		"left out of the build: c_test.go\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
