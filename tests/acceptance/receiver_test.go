@@ -568,8 +568,10 @@ func (b *dropBench) goodUnder(label string, refused pack, size int) pack {
 	return p
 }
 
-// together sends two uploads at once: both connections are made, and then both
-// bodies sent. It returns the answers to the first and to the second.
+// together sends two uploads at once: both connections are made, and only then
+// is either upload sent, so that the first cannot be answered before the
+// receiver has the second connection. It returns the answers to the first and to
+// the second.
 //
 // The answers are two values and not an array of two, here and in the callers:
 // the pinned toolchain (go1.27.4) can free memory that is still in use when a
@@ -578,8 +580,9 @@ func (b *dropBench) goodUnder(label string, refused pack, size int) pack {
 func (b *dropBench) together(label string, first, second pack) (netkit.Response, netkit.Response) {
 	b.t.Helper()
 	client := b.client(&b.gateway)
-	ofFirst := b.sending(client.Dial(b.t), first)
-	ofSecond := b.sending(client.Dial(b.t), second)
+	one, two := client.Dial(b.t), client.Dial(b.t)
+	ofFirst := b.sending(one, first)
+	ofSecond := b.sending(two, second)
 	ctx, cancel := context.WithTimeout(b.t.Context(), netkit.Wait)
 	defer cancel()
 	await := func(which string, done <-chan sent) netkit.Response {
