@@ -243,9 +243,11 @@ func fuzzNames(files map[string]string) map[string]bool {
 
 // toCheck is the exported declarations of the change's tree that have to be
 // called by a fuzz target if they take outside input: those the fork did not
-// have with the same code, and those a fuzz target of the fork called, in a
-// directory whose test files the change changed.
+// have with the same code, those this platform builds and did not build at the
+// fork, and those a fuzz target of the fork called, in a directory whose test
+// files the change changed.
 func toCheck(fork, head tree) (required []exported, unparsed []finding) {
+	// For each declaration of the fork, by its code: whether it was built.
 	before := map[funcKey]map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(fork.files)) {
 		f := fork.files[name]
@@ -262,7 +264,7 @@ func toCheck(fork, head tree) (required []exported, unparsed []finding) {
 			if before[d.funcKey] == nil {
 				before[d.funcKey] = map[string]bool{}
 			}
-			before[d.funcKey][d.text] = true
+			before[d.funcKey][d.text] = before[d.funcKey][d.text] || f.built
 		}
 	}
 	lost := map[string]map[string]bool{}
@@ -291,8 +293,8 @@ func toCheck(fork, head tree) (required []exported, unparsed []finding) {
 			continue
 		}
 		for _, d := range decls {
-			was := before[d.funcKey]
-			if was[d.text] && !fuzzedBefore(d.dir)[d.name] {
+			wasBuilt, was := before[d.funcKey][d.text]
+			if was && (wasBuilt || !f.built) && !fuzzedBefore(d.dir)[d.name] {
 				continue
 			}
 			required = append(required, d)

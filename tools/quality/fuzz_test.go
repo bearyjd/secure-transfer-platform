@@ -1,0 +1,376 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"go/token"
+	"go/types"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// judged runs the fuzz check with the go command.
+func judged(t testing.TB, fork, head tree) (string, bool) {
+	t.Helper()
+	out, passed, err := said(t, func(r *report) (bool, error) {
+		return fuzzRequired(context.Background(), r, fork, head, goCommand)
+	})
+	if err != nil {
+		t.Fatalf("cannot judge: %v\n%s", err, out)
+	}
+	return out, passed
+}
+
+// findings is the functions a run found without a fuzz target.
+func findings(output string) []string {
+	var names []string
+	for line := range strings.SplitSeq(output, "\n") {
+		if _, rest, ok := strings.Cut(line, ": fuzz-required: "); ok {
+			name, _, _ := strings.Cut(rest, " ")
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// reachSources declares functions that take outside input. Those named Hit...
+// are reached by a fuzz target in one of the ways the check follows; those
+// named Miss... are not.
+const reachSources = `package r
+
+type T struct{}
+
+func (T) HitMethod(b []byte)         {}
+func (*T) HitPointerMethod(b []byte) {}
+func (T) HitExpression(b []byte)     {}
+func (T) HitMethodValue(b []byte)    {}
+func (T) HitPromoted(b []byte)       {}
+
+type U struct{}
+
+func (U) HitPromoted(b []byte) {}
+
+type V struct{ T }
+
+type G[K any] struct{}
+
+func (G[K]) HitGenericMethod(b []byte) {}
+func HitGeneric[K any](b []byte)       {}
+func HitGenericInferred[K any](k K, b []byte) {}
+func HitDirect(b []byte)               {}
+func HitHelper(b []byte)               {}
+func HitHandedOn(b []byte)             {}
+func HitNamedCallback(b []byte)        {}
+func HitCallbackVariable(b []byte)     {}
+func HitCallbackMaker(b []byte)        {}
+func HitFromHelperTarget(b []byte)     {}
+func HitVariable(b []byte)             {}
+func HitExternal(b []byte)             {}
+func MissThroughAlias(b []byte)        {}
+func HitDeferred(b []byte)             {}
+
+var HitHook = func(b []byte) {}
+var HitExternalHook = func(b []byte) {}
+var MissHook = func(b []byte) {}
+
+func MissUncalled(b []byte)      {}
+func MissOutsideFuzz(b []byte)   {}
+func MissInUnitTest(b []byte)    {}
+func MissOnlyNamed(b []byte)     {}
+func MissThroughCode(b []byte)   {}
+func MissThroughIface(b []byte)  {}
+func MissNotATarget(b []byte)    {}
+func MissOtherSignature(b []byte) {}
+func MissShadowed(b []byte)      {}
+
+// HitThroughCode is called by a target; what it calls is not thereby called by
+// one.
+func HitThroughCode(b []byte) { MissThroughCode(b) }
+
+type Parser struct{}
+
+func (Parser) MissThroughIface(b []byte) {}
+`
+
+const reachInternalTests = `package r
+
+import "testing"
+
+var ExportedForTest = MissThroughAlias
+
+type iface interface{ MissThroughIface(b []byte) }
+
+func through(i iface, b []byte) { i.MissThroughIface(b) }
+
+func helper(t *testing.T, b []byte) { HitHelper(b) }
+
+func apply(b []byte, f func([]byte)) { f(b) }
+
+func named(t *testing.T, b []byte) { HitNamedCallback(b) }
+
+func makes() func(*testing.T, []byte) {
+	return func(t *testing.T, b []byte) { HitCallbackMaker(b) }
+}
+
+func register(f *testing.F) {
+	f.Fuzz(func(t *testing.T, b []byte) { HitFromHelperTarget(b) })
+}
+
+func FuzzDirect(f *testing.F) {
+	MissOutsideFuzz(nil)
+	f.Fuzz(func(t *testing.T, b []byte) {
+		HitDirect(b)
+		helper(t, b)
+		apply(b, HitHandedOn)
+		T{}.HitMethod(b)
+		(&T{}).HitPointerMethod(b)
+		T.HitExpression(T{}, b)
+		apply(b, T{}.HitMethodValue)
+		V{}.HitPromoted(b)
+		G[int]{}.HitGenericMethod(b)
+		HitGeneric[int](b)
+		HitGenericInferred(1, b)
+		HitHook(b)
+		HitThroughCode(b)
+		through(Parser{}, b)
+		defer HitDeferred(b)
+		_ = MissOnlyNamed
+		{
+			MissShadowed := func([]byte) {}
+			MissShadowed(b)
+		}
+	})
+}
+
+func FuzzNamed(f *testing.F) { f.Fuzz(named) }
+
+func FuzzVariable(f *testing.F) {
+	check := func(t *testing.T, b []byte) { HitCallbackVariable(b) }
+	f.Fuzz(check)
+}
+
+func FuzzMaker(f *testing.F) { f.Fuzz(makes()) }
+
+func FuzzHelperTarget(f *testing.F) { register(f) }
+
+func FuzzLocalAlias(f *testing.F) {
+	var table []func([]byte)
+	parse := func(b []byte) { HitVariable(b) }
+	table = append(table, parse)
+	f.Fuzz(func(t *testing.T, b []byte) { table[0](b); parse(b) })
+}
+
+func TestUnit(t *testing.T) { MissInUnitTest(nil) }
+
+// Not targets: go test runs neither.
+func Fuzzy(f *testing.F)              { f.Fuzz(func(t *testing.T, b []byte) { MissNotATarget(b) }) }
+func FuzzTwo(f *testing.F, extra int) { f.Fuzz(func(t *testing.T, b []byte) { MissOtherSignature(b) }) }
+`
+
+const reachExternalTests = `package r_test
+
+import (
+	"testing"
+
+	"example.test/m/r"
+)
+
+func FuzzExternal(f *testing.F) {
+	f.Fuzz(func(t *testing.T, b []byte) {
+		r.HitExternal(b)
+		r.HitExternalHook(b)
+		r.ExportedForTest(b)
+	})
+}
+`
+
+func TestAFuzzTargetCounts(t *testing.T) {
+	fork := module(t, nil)
+	head := module(t, map[string]string{
+		"r/r.go": reachSources, "r/r_test.go": reachInternalTests, "r/x_test.go": reachExternalTests,
+		// A target elsewhere is not this package's.
+		"s/s_test.go": "package s_test\n\nimport (\n\t\"testing\"\n\n\t\"example.test/m/r\"\n)\n\n" +
+			"func FuzzElsewhere(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, b []byte) { r.MissUncalled(b) })\n}\n",
+	})
+	out, passed := judged(t, fork, head)
+	// FuzzTwo makes go vet unhappy, not the type checker. V embeds T, so the
+	// call on a V is a call of T's method, and U's of the same name has none.
+	want := []string{
+		"MissHook", "MissInUnitTest", "MissNotATarget", "MissOnlyNamed", "MissOtherSignature", "MissOutsideFuzz",
+		"MissShadowed", "MissThroughAlias", "MissThroughCode", "MissThroughIface", "MissUncalled",
+		"Parser.MissThroughIface", "U.HitPromoted",
+	}
+	if got := findings(out); passed || !slices.Equal(got, want) {
+		t.Fatalf("passed %v, without a target: %q, want %q\n%s", passed, got, want, out)
+	}
+}
+
+func TestFuzzRequiredReports(t *testing.T) {
+	fork := module(t, map[string]string{"p/p.go": "package p\n"})
+	untargeted := "package p\n\nfunc ParseJob(line string) (int, error) { return len(line), nil }\n\n" +
+		"func Header(job int, title string) string { return title }\n"
+	head := module(t, map[string]string{"p/p.go": untargeted})
+	out, passed := judged(t, fork, head)
+	if passed {
+		t.Error("passed without a fuzz target")
+	}
+	wantLines(t, out,
+		"p/p.go:3: fuzz-required: ParseJob is exported, takes input that can come from outside (line string), "+
+			"and no fuzz target of p calls it",
+		"verify-quality: fuzz: 1 finding(s)")
+
+	head = module(t, map[string]string{"p/p.go": untargeted, "p/p_test.go": "package p\n\nimport \"testing\"\n\n" +
+		"func FuzzParseJob(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, s string) { _, _ = ParseJob(s) })\n}\n"})
+	out, passed = judged(t, fork, head)
+	if !passed {
+		t.Errorf("failed with a fuzz target:\n%s", out)
+	}
+	wantLines(t, out, "verify-quality: fuzz: 1 exported function(s) that take outside input, each called by a fuzz target")
+}
+
+func TestFuzzRequiredRejectsARemovedTarget(t *testing.T) {
+	source := "package p\n\nfunc ParseJob(line string) (int, error) { return len(line), nil }\n"
+	target := "package p\n\nimport \"testing\"\n\n" +
+		"func FuzzParseJob(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, s string) { _, _ = ParseJob(s) })\n}\n"
+	fork := module(t, map[string]string{"p/p.go": source, "p/p_test.go": target})
+	for name, tests := range map[string]string{
+		"the file is emptied": "package p\n",
+		"the call is taken out": "package p\n\nimport \"testing\"\n\n" +
+			"func FuzzParseJob(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, s string) {})\n}\n",
+	} {
+		head := module(t, map[string]string{"p/p.go": source, "p/p_test.go": tests})
+		out, passed := judged(t, fork, head)
+		if got := findings(out); passed || !slices.Equal(got, []string{"ParseJob"}) {
+			t.Errorf("%s: passed %v, findings %q:\n%s", name, passed, got, out)
+		}
+	}
+	// The target moves to a new name and file: the function keeps one.
+	head := module(t, map[string]string{"p/p.go": source,
+		"p/other_test.go": strings.Replace(target, "FuzzParseJob", "FuzzJobs", 1)})
+	if out, passed := judged(t, fork, head); !passed {
+		t.Errorf("a moved target is rejected:\n%s", out)
+	}
+}
+
+func TestFuzzRequiredNeedsNoGoCommandForAChangeWithNothingToCheck(t *testing.T) {
+	fork := module(t, map[string]string{"p/p.go": "package p\n"})
+	head := module(t, map[string]string{"p/p.go": "package p\n\nfunc private(s string) {}\n\nfunc Exported() {}\n"})
+	tool := &fakeGo{err: errors.New("must not run")}
+	out, passed, err := said(t, func(r *report) (bool, error) {
+		return fuzzRequired(context.Background(), r, fork, head, tool.run)
+	})
+	if err != nil || !passed || len(tool.calls) != 0 {
+		t.Fatalf("passed %v, %v, %d calls:\n%s", passed, err, len(tool.calls), out)
+	}
+	wantLines(t, out, "verify-quality: fuzz: the change adds or changes no exported function that takes outside input")
+}
+
+func TestAFunctionThisPlatformDoesNotBuildCannotHaveATarget(t *testing.T) {
+	fork := module(t, nil)
+	head := module(t, map[string]string{
+		"p/p.go":      "package p\n",
+		"p/hidden.go": "//go:build never\n\npackage p\n\nfunc Parse(b []byte) {}\n\nfunc Quiet() {}\n\ntype T struct{}\n\nfunc (T) Done() {}\n",
+	})
+	out, passed := judged(t, fork, head)
+	if passed {
+		t.Error("passed")
+	}
+	wantLines(t, out,
+		"p/hidden.go:5: fuzz-required-unjudged: Parse is exported and takes parameters in a file this platform "+
+			"does not build, so no fuzz target can be shown to call it",
+		"verify-quality: fuzz: 1 finding(s)")
+}
+
+func TestFuzzRequiredInACommand(t *testing.T) {
+	fork := module(t, nil)
+	head := module(t, map[string]string{
+		"main.go": "package main\n\nfunc main() {}\n\ntype w struct{}\n\nfunc (w) Write(p []byte) (int, error) { return 0, nil }\n",
+	})
+	out, passed := judged(t, fork, head)
+	if got := findings(out); passed || !slices.Equal(got, []string{"w.Write"}) {
+		t.Fatalf("passed %v, findings %q:\n%s", passed, got, out)
+	}
+}
+
+func TestFuzzRequiredCannotJudge(t *testing.T) {
+	fork := module(t, nil)
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"code that does not type-check": {map[string]string{"p/p.go": "package p\n\nfunc Parse(b []byte) { missing() }\n"},
+			"cannot be built"},
+		"tests that do not type-check": {map[string]string{"p/p.go": "package p\n\nfunc Parse(b []byte) {}\n",
+			"p/p_test.go": "package p\n\nfunc helper() { missing() }\n"}, "type-check example.test/m/p"},
+		"external tests that do not type-check": {map[string]string{"p/p.go": "package p\n\nfunc Parse(b []byte) {}\n",
+			"p/x_test.go": "package p_test\n\nfunc helper() { missing() }\n"}, "type-check example.test/m/p_test"},
+	} {
+		_, passed, err := said(t, func(r *report) (bool, error) {
+			return fuzzRequired(context.Background(), r, fork, module(t, c.files), goCommand)
+		})
+		if passed || err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: passed %v, error %v, want %q", name, passed, err, c.want)
+		}
+	}
+}
+
+func TestGoListFails(t *testing.T) {
+	head := module(t, map[string]string{"p/p.go": "package p\n\nfunc Parse(b []byte) {}\n"})
+	broken := errors.New("broken")
+	for name, c := range map[string]struct {
+		tool fakeGo
+		want string
+	}{
+		"no go command":     {fakeGo{err: broken}, "broken"},
+		"a failing go list": {fakeGo{status: 1, stderr: "no module\n"}, "go list exited 1: no module"},
+		"output cut short":  {fakeGo{stdout: `{"ImportPath":`}, "go list output"},
+		"no package":        {fakeGo{stdout: `{"ImportPath":"x","Dir":""}`}, "go list names no package"},
+		"a directory that is not there": {fakeGo{stdout: `{"ImportPath":"x","Dir":"/nonexistent","Module":{"Main":true}}`},
+			"/nonexistent"},
+	} {
+		_, passed, err := said(t, func(r *report) (bool, error) {
+			return fuzzRequired(context.Background(), r, module(t, nil), head, c.tool.run)
+		})
+		if passed || err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: passed %v, error %v, want %q", name, passed, err, c.want)
+		}
+	}
+}
+
+func TestTypeCheckFails(t *testing.T) {
+	head := module(t, map[string]string{"p/p.go": "package p\n\nimport \"strings\"\n\nvar _ = strings.TrimSpace\n"})
+	if _, err := typeCheck(nil, "p", "p", head.root+"/p", []string{"gone.go"}); err == nil {
+		t.Error("a missing file type-checks")
+	}
+	_, err := typeCheck(map[string]*listPackage{}, "p", "p", head.root+"/p", []string{"p.go"})
+	if err == nil || !strings.Contains(err.Error(), "no export data for strings") {
+		t.Errorf("an import with no export data: %v", err)
+	}
+}
+
+func TestObjectNameNamesOnlyPackageLevelThings(t *testing.T) {
+	pkg := types.NewPackage("m/p", "p")
+	local := types.NewVar(token.NoPos, pkg, "v", types.Typ[types.Int])
+	field := types.NewField(token.NoPos, pkg, "f", types.Typ[types.Int], false)
+	top := types.NewVar(token.NoPos, pkg, "V", types.Typ[types.Int])
+	pkg.Scope().Insert(top)
+	unnamed := types.NewSignatureType(types.NewVar(token.NoPos, pkg, "r", types.Typ[types.Int]), nil, nil, nil, nil, false)
+	for want, obj := range map[string]types.Object{
+		"m/p V": top,
+		"":      local,
+	} {
+		if got := objectName(obj); got != want {
+			t.Errorf("objectName(%v) = %q, want %q", obj, got, want)
+		}
+	}
+	for _, obj := range []types.Object{
+		nil, field, types.Universe.Lookup("len"), types.NewFunc(token.NoPos, pkg, "M", unnamed),
+		types.NewTypeName(token.NoPos, pkg, "T", nil),
+	} {
+		if got := objectName(obj); got != "" {
+			t.Errorf("objectName(%v) = %q, want none", obj, got)
+		}
+	}
+}

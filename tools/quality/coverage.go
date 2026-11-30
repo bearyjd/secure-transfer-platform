@@ -207,22 +207,22 @@ func measure(src []byte, blocks []block) map[int]bool {
 	tokens, _ := scanCode(src)
 	ran := map[int]bool{}
 	for _, t := range tokens {
-		inner := -1
-		for i, b := range blocks {
+		var inner *block
+		for _, b := range blocks {
 			if b.statements == 0 || !b.holds(t.line, t.col) {
 				continue
 			}
-			if inner < 0 || b.startLine > blocks[inner].startLine ||
-				(b.startLine == blocks[inner].startLine && b.startCol > blocks[inner].startCol) {
-				inner = i
+			if inner == nil || b.startLine > inner.startLine ||
+				(b.startLine == inner.startLine && b.startCol > inner.startCol) {
+				inner = &b
 			}
 		}
-		if inner < 0 {
+		if inner == nil {
 			continue
 		}
 		for line := t.line; line <= t.last; line++ {
 			before, seen := ran[line]
-			ran[line] = blocks[inner].count > 0 && (before || !seen)
+			ran[line] = inner.count > 0 && (before || !seen)
 		}
 	}
 	return ran
