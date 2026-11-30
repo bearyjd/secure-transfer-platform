@@ -44,6 +44,7 @@ func TestSelfAT12(t *testing.T) {
 		fails("takes-stalled-partial", "receive while the transfer is under way"),
 		fails("high-to-low-later", "HIGH with no flow directory", "the good case after the refusal"),
 		fails("keeps-received", "receive the HIGH packages", "still in the spool"),
+		fails("drains-other-egress", "receive the HIGH packages", "receive may change only its three directories"),
 		fails("copies-in-place", "receive the HIGH packages", "atomically"),
 		fails("leaves-link-in-destination", "receive the HIGH packages", "changed otherwise"),
 		fails("unsorted", "receive the HIGH packages"),

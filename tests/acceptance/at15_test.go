@@ -257,15 +257,27 @@ func invalidLimits(t testing.TB, prog judge.Program) {
 		r.remove(filepath.Join(r.dest, name))
 		r.write(filepath.Join(r.high, name), waiting.content)
 	}
-	c := r.receiving(high, limit)
-	c.noLimit = true
-	r.refuseReceive("receive without --max-package-size", "CONFIG_INVALID", c)
 	nowhere := filepath.Join(r.root, "missing")
-	c = r.receiving(high, limit)
-	c.limit, c.spool, c.dest, c.quarantine = "0", nowhere, nowhere, nowhere
-	r.refuseReceive("an invalid limit and no directories", "CONFIG_INVALID", c)
-	c.noLimit = true
-	r.refuseReceive("no limit and no directories", "CONFIG_INVALID", c)
+	for _, c := range []struct {
+		label string
+		spoil func(c *reception)
+	}{
+		{"receive without --max-package-size", func(c *reception) { c.noLimit = true }},
+		{"an invalid limit and no directories", func(c *reception) {
+			c.limit, c.spool, c.dest, c.quarantine = "0", nowhere, nowhere, nowhere
+		}},
+		{"no limit and no directories", func(c *reception) {
+			c.noLimit, c.spool, c.dest, c.quarantine = true, nowhere, nowhere, nowhere
+		}},
+	} {
+		spoilt := r.receiving(high, limit)
+		c.spoil(&spoilt)
+		r.refuseReceive(c.label, "CONFIG_INVALID", spoilt)
+		r.receive(c.label+": the good case after the refusal", r.receiving(high, limit),
+			expected{received: []string{name}})
+		r.remove(filepath.Join(r.dest, name))
+		r.write(filepath.Join(r.high, name), waiting.content)
+	}
 	r.receive("after the invalid limits", r.receiving(high, limit), expected{received: []string{name}})
 }
 
@@ -375,6 +387,8 @@ func parserCeiling(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newCDSBench(t, prog)
 	b.mkdir(b.flowPath(high), b.flowPath(low))
+	b.goodSubmit("the accepted case", low)
+	b.goodReceive("the accepted case", high)
 	const ceiling = uint64(records.ParserCeiling)
 	// large prepares a submission of a package of zeros of the size.
 	large := func(label string, size, configured uint64) (parcel, submission) {

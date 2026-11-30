@@ -52,6 +52,11 @@ func receive(f map[string]string) int {
 		}
 		return refuse(d.code)
 	}
+	if faulty("drains-other-egress") {
+		if err := drainBeside(spool); err != nil {
+			return failed
+		}
+	}
 	var r report
 	r.received, r.duplicates, r.refused = []any{}, []any{}, []any{}
 	if faulty("receives-refused-later") || faulty("sends-oversize-later") {
@@ -325,6 +330,25 @@ func refuseEntry(path, target, quarantine, name, code string) error {
 		return err
 	}
 	return os.Remove(path)
+}
+
+// drainBeside empties the other route's egress spool, which receive was not
+// given.
+func drainBeside(spool string) error {
+	other := map[string]string{"high": "low", "low": "high"}[filepath.Base(spool)]
+	if other == "" {
+		return nil
+	}
+	found, err := filepath.Glob(filepath.Join(filepath.Dir(spool), other, "*.pkg"))
+	if err != nil {
+		return err
+	}
+	for _, path := range found {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // takeStalled takes a large part file for a complete package: the device makes

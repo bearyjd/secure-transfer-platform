@@ -15,7 +15,8 @@
 //
 // The packages below this one are helpers: judge runs programs under the common
 // rules, records writes the shared records, cdssim builds and runs the real
-// clapet-sim.
+// clapet-sim. Those under fake/ are the self-tests' programs, each breaking the
+// contract in one chosen way when it is started under a name that says so.
 //
 // Several things these tests assert are provisional choices that a person has
 // not confirmed; docs/ACCEPTANCE.md marks them and docs/requests/T-004.md and

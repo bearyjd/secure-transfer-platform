@@ -454,6 +454,10 @@ func (b *cdsBench) refuseSubmit(label, code string, s submission, restore func()
 // crossQueued starts the device and expects every queued package, and nothing
 // else, to cross to its own route's egress spool exactly once. The word the
 // device uses for releasing a file is not delivery.
+//
+// The device lets a flow burst 400 cells above its rate and drops what is over.
+// A small package takes two, so a test queues well under 200 packages for one
+// start of the device, and none can then be lost however busy the host is.
 func (b *cdsBench) crossQueued(label string) {
 	b.t.Helper()
 	b.flowsHold(label+": waiting for the device", b.queued)
@@ -616,7 +620,17 @@ func (b *cdsBench) receive(label string, r reception, want expected) {
 	dest, err := filepath.EvalSymlinks(r.dest)
 	b.check(err)
 	watch := judge.Watch(t, dest)
-	others := judge.UnchangedListing(t, b.spool, b.packages)
+	// Nothing else on the bench is receive's to change: not the ingress spool,
+	// and not the other route's egress spool.
+	from, err := filepath.EvalSymlinks(r.spool)
+	b.check(err)
+	untouchable := []string{b.spool, b.packages}
+	for _, egress := range []string{b.high, b.low} {
+		if resolved, err := filepath.EvalSymlinks(egress); err != nil || resolved != from {
+			untouchable = append(untouchable, egress)
+		}
+	}
+	others := judge.UnchangedListing(t, untouchable...)
 
 	result := b.invoke(label, "receive", r.flags())
 	status := judge.Accepted

@@ -845,23 +845,37 @@ func unavailableDirectories(t testing.TB, prog judge.Program) {
 	b.check(os.Rename(b.dest, away))
 	b.refuseReceive(label, "DEST_UNAVAILABLE", b.receiving(high, usualLimit))
 	b.check(os.Rename(away, b.dest))
+	b.receive(label+", back", b.receiving(high, usualLimit),
+		expected{received: []string{name}, refused: map[string]string{bad: "BAD_NAME"}})
+	label = "the quarantine moved away"
+	_, name = waits(label)
+	b.write(filepath.Join(b.high, bad), []byte("to be refused again"))
 	b.check(os.Rename(b.quarantine, away))
-	b.refuseReceive("the quarantine moved away", "QUARANTINE_UNAVAILABLE", b.receiving(high, usualLimit))
+	b.refuseReceive(label, "QUARANTINE_UNAVAILABLE", b.receiving(high, usualLimit))
 	b.check(os.Rename(away, b.quarantine))
-	b.receive("both back", b.receiving(high, usualLimit),
+	b.receive(label+", back", b.receiving(high, usualLimit),
 		expected{received: []string{name}, refused: map[string]string{bad: "BAD_NAME"}})
 	b.goodReceive("both back", high)
 
 	// The first check that fails gives the code.
 	missing := filepath.Join(b.root, "missing")
-	_, name = waits("precedence")
-	r := b.receiving(high, usualLimit)
-	r.spool, r.dest, r.quarantine = missing, file, missing
-	b.refuseReceive("all three unavailable", "SPOOL_UNAVAILABLE", r)
-	r = b.receiving(high, usualLimit)
-	r.dest, r.quarantine = missing, file
-	b.refuseReceive("destination and quarantine unavailable", "DEST_UNAVAILABLE", r)
-	b.receive("after both orders", b.receiving(high, usualLimit), expected{received: []string{name}})
+	for _, c := range []struct {
+		label, code string
+		spoil       func(r *reception)
+	}{
+		{"all three unavailable", "SPOOL_UNAVAILABLE", func(r *reception) {
+			r.spool, r.dest, r.quarantine = missing, file, missing
+		}},
+		{"destination and quarantine unavailable", "DEST_UNAVAILABLE", func(r *reception) {
+			r.dest, r.quarantine = missing, file
+		}},
+	} {
+		_, name = waits(c.label)
+		r := b.receiving(high, usualLimit)
+		c.spoil(&r)
+		b.refuseReceive(c.label, c.code, r)
+		b.receive(c.label+", put right", b.receiving(high, usualLimit), expected{received: []string{name}})
+	}
 }
 
 // interruptedTransfer: a transfer the device has not finished is never reported
