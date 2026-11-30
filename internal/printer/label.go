@@ -177,11 +177,15 @@ func stamp(seconds uint64) string {
 	return time.Unix(int64(seconds), 0).UTC().Format("2006-01-02T15:04:05Z") //nolint:gosec // At most the contract's largest time.
 }
 
+// fill gives every dot of the area, as far as it lies on the picture, the ink.
 func (l *Label) fill(area image.Rectangle, ink uint8) {
+	area = area.Intersect(l.picture.Rect)
+	if area.Empty() {
+		return
+	}
+	row := bytes.Repeat([]byte{ink}, area.Dx())
 	for y := area.Min.Y; y < area.Max.Y; y++ {
-		for x := area.Min.X; x < area.Max.X; x++ {
-			l.picture.SetColorIndex(x, y, ink)
-		}
+		copy(l.picture.Pix[l.picture.PixOffset(area.Min.X, y):], row)
 	}
 }
 
@@ -247,8 +251,7 @@ func (l Label) PNG() ([]byte, error) {
 		return nil, errors.New("label: empty label")
 	}
 	var file bytes.Buffer
-	encoder := png.Encoder{CompressionLevel: png.BestCompression}
-	if err := encoder.Encode(&file, l.picture); err != nil {
+	if err := png.Encode(&file, l.picture); err != nil {
 		return nil, fmt.Errorf("label: encode PNG: %w", err)
 	}
 	return withResolution(file.Bytes())

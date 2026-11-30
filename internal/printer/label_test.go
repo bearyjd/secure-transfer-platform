@@ -6,6 +6,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"math"
 	"math/rand/v2"
@@ -141,32 +142,35 @@ func render(t testing.TB, m made) Label {
 	return l
 }
 
-// opened is the picture as read back from the label's PNG file.
-func opened(t testing.TB, l Label) image.Image {
+// opened is the picture as read back from the label's PNG file: every dot of it
+// white or black.
+func opened(t testing.TB, l Label) *image.Paletted {
 	t.Helper()
 	file, err := l.PNG()
 	if err != nil {
 		t.Fatalf("PNG: %v", err)
 	}
-	img, err := png.Decode(bytes.NewReader(file))
+	decoded, err := png.Decode(bytes.NewReader(file))
 	if err != nil {
 		t.Fatalf("decode the PNG file: %v", err)
+	}
+	img, ok := decoded.(*image.Paletted)
+	if !ok || len(img.Palette) != 2 ||
+		color.GrayModel.Convert(img.Palette[0]) != (color.Gray{Y: 0xff}) ||
+		color.GrayModel.Convert(img.Palette[1]) != (color.Gray{}) {
+		t.Fatalf("the file is not a picture in white and black: %T", decoded)
+	}
+	// The two colours are the only ones a dot may name.
+	for _, index := range img.Pix {
+		if index > 1 {
+			t.Fatalf("a dot names colour %d", index)
+		}
 	}
 	return img
 }
 
-func dark(t testing.TB, img image.Image, x, y int) bool {
-	t.Helper()
-	switch shade := color.GrayModel.Convert(img.At(x, y)).(color.Gray).Y; shade {
-	case 0:
-		return true
-	case 0xff:
-		return false
-	default:
-		t.Fatalf("a dot at %d,%d is neither black nor white: %d", x, y, shade)
-		return false
-	}
-}
+// dark reports whether a dot of an opened picture is black.
+func dark(img *image.Paletted, x, y int) bool { return img.ColorIndexAt(x, y) == 1 }
 
 // scan decodes the part of the picture in area with the decoder of
 // github.com/makiuchi-d/gozxing, told that the part holds one upright symbol and
@@ -175,11 +179,7 @@ func dark(t testing.TB, img image.Image, x, y int) bool {
 func scan(t testing.TB, img image.Image, area image.Rectangle) (text, level string) {
 	t.Helper()
 	part := image.NewGray(image.Rect(0, 0, area.Dx(), area.Dy()))
-	for y := range area.Dy() {
-		for x := range area.Dx() {
-			part.Set(x, y, img.At(area.Min.X+x, area.Min.Y+y))
-		}
-	}
+	draw.Draw(part, part.Bounds(), img, area.Min, draw.Src)
 	bitmap, err := gozxing.NewBinaryBitmapFromImage(part)
 	if err != nil {
 		t.Fatalf("bitmap: %v", err)
@@ -243,13 +243,18 @@ func TestLabelSymbolGeometry(t *testing.T) {
 		if left, right := area.Min.X-printableFrom, printableTo-area.Max.X; right-left < 0 || right-left > 1 {
 			t.Errorf("%s: the symbol is not centred: %d and %d", m.name, left, right)
 		}
+		want := make([]byte, area.Dx())
 		for y := area.Min.Y; y < area.Max.Y; y++ {
-			for x := area.Min.X; x < area.Max.X; x++ {
-				column := (x-area.Min.X)/module - quietModules
-				row := (y-area.Min.Y)/module - quietModules
-				if dark(t, img, x, y) != symbol.Dark(column, row) {
-					t.Fatalf("%s: the dot %d,%d differs from module %d,%d", m.name, x, y, column, row)
+			row := (y-area.Min.Y)/module - quietModules
+			for x := range want {
+				want[x] = 0
+				if symbol.Dark(x/module-quietModules, row) {
+					want[x] = 1
 				}
+			}
+			start := img.PixOffset(area.Min.X, y)
+			if got := img.Pix[start : start+area.Dx()]; !bytes.Equal(got, want) {
+				t.Fatalf("%s: the dots of line %d differ from row %d of the symbol", m.name, y, row)
 			}
 		}
 	}
@@ -314,7 +319,7 @@ func TestPNGStatesThePhysicalWidth(t *testing.T) {
 
 // read reads back the characters of a line from the picture, by the font,
 // looking at the first height rows of each character.
-func read(t testing.TB, img image.Image, line textLine, height int) string {
+func read(t testing.TB, img *image.Paletted, line textLine, height int) string {
 	t.Helper()
 	var text strings.Builder
 	for i := range len(line.text) {
@@ -332,7 +337,7 @@ func read(t testing.TB, img image.Image, line textLine, height int) string {
 					// A dot of the character has the line's ink, any other the
 					// opposite.
 					px, py := line.x+i*advance*line.scale+x, line.y+y
-					same = dark(t, img, px, py) == (want == (line.ink == black))
+					same = dark(img, px, py) == (want == (line.ink == black))
 				}
 			}
 			if same {
@@ -399,12 +404,12 @@ func TestLabelText(t *testing.T) {
 			}
 			allowed = append(allowed, box)
 		}
-		for y := range img.Bounds().Dy() {
-			for x := range imageWidth {
-				if dark(t, img, x, y) && !slices.ContainsFunc(allowed, image.Pt(x, y).In) {
-					t.Fatalf("%s: something is drawn at %d,%d", m.name, x, y)
-				}
-			}
+		// With everything that may be drawn painted out, the picture is blank.
+		for _, area := range allowed {
+			draw.Draw(img, area, image.NewUniform(color.White), image.Point{}, draw.Src)
+		}
+		if at := bytes.IndexByte(img.Pix, 1); at >= 0 {
+			t.Fatalf("%s: something is drawn at %d,%d", m.name, at%img.Stride, at/img.Stride)
 		}
 	}
 }
@@ -417,11 +422,11 @@ func TestRouteBanner(t *testing.T) {
 		img := opened(t, l)
 		// The corner of the banner is its frame; a point well inside, left of
 		// the letters, shows whether it is filled.
-		if !dark(t, img, printableFrom, 8) || !dark(t, img, printableTo-1, 8+90-1) {
+		if !dark(img, printableFrom, 8) || !dark(img, printableTo-1, 8+90-1) {
 			t.Errorf("%s: no frame", route)
 		}
 		for _, p := range []image.Point{{printableFrom + 20, 8 + 45}, {printableTo - 20, 8 + 45}} {
-			if dark(t, img, p.X, p.Y) != filled {
+			if dark(img, p.X, p.Y) != filled {
 				t.Errorf("%s: at %v the banner is filled: %t", route, p, !filled)
 			}
 		}
