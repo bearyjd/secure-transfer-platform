@@ -1,0 +1,241 @@
+package cds
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+)
+
+// Submission asks for one package to be put into one flow of the device.
+type Submission struct {
+	// Spool is the ingress spool, which holds route-high/ and route-low/.
+	Spool string
+	// Route chooses the flow. The package is never put anywhere else.
+	Route Route
+	// TransferID is the lowercase text form of the transfer's UUIDv7.
+	TransferID string
+	// Package is the file holding the package. It has to be a regular file
+	// itself, not a link to one. It is read and left as it is.
+	Package string
+	// Size is the length the caller says the package has.
+	Size uint64
+	// MaxPackageSize is the configured limit, from 1 to MaxPackageSizeCeiling.
+	// Zero is no limit configured, which is refused.
+	MaxPackageSize uint64
+}
+
+// Submitted is a package that has its name in a flow directory, complete. It is
+// pending: the device has not been seen to take it.
+type Submitted struct {
+	TransferID string
+	// Flow is the flow directory's name.
+	Flow string
+	// Size is the number of bytes written.
+	Size uint64
+}
+
+// ErrNotSynced says that the package has its name in the flow directory, where
+// the device may take it, but that the directory could not be synced, so the
+// name may not survive a loss of power. It is not a refusal: ask TransferStatus
+// before doing anything with the transfer again.
+var ErrNotSynced = errors.New("the package is in the flow directory, which could not be synced")
+
+// packageMode lets the group of a submitted file, the device's, read it.
+const packageMode fs.FileMode = 0o640
+
+// Submit writes the package under a temporary name in the route's flow
+// directory, syncs it, renames it to <transfer id>.pkg and syncs the directory.
+// The name holds the complete package or nothing.
+//
+// The checks run in the order of docs/ACCEPTANCE.md section 4.2, and the first
+// that fails is returned as a *Refusal. A refused submission leaves the spool
+// as it was. Between ALREADY_PENDING and the checks of the package file, a
+// transfer already in the flow's rejected/ or sent/ directory is refused
+// (provisional, docs/requests/T-030.md). Any other error is a fault: the
+// package has not been submitted, unless the error is ErrNotSynced.
+func Submit(s Submission) (Submitted, error) {
+	if !validLimit(s.MaxPackageSize) {
+		return Submitted{}, refuse(CodeConfigInvalid, "the size limit is not from 1 to %d", MaxPackageSizeCeiling)
+	}
+	if _, err := ParseRoute(string(s.Route)); err != nil {
+		return Submitted{}, err
+	}
+	id, err := ParseTransferID(s.TransferID)
+	if err != nil {
+		return Submitted{}, err
+	}
+	flow, flowName, err := openFlow(s.Spool, s.Route)
+	if err != nil {
+		return Submitted{}, err
+	}
+	// Closing releases the lock and changes nothing, so that its error could
+	// only hide what happened to the package.
+	defer func() { _ = flow.close() }()
+	// Two submissions of one transfer must not both find its name free.
+	if err := flow.lock(); err != nil {
+		return Submitted{}, fmt.Errorf("submit %s: %w", id, err)
+	}
+	name := id + packageSuffix
+	if err := vacant(flow, name); err != nil {
+		return Submitted{}, wrapFault("submit "+id, err)
+	}
+
+	pkg, err := openPackage(s)
+	if err != nil {
+		return Submitted{}, wrapFault("submit "+id, err)
+	}
+	defer func() { _ = pkg.Close() }() // read only
+
+	n, err := flow.writeTemporary(name, pkg, s.MaxPackageSize, packageMode)
+	if err != nil {
+		return Submitted{}, fmt.Errorf("submit %s: %w", id, err)
+	}
+	if err := publish(flow, s, name, n); err != nil {
+		if removeErr := flow.remove(temporaryName(name)); removeErr != nil {
+			// A temporary file is left, so the spool is not as it was and
+			// this is no refusal.
+			return Submitted{}, fmt.Errorf("submit %s: %s; and its temporary file stays: %w", id, err.Error(), removeErr)
+		}
+		return Submitted{}, wrapFault("submit "+id, err)
+	}
+	if err := flow.sync(); err != nil {
+		return Submitted{}, fmt.Errorf("submit %s: %w: %w", id, ErrNotSynced, err)
+	}
+	return Submitted{TransferID: id, Flow: flowName, Size: n}, nil
+}
+
+// publish gives the temporary file of n bytes its name, if everything that
+// allowed the submission still holds.
+func publish(flow *directory, s Submission, name string, n uint64) error {
+	// The bytes read decide, whatever the file system said before.
+	if err := checkLength(n, s.Size, s.MaxPackageSize); err != nil {
+		return err
+	}
+	// The directory opened must still be the route's, and the name still free.
+	now, _, err := openFlow(s.Spool, s.Route)
+	if err != nil {
+		return err
+	}
+	same := os.SameFile(flow.info, now.info)
+	if err := now.close(); err != nil {
+		return err
+	}
+	if !same {
+		return refuse(CodeFlowUnavailable, "the flow directory was replaced")
+	}
+	if err := vacant(flow, name); err != nil {
+		return err
+	}
+	if err := flow.root.Rename(temporaryName(name), name); err != nil {
+		return fmt.Errorf("rename the package into place: %w", err)
+	}
+	return nil
+}
+
+// wrapFault adds context to an error that is not a refusal.
+func wrapFault(context string, err error) error {
+	var refusal *Refusal
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	return fmt.Errorf("%s: %w", context, err)
+}
+
+// openFlow opens the route's flow directory in the ingress spool. The directory
+// must be there and be a directory itself: a link is not, whatever it points
+// to. Every failure is FLOW_UNAVAILABLE, and nothing else is tried in its
+// place.
+func openFlow(spool string, route Route) (*directory, string, error) {
+	name, ok := route.flow()
+	if !ok {
+		return nil, "", refuse(CodeBadRoute, "not a route")
+	}
+	unavailable := func(why error) (*directory, string, error) {
+		return nil, "", refuse(CodeFlowUnavailable, "%s: %v", name, why)
+	}
+	parent, err := openDirectory(spool)
+	if err != nil {
+		return unavailable(err)
+	}
+	seen, err := parent.root.Lstat(name)
+	if err := errors.Join(err, parent.close()); err != nil {
+		return unavailable(err)
+	}
+	if !seen.IsDir() {
+		return unavailable(errors.New("not a directory"))
+	}
+	flow, err := openDirectory(spool + "/" + name)
+	if err != nil {
+		return unavailable(err)
+	}
+	// Opening follows a link. What was opened has to be the directory that was
+	// seen to be one, not what a link put there since leads to.
+	if !os.SameFile(seen, flow.info) {
+		return unavailable(errors.Join(errChanged, flow.close()))
+	}
+	return flow, name, nil
+}
+
+// vacant refuses a transfer whose name the flow already knows. The flow
+// directory is looked at first: the device moves a package from there to
+// rejected/ or sent/, so one that moves meanwhile is still found.
+func vacant(flow *directory, name string) error {
+	for _, place := range []struct {
+		path string
+		code Code
+	}{
+		{name, CodeAlreadyPending},
+		{filepath.Join(rejectedDir, name), CodeAlreadyRejected},
+		{filepath.Join(sentDir, name), CodeAlreadySubmitted},
+	} {
+		info, err := flow.lookup(place.path)
+		if err != nil {
+			return err
+		}
+		if info != nil {
+			return refuse(place.code, "%s exists", place.path)
+		}
+	}
+	return nil
+}
+
+// openPackage runs the checks on the package file as it stands and opens it.
+func openPackage(s Submission) (*os.File, error) {
+	seen, err := os.Lstat(s.Package)
+	if err != nil {
+		return nil, fmt.Errorf("the package file: %w", err)
+	}
+	if !seen.Mode().IsRegular() {
+		return nil, refuse(CodeNotRegular, "the package is not a regular file")
+	}
+	if err := checkLength(uint64(seen.Size()), s.Size, s.MaxPackageSize); err != nil { //nolint:gosec // A file's length is not negative.
+		return nil, err
+	}
+	// The path is the caller's own. A link or a named pipe put there since the
+	// look above is neither followed nor waited for.
+	f, err := os.OpenFile(s.Package, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("the package file: %w", err)
+	}
+	if err := sameFileStill(f, seen); err != nil {
+		return nil, errors.Join(fmt.Errorf("the package file: %w", err), f.Close())
+	}
+	return f, nil
+}
+
+// checkLength judges the length of a package: not empty, within the limit, and
+// the length the caller gave.
+func checkLength(n, declared, limit uint64) error {
+	switch {
+	case n == 0:
+		return refuse(CodePackageEmpty, "the package is empty")
+	case n > limit:
+		return refuse(CodePackageOverLimit, "the package is over the limit of %d bytes", limit)
+	case n != declared:
+		return refuse(CodeSizeMismatch, "the package has %d bytes, not %d", n, declared)
+	}
+	return nil
+}

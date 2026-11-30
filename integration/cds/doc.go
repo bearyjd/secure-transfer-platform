@@ -1,0 +1,35 @@
+// Package cds is the platform's client of the cross-domain device's file spool:
+// SOURCE submits a package into a flow directory of the ingress spool and asks
+// how far it got; a gateway receives packages from an egress spool.
+//
+// The contracts are clapet/docs/CDS-INTEGRATION.md (the spool),
+// docs/CDS-INTEGRATION.md (how the platform uses it) and docs/ACCEPTANCE.md
+// section 4 (the order of the checks and their codes).
+//
+// A package is opaque bytes. This package reads no record, verifies no
+// signature and uses no clock: whether a package is authentic, and whether its
+// signed route and transfer id are the right ones, is for gateways and
+// receivers to judge. Nothing here says that anything was delivered. Submitted
+// to the device is not delivered; only a valid signed receipt shows delivery.
+//
+// The size limit is the one the caller gives. There is no default.
+//
+// # What a deployment has to provide
+//
+//   - A flow directory takes packages written by one user and read by the
+//     device. A submitted file is created with mode 0640, less the process's
+//     umask, so the device needs to be that user or in the file's group.
+//   - A received file is a new file, mode 0600, owned by the receiving user.
+//   - The quarantine directory is on the same file system, and the same mount,
+//     as the egress spool: a refused entry is renamed there, never copied.
+//     Otherwise it stays in the spool and every run reports a fault for it.
+//   - The destination and its file system support hard links.
+//   - One call locks the directories it changes against other calls of this
+//     package (flock). The lock binds nobody else.
+//
+// A run that is killed may leave a temporary file, named
+// ".<transfer id>.pkg.stp.tmp", in a flow or destination directory. The device
+// and Receive ignore such a name. The next call that writes the same transfer id
+// there replaces it. That name is the adapter's own: a caller must not keep a
+// package under it.
+package cds
