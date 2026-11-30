@@ -71,6 +71,9 @@ unless their section says otherwise.
 - **Arguments.** The program's path, then exactly the arguments its section
   gives: a subcommand, then flags as `--name value`, two arguments each, in
   any order. No test passes a flag twice. Every path passed is absolute.
+- **Plain decimal**, wherever a value is said to be: ASCII digits only, with
+  no sign, space, prefix, separator or leading zero (zero itself is `0`). What
+  a program does with a leading zero is not fixed, and no test passes one.
 - **Working directory.** A new, empty directory. **Standard input.** Empty.
 - **Environment.** Exactly these, and nothing else:
 
@@ -416,9 +419,9 @@ outcome that holds:
 
 | Outcome | Effect |
 | --- | --- |
-| received | The file moves to `<dest>/<name>`. It appears there atomically and complete, replaces nothing, and leaves the spool |
+| received | The file moves to `<dest>/<name>`. It appears there atomically and complete, replaces nothing, and leaves the spool. Nothing else is left in the destination |
 | duplicate | The spool entry is removed. The destination is unchanged |
-| refused | The entry itself, never what a link points to, moves into the quarantine directory under a name the program chooses, replacing nothing, with its content unchanged. Nothing is added to the destination |
+| refused | The entry itself, never what a link points to, moves to become an entry directly in the quarantine directory, under a name the program chooses, replacing nothing, with its content unchanged. Nothing is added to the destination |
 
 An entry leaves the spool only once it is in the destination or the
 quarantine directory, or as a duplicate.
