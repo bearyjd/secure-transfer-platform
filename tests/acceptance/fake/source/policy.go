@@ -52,8 +52,9 @@ var (
 	errPolicy = errors.New("not a policy")
 )
 
-// value reads one JSON value, refusing a name that comes twice in an object.
-func value(dec *json.Decoder, depth int) (any, error) {
+// value reads one JSON value of data, refusing a name that comes twice in an
+// object.
+func value(data []byte, dec *json.Decoder, depth int) (any, error) {
 	token, err := dec.Token()
 	if err != nil || depth > 8 {
 		return nil, errPolicy
@@ -61,7 +62,9 @@ func value(dec *json.Decoder, depth int) (any, error) {
 	switch token {
 	case json.Delim('{'):
 		object := map[string]any{}
+		seen := map[string]bool{}
 		for dec.More() {
+			from := dec.InputOffset()
 			name, err := dec.Token()
 			if err != nil {
 				return nil, errPolicy
@@ -76,10 +79,16 @@ func value(dec *json.Decoder, depth int) (any, error) {
 					key = strings.ToUpper(key)
 				}
 			}
-			if _, twice := object[key]; twice && !kit.Faulty("repeated-allowed") {
+			// Names are compared as the text they stand for.
+			compared := key
+			if kit.Faulty("raw-names") {
+				compared = spelling(data[from:dec.InputOffset()])
+			}
+			if seen[compared] && !kit.Faulty("repeated-allowed") {
 				return nil, errPolicy
 			}
-			if object[key], err = value(dec, depth+1); err != nil {
+			seen[compared] = true
+			if object[key], err = value(data, dec, depth+1); err != nil {
 				return nil, err
 			}
 		}
@@ -90,7 +99,7 @@ func value(dec *json.Decoder, depth int) (any, error) {
 	case json.Delim('['):
 		array := []any{}
 		for dec.More() {
-			item, err := value(dec, depth+1)
+			item, err := value(data, dec, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -103,6 +112,10 @@ func value(dec *json.Decoder, depth int) (any, error) {
 	}
 	return token, nil
 }
+
+// spelling is a name as the file writes it, quotation marks included, from the
+// bytes that end with it.
+func spelling(read []byte) string { return string(read[bytes.IndexByte(read, '"'):]) }
 
 // members checks that the object has these members and no other, the optional
 // ones aside.
@@ -231,7 +244,10 @@ func readPolicy(path string) (policy, error) {
 	} else if len(data) > policyLimit {
 		return policy{}, errPolicy
 	}
-	if kit.Faulty("strict-spaces") && (len(bytes.TrimSpace(data)) != len(data) || bytes.Contains(data, []byte(`\u`))) {
+	if kit.Faulty("strict-spaces") && len(bytes.TrimSpace(data)) != len(data) {
+		return policy{}, errPolicy
+	}
+	if kit.Faulty("no-escapes") && bytes.IndexByte(data, '\\') >= 0 {
 		return policy{}, errPolicy
 	}
 	if !utf8.Valid(data) {
@@ -239,7 +255,7 @@ func readPolicy(path string) (policy, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	root, err := value(dec, 0)
+	root, err := value(data, dec, 0)
 	if err != nil {
 		return policy{}, err
 	}

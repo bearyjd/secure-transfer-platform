@@ -148,9 +148,11 @@ func TestSelfAT08(t *testing.T) {
 			fails("allows-trailing", "a second object", "POLICY_INVALID"),
 			fails("no-size-limit", "65537 bytes", "POLICY_INVALID"),
 			fails("case-insensitive", "Routes", "POLICY_INVALID"),
+			fails("raw-names", "a name twice, one written with an escape", "POLICY_INVALID"),
 		),
 		partOf("widest", widestPolicy,
 			fails("strict-spaces", "the widest policy: send"),
+			fails("no-escapes", "the widest policy: send"),
 			fails("attempts-up-to-15", "the widest policy: send"),
 		),
 	)
