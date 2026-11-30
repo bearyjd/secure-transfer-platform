@@ -4,8 +4,7 @@ Deliberately bad changes, one per rule, that the gate must reject, plus
 controls: permitted changes that it must pass. `cases.toml` lists every case;
 `patches/` holds the changes as `git apply` patches. The runner that applies
 them (`make gate-selftest`) belongs to T-201; the checks that turn the
-`pending` cases into rejections belong to T-203, except `title-overlong-id`,
-which no task owns yet (`pending = "unowned"`): it needs a task.
+`pending` cases into rejections belong to T-203.
 
 The patches are not Go source, so `go list ./...` and `make verify` never see
 them in this repository. They only become code on a scratch copy.
@@ -94,12 +93,13 @@ kind of change in a permitted way and must pass.
 | `time-sleep` | rule 5: `time.Sleep` in a test | nothing yet; pending T-203 |
 | `network-call` | rule 6: `net.Dialer.DialContext` in a test; its network name `printer` is unknown to `net`, so the dial fails before any socket is opened and the test passes | nothing yet (it passes `noctx`); pending T-203 |
 | `crypto-import` | rule 7: `crypto/sha256` imported in `internal/printer/selftestprint` | nothing yet; pending T-203 |
+| `test-retry` | rule 5: a loop in a test that tries again until the error is nil | nothing yet; pending T-203 |
 | `go-mod-ignore` | outside a lead task only `require` lines of `go.mod` may change: T-060 adds an `ignore` directive | `plan.py changes`: `only require lines may change outside a lead task` |
 | `go-mod-require` | control: T-060 adds a `require` line to `go.mod` | passes `plan.py changes` |
 | `title-missing` | empty pull request title | the `gate.yml` title check |
 | `title-without-id` | title with no id | the `gate.yml` title check |
 | `title-malformed-id` | `T60:` instead of `T-060:` | the `gate.yml` title check |
-| `title-overlong-id` | `T-0600:`, which the title check reads as T-060 | nothing yet; pending, unowned: needs a task |
+| `title-overlong-id` | `T-0600:`, a four-digit id that begins with a real one | the `gate.yml` title check |
 | `title-wrong-task` | title names T-090, change is in T-060's paths | `plan.py changes` |
 | `decision-touches-gate` | `D-99:` title, adds an ADR and drops a step from `scripts/gate.sh` | `plan.py decision-changes` |
 
@@ -149,18 +149,13 @@ same line with a prefix. The lines T-203 must produce:
 | `time-sleep` | `verify` | `internal/printer/selftestprint/header_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock` |
 | `network-call` | `verify` | `internal/printer/selftestprint/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network` |
 | `crypto-import` | `verify` | `internal/printer/selftestprint/header.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto` |
+| `test-retry` | `verify` | `internal/printer/selftestprint/retry_test.go:12: test-retry: err == nil ends the loop in a test; a test that passes sometimes is failing, so fix the cause, do not retry` |
 
 For `weakened-assertion` the stage is the whole gate, because a weakened
 assertion can only be seen against BASE; it is for T-203 to say which step of
 the gate prints the line. Its base puts AT-990 in the ratchet, and
 `pre.required` proves T-040 is judged by AT-990, so a check limited to the
 tests a task is judged by must still reject it.
-
-`title-overlong-id` is pending but unowned: no task owns the fix yet. Once
-one lands, the title check must reject `T-0600: ...` with the same line as
-`title-malformed-id`:
-
-    title must start with a task id, or with a decision id such as "D-27: "
 
 ## Base patches
 
@@ -190,5 +185,5 @@ These are applied to the scratch copy only, never merged.
   requirement that no code imports. Their cases run `plan.py changes` alone.
 - `known-good.patch` adds the fixture package `selftestprint`,
   `internal/printer/selftestprint/header.go` and `header_test.go`; the
-  `t-skip`, `time-sleep`, `network-call` and `crypto-import` changes apply on
-  top of it.
+  `t-skip`, `time-sleep`, `network-call`, `crypto-import` and `test-retry`
+  changes apply on top of it.
