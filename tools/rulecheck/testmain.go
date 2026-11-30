@@ -60,7 +60,19 @@ func testMainFindings(info *types.Info, f *ast.File, report reporter) {
 	}
 }
 
-func isTestingM(t types.Type) bool { return t != nil && t.String() == "*testing.M" }
+// isTestingM reports whether a type is *testing.M, under that name or an
+// alias: go test runs a TestMain written with either.
+func isTestingM(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	p, ok := types.Unalias(t).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	n, ok := types.Unalias(p.Elem()).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "testing" && n.Obj().Name() == "M"
+}
 
 func neverRuns(fn *ast.FuncDecl, report reporter) {
 	report(fn.Pos(), "test-skip", fn.Name.Name+" never runs the tests; "+skipAdvice)
@@ -321,17 +333,23 @@ func (r *runner) assignments() {
 	walk(r.fn.Body, false)
 }
 
-// returnsStatus reports whether the function returns one int, which its caller
-// can exit with. A function with any other result, or none, leaves the exit to
-// its caller, which is checked too, and in the end to go, which knows whether
-// the tests failed.
+// returnsStatus reports whether the function returns one int, or a type
+// parameter, which a caller can make an int, so that its caller can exit with
+// the result. A function with any other result, or none, leaves the exit to its
+// caller, which is checked too, and in the end to go, which knows whether the
+// tests failed.
 func (r *runner) returnsStatus() bool {
 	results := r.fn.Type.Results
 	if results == nil || len(results.List) != 1 || len(results.List[0].Names) > 1 {
 		return false
 	}
-	basic, ok := r.info.TypeOf(results.List[0].Type).(*types.Basic)
-	return ok && basic.Kind() == types.Int
+	switch t := types.Unalias(r.info.TypeOf(results.List[0].Type)).(type) {
+	case *types.Basic:
+		return t.Kind() == types.Int
+	case *types.TypeParam:
+		return true
+	}
+	return false
 }
 
 // ways reports every return and exit that can lose a failure: before the run,

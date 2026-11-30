@@ -20,6 +20,7 @@ func testCallFindings(fset *token.FileSet, info *types.Info, f *ast.File, rel st
 	}
 	useFindings(info, f, report)
 	flagFindings(info, f, report)
+	argsFindings(info, f, report)
 	testMainFindings(info, f, report)
 	timerFindings(info, f, report)
 	return found
@@ -164,26 +165,132 @@ func isSkip(pkg, name string, sig *types.Signature) bool {
 	}
 }
 
-// flagFindings reports setting one of go test's own flags, such as test.skip
-// or test.run, which leaves tests out.
+// flagFindings reports every way to one of go test's own flags, such as
+// test.skip or test.run, which leave tests out. They are registered on the
+// command line's flag set, so what is reported is that set itself, a visit of
+// its flags, and flag.Set or flag.Lookup of a test.* name, of a name that is
+// not a constant, or as a value.
 func flagFindings(info *types.Info, f *ast.File, report reporter) {
+	calls := map[*ast.Ident]*ast.CallExpr{}
 	ast.Inspect(f, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) != 2 {
-			return true
-		}
-		fn := calledFunc(info, call)
-		if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "flag" || fn.Name() != "Set" {
-			return true
-		}
-		tv := info.Types[call.Args[0]]
-		if tv.Value != nil && tv.Value.Kind() == constant.String &&
-			strings.HasPrefix(constant.StringVal(tv.Value), "test.") {
-			report(call.Pos(), "test-skip", "setting "+constant.StringVal(tv.Value)+
-				" in a test chooses which tests run or count; "+skipAdvice)
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id := calledIdent(call); id != nil {
+				calls[id] = call
+			}
 		}
 		return true
 	})
+	ast.Inspect(f, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		o := info.Uses[id]
+		if o == nil || o.Pkg() == nil || o.Pkg().Path() != "flag" || o.Parent() != o.Pkg().Scope() {
+			return true // not a package-level name of flag (a method has no parent scope)
+		}
+		const chooses = " in a test chooses which tests run or count; "
+		switch o.Name() {
+		case "CommandLine", "Visit", "VisitAll":
+			report(id.Pos(), "test-skip", "flag."+o.Name()+" reaches go test's own flags, and using it"+
+				chooses+skipAdvice)
+		case "Set", "Lookup":
+			name, constantName := "", false
+			if call := calls[id]; call != nil && len(call.Args) > 0 {
+				if tv := info.Types[call.Args[0]]; tv.Value != nil && tv.Value.Kind() == constant.String {
+					name, constantName = constant.StringVal(tv.Value), true
+				}
+			}
+			switch {
+			case !constantName:
+				report(id.Pos(), "test-skip", "flag."+o.Name()+" of a name this check cannot read can reach "+
+					"go test's own flags, and using it"+chooses+skipAdvice+" (call it with a constant name)")
+			case strings.HasPrefix(name, "test."):
+				report(id.Pos(), "test-skip", "flag."+o.Name()+" of "+name+chooses+skipAdvice)
+			}
+		}
+		return true
+	})
+}
+
+// argsFindings reports a change to os.Args, from which go test reads its flags:
+// an argument added or rewritten before the tests start chooses which of them
+// run. Reading it is not reported, nor a change inside the branch of a helper
+// process.
+func argsFindings(info *types.Info, f *ast.File, report reporter) {
+	// isArgs reports whether an expression is os.Args or a part of it.
+	isArgs := func(e ast.Expr) bool {
+		for {
+			var id *ast.Ident
+			switch x := ast.Unparen(e).(type) {
+			case *ast.IndexExpr:
+				e = x.X
+				continue
+			case *ast.SliceExpr:
+				e = x.X
+				continue
+			case *ast.Ident:
+				id = x
+			case *ast.SelectorExpr:
+				id = x.Sel
+			default:
+				return false
+			}
+			v, ok := info.Uses[id].(*types.Var)
+			return ok && v.Pkg() != nil && v.Pkg().Path() == "os" && v.Name() == "Args" &&
+				v.Parent() == v.Pkg().Scope()
+		}
+	}
+	// writes returns the expressions through which a node changes os.Args.
+	writes := func(n ast.Node) []ast.Expr {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			return x.Lhs
+		case *ast.RangeStmt:
+			if x.Tok == token.ASSIGN {
+				return []ast.Expr{x.Key, x.Value}
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				return []ast.Expr{x.X}
+			}
+		case *ast.CallExpr:
+			id, ok := ast.Unparen(x.Fun).(*ast.Ident)
+			if !ok || len(x.Args) == 0 {
+				return nil
+			}
+			if _, builtin := info.Uses[id].(*types.Builtin); !builtin {
+				return nil
+			}
+			switch id.Name {
+			case "copy", "clear":
+				return x.Args[:1]
+			case "append":
+				// Appending to a slice cut short writes over what follows.
+				if s, ok := ast.Unparen(x.Args[0]).(*ast.SliceExpr); ok && s.High != nil {
+					return x.Args[:1]
+				}
+			}
+		}
+		return nil
+	}
+	for _, d := range f.Decls {
+		exempt := func(token.Pos) bool { return false }
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil {
+			exempt = helperBranches(info, fn.Body, fn.Body.End())
+		}
+		ast.Inspect(d, func(n ast.Node) bool {
+			for _, e := range writes(n) {
+				if e != nil && isArgs(e) && !exempt(n.Pos()) {
+					report(n.Pos(), "test-skip", "changing os.Args in a test changes go test's own flags, which "+
+						"choose which tests run or count; "+skipAdvice+
+						` (a helper process goes inside if os.Getenv("..HELPER..") == "<value>")`)
+					break
+				}
+			}
+			return true
+		})
+	}
 }
 
 // timerFindings reports waiting for a timer and for nothing else: a receive
@@ -204,10 +311,10 @@ func timerFindings(info *types.Info, f *ast.File, report reporter) {
 			if x.Sel.Name != "C" || t == nil {
 				return false
 			}
-			if p, ok := t.(*types.Pointer); ok {
+			if p, ok := types.Unalias(t).(*types.Pointer); ok {
 				t = p.Elem()
 			}
-			n, ok := t.(*types.Named)
+			n, ok := types.Unalias(t).(*types.Named)
 			return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "time" &&
 				(n.Obj().Name() == "Timer" || n.Obj().Name() == "Ticker")
 		}

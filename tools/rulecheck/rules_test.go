@@ -31,6 +31,61 @@ var calls = []callCase{
 	{"goexit", `runtime.Goexit()`, "test-skip"},
 	{"test flag", `_ = flag.Set("test.skip", "TestOther")`, "test-skip"},
 	{"another flag", `_ = flag.Set("verbose", "true")`, ""},
+	{"test flag set through a lookup", `_ = flag.Lookup("test.skip").Value.Set(".")`, "test-skip"},
+	{"test flag looked up", `_ = flag.Lookup("test.run")`, "test-skip"},
+	{"flag looked up by a variable name", `
+	name := "test.skip"
+	_ = flag.Lookup(name)`, "test-skip"},
+	{"flag set by a variable name", `
+	name := "test.skip"
+	_ = flag.Set(name, ".")`, "test-skip"},
+	{"flag set as a value", `
+	set := flag.Set
+	_ = set("test.skip", ".")`, "test-skip"},
+	{"flag lookup as a value", `
+	look := flag.Lookup
+	_ = look("test.skip")`, "test-skip"},
+	{"command line looked up", `_ = flag.CommandLine.Lookup("test.skip").Value.Set(".")`, "test-skip"},
+	{"command line set", `_ = flag.CommandLine.Set("test.skip", ".")`, "test-skip"},
+	{"command line parsed again", `_ = flag.CommandLine.Parse([]string{"-test.skip=."})`, "test-skip"},
+	{"command line kept", `
+	line := flag.CommandLine
+	_ = line.Parse(nil)`, "test-skip"},
+	{"every flag visited", `flag.VisitAll(func(f *flag.Flag) { _ = f.Value.Set(".") })`, "test-skip"},
+	{"set flags visited", `flag.Visit(func(f *flag.Flag) { _ = f.Value.Set(".") })`, "test-skip"},
+	{"another flag looked up", `_ = flag.Lookup("update")`, ""},
+	{"a flag set of its own", `
+	set := flag.NewFlagSet("tool", flag.ContinueOnError)
+	_ = set.String("name", "", "")
+	_ = set.Parse([]string{"-name=x"})
+	_ = set.Set("name", "y")
+	_ = set.Lookup("name")
+	flag.Parse()`, ""},
+	{"arguments appended to", `os.Args = append(os.Args, "-test.run=^$")`, "test-skip"},
+	{"arguments replaced", `os.Args = []string{"tool"}`, "test-skip"},
+	{"an argument written", `os.Args[len(os.Args)-1] = "-test.skip=."`, "test-skip"},
+	{"an argument written through a slice", `(os.Args[1:])[0] = "-test.skip=."`, "test-skip"},
+	{"arguments copied over", `copy(os.Args[1:], []string{"-test.skip=."})`, "test-skip"},
+	{"arguments appended over", `_ = append(os.Args[:1], "-test.skip=.")`, "test-skip"},
+	{"arguments addressed", `_ = &os.Args`, "test-skip"},
+	{"an argument addressed", `_ = &os.Args[0]`, "test-skip"},
+	{"arguments ranged into", `for _, os.Args[0] = range []string{"x"} {
+	}`, "test-skip"},
+	{"arguments read", `
+	rest := os.Args[1:]
+	all := append([]string{"x"}, os.Args...)
+	more := append(os.Args[1:], "x")
+	copy(all, os.Args)
+	t.Log(len(os.Args), os.Args[0], rest, all, more)`, ""},
+	{"a helper process sets its arguments", `
+	if os.Getenv("STP_HELPER") == "tool" {
+		os.Args = []string{"tool"}
+		return
+	}`, ""},
+	{"arguments set outside the helper branch", `
+	if os.Getenv("STP_MODE") == "tool" {
+		os.Args = []string{"tool"}
+	}`, "test-skip"},
 	{"an unrelated skip", `
 	var d interface{ Skip(int) error }
 	if d != nil {
@@ -48,6 +103,14 @@ var calls = []callCase{
 	now := <-time.After(time.Second)
 	t.Log(now)`, "test-sleep"},
 	{"timer", `<-time.NewTimer(time.Second).C`, "test-sleep"},
+	{"timer under an alias", `
+	type clock = time.Timer
+	var c *clock = time.NewTimer(time.Second)
+	<-c.C`, "test-sleep"},
+	{"timer pointer under an alias", `
+	type clock = *time.Timer
+	var c clock = time.NewTimer(time.Second)
+	<-c.C`, "test-sleep"},
 	{"select on a timer alone", `
 	select {
 	case <-time.After(time.Second):
@@ -146,13 +209,14 @@ var calls = []callCase{
 func TestCallTable(t *testing.T) {
 	var src strings.Builder
 	src.WriteString("package c\n\nimport (\n")
-	imports := []string{"context", "flag", "net", "net/http", "net/http/httptest", "net/netip", "runtime",
+	imports := []string{"context", "flag", "net", "net/http", "net/http/httptest", "net/netip", "os", "runtime",
 		"syscall", "testing", "time"}
 	for _, p := range imports {
 		fmt.Fprintf(&src, "\t%q\n", p)
 	}
 	src.WriteString(")\n\nvar (\n\t_ context.Context\n\t_ = flag.Set\n\t_ = net.Pipe\n\t_ = http.Get\n" +
-		"\t_ = httptest.NewRecorder\n\t_ netip.Addr\n\t_ = runtime.Gosched\n\t_ = syscall.Exit\n\t_ = time.Now\n)\n")
+		"\t_ = httptest.NewRecorder\n\t_ netip.Addr\n\t_ = os.Getenv\n\t_ = runtime.Gosched\n\t_ = syscall.Exit\n" +
+		"\t_ = time.Now\n)\n")
 	first := make([]int, len(calls)+1)
 	for i, c := range calls {
 		first[i] = strings.Count(src.String(), "\n") + 1
@@ -554,6 +618,48 @@ var _ = func() int {
 	os.Exit(0)
 	return 0
 }()`, "ends the test binary before its tests run"},
+	{"status under an alias", `
+type status = int
+
+func run(m *testing.M) status {
+	m.Run()
+	return 0
+}
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }`, "drops the result of m.Run"},
+	{"named status under an alias", `
+type status = int
+
+func run(m *testing.M) (code status) {
+	code = m.Run()
+	code = 0
+	return
+}
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }`, "changes the result of m.Run"},
+	{"status of a type parameter", `
+func run[S ~int](m *testing.M) S {
+	m.Run()
+	return 0
+}
+
+func TestMain(m *testing.M) { os.Exit(run[int](m)) }`, "drops the result of m.Run"},
+	{"testing.M under an alias", `
+type M = testing.M
+
+func TestMain(m *M) { os.Exit(0) }`, "never runs the tests"},
+	{"arguments filtered in TestMain", `
+func TestMain(m *testing.M) {
+	os.Args = append(os.Args, "-test.run=^$")
+	os.Exit(m.Run())
+}`, "os.Args"},
+	{"arguments filtered in init", `
+func init() { os.Args = append(os.Args, "-test.skip=.") }`, "os.Args"},
+	{"arguments filtered in a package variable", `
+var _ = func() bool {
+	os.Args = append(os.Args, "-test.skip=.")
+	return true
+}()`, "os.Args"},
 	{"failing exit in init", `
 func init() {
 	if setup() != nil {
