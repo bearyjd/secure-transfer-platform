@@ -49,6 +49,10 @@ type Program struct {
 	// own tests shorten them.
 	Deadline time.Duration
 	Drain    time.Duration
+	// Left, when set, is shown the HOME and TMPDIR of a run that has ended and
+	// kept the common rules, a killed one included, before they are removed. An
+	// error fails the run.
+	Left func(home, tmp string) error
 }
 
 // Result is an answer: a run that kept every common rule.
@@ -176,6 +180,11 @@ func (p Program) Invoke(ctx context.Context, args ...string) (result Result, err
 		if len(entries) != 0 {
 			return fail("the program wrote %q in its %s; it may write only to the paths it is given and TMPDIR",
 				entries[0].Name(), dir.name)
+		}
+	}
+	if p.Left != nil {
+		if err := p.Left(home, tmp); err != nil {
+			return fail("what the program left: %v", err)
 		}
 	}
 	return Result{Status: status, Line: line, Stderr: said}, nil
