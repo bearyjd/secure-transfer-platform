@@ -12,7 +12,7 @@
 
 # Nobody but the merge step writes acceptance/passing.txt.
 protected = ["clapet/", "acceptance/", "tasks/", "tools/", "scripts/", "schemas/", "docs/CDS-INTEGRATION.md",
-             "docs/ARCHITECTURE.md", "docs/DECISIONS.md", "docs/PROCESS.md", "AGENTS.md", "Makefile",
+             "docs/ARCHITECTURE.md", "docs/DECISIONS.md", "docs/PROCESS.md", "docs/ACCEPTANCE.md", "AGENTS.md", "Makefile",
              ".github/", ".paseo/", "tests/fixtures/vectors/", "tests/acceptance/"]
 
 [[task]]
@@ -43,6 +43,33 @@ acceptance = []
 done = "make verify runs format, vet, lint, vulnerability and test steps inside the pinned container."
 
 [[task]]
+id = "T-004"
+title = "Acceptance interface: common rules, authorization and CDS adapter programs"
+role = "lead"
+depends = ["T-002", "T-003"]
+paths = ["docs/ACCEPTANCE.md", "docs/PROCESS.md", "AGENTS.md", "Makefile"]
+acceptance = []
+done = "docs/ACCEPTANCE.md fixes the common rules and the authorization and CDS adapter programs, including the expiry code, whether now == expires_at is expired, and where the size limit is read; AGENTS.md allows loopback networking and standard-library crypto/* under tests/acceptance/; verify-repeat has a measured self-test time budget."
+
+[[task]]
+id = "T-005"
+title = "Acceptance interface: gateway, receiver, promotion and CONTROL"
+role = "lead"
+depends = ["T-004"]
+paths = ["docs/ACCEPTANCE.md"]
+acceptance = []
+done = "docs/ACCEPTANCE.md fixes the receiver API and test mTLS, offline receiver storage, bundle transport and crash points."
+
+[[task]]
+id = "T-006"
+title = "Acceptance interface: SOURCE"
+role = "lead"
+depends = ["T-004"]
+paths = ["docs/ACCEPTANCE.md"]
+acceptance = []
+done = "docs/ACCEPTANCE.md fixes the SOURCE program, once the owner has said what separates a replay from an authorized retry and set a test policy file format."
+
+[[task]]
 id = "T-010"
 title = "Cryptographic wrappers: Ed25519, age recipients, SHA-256"
 role = "implementer"
@@ -55,10 +82,28 @@ done = "Wrappers reproduce every crypto golden vector; no primitive is implement
 id = "T-040"
 title = "Acceptance tests for the milestone, written before the code they test"
 role = "tests"
-depends = ["T-002", "T-003"]
+depends = ["T-002", "T-003", "T-004"]
 paths = ["tests/acceptance/", "tests/end-to-end/"]
 acceptance = []
-done = "One test per acceptance id at L2 or L3, named Test_AT_NN, failing for the right reason; the tests compile on a base without the implementation."
+done = "One test per id AT-01 to AT-05, AT-12 and AT-15, named Test_AT_NN, failing for the right reason; the tests compile on a base without the implementation."
+
+[[task]]
+id = "T-041"
+title = "Acceptance tests: gateway, receiver, promotion and CONTROL"
+role = "tests"
+depends = ["T-040", "T-005"]
+paths = ["tests/acceptance/"]
+acceptance = []
+done = "One test per id AT-09, 11, 13, 14, 16 to 19, 25 and 27, named Test_AT_NN, failing for the right reason; the tests compile on a base without the implementation."
+
+[[task]]
+id = "T-042"
+title = "Acceptance tests: SOURCE"
+role = "tests"
+depends = ["T-040", "T-006"]
+paths = ["tests/acceptance/"]
+acceptance = []
+done = "One test per id AT-06, 07, 08, 10, 22 and 26, named Test_AT_NN, failing for the right reason; the tests compile on a base without the implementation."
 
 [[task]]
 id = "T-020"
@@ -82,16 +127,16 @@ done = "Submit and receive pass against clapet-sim; the mock refuses to start un
 id = "T-050"
 title = "SOURCE service: validate, apply policy, encrypt, package, submit"
 role = "implementer"
-depends = ["T-020", "T-030"]
+depends = ["T-020", "T-030", "T-042"]
 paths = ["cmd/source/", "internal/policy/", "internal/routing/", "internal/manifest/", "internal/ingestion/", "config/source.example.yaml", "go.mod", "go.sum"]
-acceptance = ["AT-06", "AT-07", "AT-08", "AT-10", "AT-22"]
+acceptance = ["AT-06", "AT-07", "AT-08", "AT-10", "AT-22", "AT-26"]
 done = "A HIGH transfer is never written to any LOW flow directory under any failure injected by the tests."
 
 [[task]]
 id = "T-060"
 title = "CONTROL service: five Ws, authorization issue, label rendering"
 role = "implementer"
-depends = ["T-020"]
+depends = ["T-020", "T-005"]
 paths = ["cmd/control/", "internal/printer/", "web/control/", "config/control.example.yaml", "go.mod", "go.sum"]
 acceptance = []
 done = "A label image is produced at 62 mm width whose QR decodes to the signed authorization."
@@ -100,7 +145,7 @@ done = "A label image is produced at 62 mm width whose QR decodes to the signed 
 id = "T-070"
 title = "Gateway service: verify, enforce route, persistent queue, upload"
 role = "implementer"
-depends = ["T-030", "T-010"]
+depends = ["T-030", "T-010", "T-041"]
 paths = ["cmd/gateway/", "internal/queue/", "config/gateway-high.example.yaml", "config/gateway-low.example.yaml", "go.mod", "go.sum"]
 acceptance = ["AT-09", "AT-11", "AT-16", "AT-17"]
 done = "Killing the process at any point and restarting loses nothing and uploads nothing twice."
@@ -109,9 +154,9 @@ done = "Killing the process at any point and restarting loses nothing and upload
 id = "T-080"
 title = "Receiver service: ingest, validate, store, quarantine, signed receipts"
 role = "implementer"
-depends = ["T-010", "T-040"]
+depends = ["T-010", "T-040", "T-041"]
 paths = ["cmd/receiver/", "internal/receipts/", "internal/storage/", "internal/api/", "config/receiver-high.example.yaml", "config/receiver-low.example.yaml", "go.mod", "go.sum"]
-acceptance = ["AT-13", "AT-14", "AT-21"]
+acceptance = ["AT-13", "AT-14", "AT-21", "AT-27"]
 done = "The promotion identity can call the promotion endpoint and nothing else."
 
 [[task]]
@@ -216,7 +261,7 @@ role = "lead"
 depends = ["T-201", "T-205"]
 paths = ["deploy/dev/", "scripts/", "tools/", "Makefile"]
 acceptance = []
-done = "Skips, sleeps, retries, network use in tests and crypto imports outside internal/crypto fail make verify, and gate-selftest covers each."
+done = "Skips, sleeps, retries, network use in tests and crypto imports outside internal/crypto fail make verify, and gate-selftest covers each. Under tests/acceptance/, loopback networking and standard-library crypto/* are allowed."
 
 [[task]]
 id = "T-204"
