@@ -17,11 +17,13 @@
 // The packages below this one are helpers: judge runs programs under the common
 // rules, records writes the shared records, contract reads and verifies them,
 // netkit makes the test certificates and plays the other end of a connection,
-// and cdssim builds and runs the real clapet-sim. Those under fake/ are the
-// self-tests' programs, each breaking the contract in one chosen way when it is
-// started under a name that says so, and what they share, fake/kit.
+// cdssim builds and runs the real clapet-sim, agehead reads the header of a
+// ciphertext and leak looks for what a program left in clear. Those under fake/
+// are the self-tests' programs, each breaking the contract in one chosen way
+// when it is started under a name that says so, and what they share, fake/kit.
 //
 // Several things these tests assert are provisional choices that a person has
 // not confirmed; docs/ACCEPTANCE.md marks them and docs/requests/T-004.md,
-// T-005.md, T-040.md and T-041.md list them.
+// T-005.md, T-006.md, T-040.md, T-041.md and T-042.md list them. The whole of
+// the SOURCE program's interface (section 10) is provisional.
 package acceptance
