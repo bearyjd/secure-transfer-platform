@@ -226,7 +226,7 @@ check verify --appliance <file> --authorization <file> [--now <seconds>]
 
 | Step | Check | Code |
 | --- | --- | --- |
-| 1 | The appliance file can be read, passes PROTOCOL.md's verification for record 10 (steps 1 to 3 and 8 to 13, limit 65536 bytes), and its `role` is `SOURCE` | `CONFIG_INVALID` |
+| 1 | The appliance file can be read, passes PROTOCOL.md's verification for record 10 (steps 1 to 3 and 8 to 13, limit 65536 bytes), its `role` is `SOURCE`, and `internal/crypto` accepts the public key of every `trusted` entry whose purpose is `authorization-signing` as a verification key (it refuses a point of small order) **(provisional)** | `CONFIG_INVALID` |
 | 2 | `--now` is not given when the `environment` is `production` | `TEST_CLOCK_REFUSED` |
 | 3 | The authorization passes PROTOCOL.md's verification for record 1, steps 1 to 14, limit 1024 bytes. The trusted keys are the appliance file's `trusted` entries whose purpose is `authorization-signing`; an entry's `appliance_id` is the appliance its key belongs to | the code of the first contract step that fails |
 | 4 | now ≥ `issued_at` **(provisional)** | `NOT_YET_VALID` |
