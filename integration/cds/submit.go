@@ -180,8 +180,8 @@ func openFlow(spool string, route Route) (*directory, string, error) {
 }
 
 // openSubmissionFlow opens the flow directory a package may be put into: the one
-// openFlow opens, if the other route's name leads neither to it nor to its sent/
-// or rejected/ (apart). If it does, that too is FLOW_UNAVAILABLE.
+// openFlow opens, if the routes are seen to be apart (apart). If they are not,
+// that too is FLOW_UNAVAILABLE.
 func openSubmissionFlow(spool string, route Route) (*directory, string, error) {
 	flow, name, err := openFlow(spool, route)
 	if err != nil {
@@ -200,18 +200,19 @@ func openSubmissionFlow(spool string, route Route) (*directory, string, error) {
 // or rejected/: one directory under both names would let a package leave by the
 // route that was not asked for.
 //
-// Only what the names lead to is looked at. Nothing of the other flow is opened,
-// listed or changed. A name that leads nowhere shares nothing; one that cannot
-// be followed for another reason is not known to be apart. This is the caller's
-// view of the file system, not the device's.
+// Only what the three names hold or lead to is looked at. Nothing of the other
+// flow is opened, listed or changed. A name that holds nothing shares nothing. A
+// link under any of them that cannot be followed is refused, wherever it points:
+// the device makes directories when it starts, which can give such a link one to
+// lead to. This is the caller's view of the file system, not the device's.
 func apart(spool string, route Route, flow fs.FileInfo) error {
 	name, _ := route.flow()
 	otherName, _ := route.other().flow()
 	other, err := target(spool + "/" + otherName)
-	if err != nil || other == nil {
+	if err != nil {
 		return err
 	}
-	if os.SameFile(other, flow) {
+	if other != nil && os.SameFile(other, flow) {
 		return fmt.Errorf("%s leads to the same directory", otherName)
 	}
 	for _, sub := range []string{sentDir, rejectedDir} {
@@ -219,23 +220,30 @@ func apart(spool string, route Route, flow fs.FileInfo) error {
 		if err != nil {
 			return err
 		}
-		if own != nil && os.SameFile(other, own) {
+		if other != nil && own != nil && os.SameFile(other, own) {
 			return fmt.Errorf("%s leads to the same directory as %s/%s", otherName, name, sub)
 		}
 	}
 	return nil
 }
 
-// target returns what the path leads to, links followed, or nil if it leads
-// nowhere: there is no such entry, or what the path goes through is not a
-// directory.
+// target returns what the name at path holds, a link followed to its end, or nil
+// if it holds nothing: there is no such entry, or what the path goes through is
+// not a directory. A link that cannot be followed, whatever stops it, is an
+// error and never nothing.
 func target(path string) (fs.FileInfo, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("follow %q: %w", path, err)
+		return nil, fmt.Errorf("look at %q: %w", path, err)
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return info, nil
+	}
+	if info, err = os.Stat(path); err != nil {
+		return nil, fmt.Errorf("follow the link at %q: %w", path, err)
 	}
 	return info, nil
 }
