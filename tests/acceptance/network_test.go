@@ -39,8 +39,11 @@ const (
 	otherSource = "source-02"
 
 	// testTime is the --now of a run that is given one, and issuedAt the time
-	// of the appliance files.
-	testTime = uint64(1_800_000_000)
+	// of the appliance files. testTime is decades after any run, so that it is
+	// never inside the validity of a certificate a test makes, whatever the day:
+	// what a case about --now and certificates shows does not change with the
+	// date.
+	testTime = uint64(4_000_000_000)
 	issuedAt = uint64(1_795_737_600)
 
 	octets = "application/octet-stream"
