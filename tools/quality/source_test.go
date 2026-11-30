@@ -134,13 +134,18 @@ func TestReadTreeFailsClosed(t *testing.T) {
 	if err := os.Symlink("a.go", filepath.Join(linked, "b.go")); err != nil {
 		t.Fatal(err)
 	}
+	// A link that is not a Go file is refused all the same.
+	aside := dir(map[string]string{"go.mod": goMod})
+	if err := os.Symlink("go.mod", filepath.Join(aside, "link")); err != nil {
+		t.Fatal(err)
+	}
 	big := dir(map[string]string{"go.mod": goMod, "a.go": "package a\n//" + strings.Repeat("x", maxSource)})
 	badConstraint := dir(map[string]string{"go.mod": goMod, "a.go": "package a\n"})
 	if err := os.WriteFile(filepath.Join(badConstraint, "b.go"), []byte("//go:build &&\n\npackage a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for name, root := range map[string]string{
-		"gone": filepath.Join(t.TempDir(), "gone"), "a file": filepath.Join(linked, "a.go"), "a link": linked,
+		"gone": filepath.Join(t.TempDir(), "gone"), "a file": filepath.Join(linked, "a.go"), "a link": linked, "a link beside the code": aside,
 		"no go.mod": dir(map[string]string{"a.go": "package a\n"}), "a big file": big,
 		"a file whose constraints cannot be read": badConstraint,
 	} {

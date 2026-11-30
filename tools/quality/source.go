@@ -29,7 +29,7 @@ const (
 	maxSource = 8 << 20
 	// maxOutput is the most one go command may print, and the largest
 	// coverage profile read.
-	maxOutput = 64 << 20
+	maxOutput = 32 << 20
 )
 
 // request is what scripts/quality-input.py writes.

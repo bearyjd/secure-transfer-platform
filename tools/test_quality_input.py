@@ -137,15 +137,28 @@ class Script(Repository):
         self.assertIn("head/c/c.go", files)
 
     def test_no_attribute_or_setting_hides_a_changed_line(self):
-        self.write(".gitattributes", "*.go -diff diff=hide export-ignore\n")
+        # One file's diff is turned off, the other's is read through a filter.
+        self.write(".gitattributes", "*.go export-ignore\nb/*.go -diff\na/*.go diff=hide\n")
         self.write("b/b.go", "package b\n\nfunc New() {}\n")
+        self.write("a/a.go", "package a\n\nfunc A() { println() }\n\nfunc B() {}\n\nfunc D() {}\n")
         self.commit("hide the lines")
         self.git("config", "diff.hide.textconv", "true")
         self.git("config", "diff.algorithm", "patience")
         self.git("config", "diff.noprefix", "true")
         request, files = self.sent()
         self.assertEqual(request["changed"]["b/b.go"], [[1, 3]])
+        self.assertEqual(request["changed"]["a/a.go"], [[3, 3], [6, 7]])
         self.assertIn("head/b/b.go", files)
+
+    def test_a_setting_does_not_choose_which_lines_are_new(self):
+        # git's algorithms disagree about these two files.
+        self.write("d/d.go", "y()\n{\n}\n{\n")
+        self.git("update-ref", "refs/remotes/origin/main", self.commit("before"))
+        self.write("d/d.go", "x()\n{\ny()\n")
+        self.commit("after")
+        self.git("config", "diff.algorithm", "patience")
+        request, _ = self.sent()
+        self.assertEqual(request["changed"], {"d/d.go": [[1, 1], [3, 3]]})
 
     def refused(self, why, *args, cwd=None):
         out = self.run_script(*args, cwd=cwd)
@@ -293,8 +306,16 @@ class MakeTarget(Repository):
         self.assertEqual(self.make("BASE=origin/main").returncode, 0)
         run = self.runs()[0]
         script, stream = run["argv"][-2], run["stdin"].encode("latin-1")
-        for name, cut in (("empty", b""), ("request", stream.partition(b"\n")[0] + b"\n"),
-                          ("half", stream[:len(stream) // 2])):
+        line, _, trees = stream.partition(b"\n")
+        # A well-formed archive that lacks the marker written last.
+        unmarked = io.BytesIO()
+        with tarfile.open(fileobj=io.BytesIO(trees), mode="r:") as whole, \
+                tarfile.open(fileobj=unmarked, mode="w") as part:
+            for member in whole.getmembers():
+                if member.name != "complete":
+                    part.addfile(member, whole.extractfile(member))
+        for name, cut in (("empty", b""), ("request", line + b"\n"), ("half", stream[:len(stream) // 2]),
+                          ("unmarked", line + b"\n" + unmarked.getvalue())):
             cache = self.tmp / f"cache-{name}"
             cache.mkdir()
             local = script.replace("/cache", str(cache)).replace("exec make", "echo reached; : make")

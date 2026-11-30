@@ -140,15 +140,38 @@ func classify(t types.Type, seen map[types.Type]bool) kinds {
 
 // classifyElements says what a list of values of elem can carry.
 func classifyElements(elem types.Type, seen map[types.Type]bool) kinds {
-	if b, ok := elem.Underlying().(*types.Basic); ok {
-		switch b.Kind() {
-		case types.Uint8:
-			return kinds{bytes: true}
-		case types.Int32:
-			return kinds{text: true}
+	var k kinds
+	for _, t := range typeSet(elem) {
+		if b, ok := t.Underlying().(*types.Basic); ok {
+			k = k.or(kinds{bytes: b.Kind() == types.Uint8, text: b.Kind() == types.Int32})
 		}
 	}
+	if k.any() {
+		return k
+	}
 	return classify(elem, seen)
+}
+
+// typeSet is the types a value of t may have, as far as one step tells: those
+// a type parameter's constraint names, or t itself.
+func typeSet(t types.Type) []types.Type {
+	p, ok := types.Unalias(t).(*types.TypeParam)
+	if !ok {
+		return []types.Type{t}
+	}
+	var set []types.Type
+	if iface, ok := p.Constraint().Underlying().(*types.Interface); ok {
+		for embedded := range iface.EmbeddedTypes() {
+			if union, ok := embedded.(*types.Union); ok {
+				for term := range union.Terms() {
+					set = append(set, term.Type())
+				}
+				continue
+			}
+			set = append(set, embedded)
+		}
+	}
+	return set
 }
 
 // classifyConstraint says what a value of a type parameter can carry: what any

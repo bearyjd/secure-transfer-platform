@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -336,6 +337,33 @@ func TestCoverageFailsWhenTheTestsFail(t *testing.T) {
 	if strings.Contains(out, "\nverify-quality: coverage: PASS\n") {
 		t.Error("the tests' output reads as the verdict")
 	}
+}
+
+func TestCoverageFailsForFailingTestsWhateverTheFigureIs(t *testing.T) {
+	big := "package big\n\nfunc B(n int) int {\n" + strings.Repeat("\tn++\n", 20) + "\treturn n\n}\n"
+	head := module(t, map[string]string{"a/a.go": covered, "big/b.go": big})
+	req := request{Changed: map[string][][]int{"a/a.go": {{4, 4}}, "big/b.go": {{1, 25}}}}
+	// The tests of a fail; those of big pass and run all of it.
+	tool := func(_ context.Context, _ string, args ...string) ([]byte, []byte, int, error) {
+		if args[len(args)-1] == "./a" {
+			return nil, nil, 1, nil
+		}
+		for _, a := range args {
+			if name, ok := strings.CutPrefix(a, "-coverprofile="); ok {
+				writeFiles(t, filepath.Dir(name), map[string]string{filepath.Base(name): "mode: atomic\n" +
+					"example.test/m/big/b.go:3.19,25.2 21 1\n"})
+			}
+		}
+		return nil, nil, 0, nil
+	}
+	out, passed, err := said(t, func(r *report) (bool, error) {
+		return coverage(context.Background(), r, head, req, tool)
+	})
+	if err != nil || passed {
+		t.Fatalf("passed %v, %v:\n%s", passed, err, out)
+	}
+	wantLines(t, out,
+		"verify-quality: coverage: 21 of 22 changed line(s) that hold statements are run (95.4%); the floor is 90% (D-28)")
 }
 
 func TestCoverageCountsWhatItCannotMeasureAsNotRun(t *testing.T) {

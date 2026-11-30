@@ -87,7 +87,9 @@ func MissShadowed(b []byte)      {}
 func MissSeed(b []byte) []byte    { return b }
 func MissFixture(b []byte) []byte { return b }
 func MissPrepared(b []byte) []byte { return b }
-func MissFromTable(b []byte)        {}
+func MissFromTable(b []byte)       {}
+func MissAdded(b []byte) []byte    { return b }
+func MissOtherFuzz(b []byte)       {}
 
 // HitThroughCode is called by a target; what it calls is not thereby called by
 // one.
@@ -149,6 +151,18 @@ func FuzzDirect(f *testing.F) {
 }
 
 func FuzzNamed(f *testing.F) { f.Fuzz(named) }
+
+type runner struct{}
+
+func (runner) Fuzz(f func()) { f() }
+
+// Neither a seed nor a method of that name on another type is the fuzzed
+// function.
+func FuzzOtherCalls(f *testing.F) {
+	f.Add(MissAdded(nil))
+	runner{}.Fuzz(func() { MissOtherFuzz(nil) })
+	f.Fuzz(func(t *testing.T, b []byte) {})
+}
 
 var fixture = MissFixture(nil)
 
@@ -220,7 +234,7 @@ func TestAFuzzTargetCounts(t *testing.T) {
 	// FuzzTwo makes go vet unhappy, not the type checker. V embeds T, so the
 	// call on a V is a call of T's method, and U's of the same name has none.
 	want := []string{
-		"MissFixture", "MissFromTable", "MissHook", "MissInUnitTest", "MissNotATarget", "MissOnlyNamed", "MissOtherSignature",
+		"MissAdded", "MissFixture", "MissFromTable", "MissHook", "MissInUnitTest", "MissNotATarget", "MissOnlyNamed", "MissOtherFuzz", "MissOtherSignature",
 		"MissOutsideFuzz", "MissPrepared", "MissSeed", "MissShadowed", "MissThroughAlias", "MissThroughCode",
 		"MissThroughIface", "MissUncalled", "Parser.MissThroughIface", "U.HitPromoted",
 	}

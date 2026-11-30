@@ -80,6 +80,12 @@ type text interface{ ~string }
 
 func InGenericNested[T text](v T) bool { return false }
 
+func InGenericElement[B ~byte](v []B) string             { return "" }
+func InGenericList[T ~[]E, E ~byte](v T) string          { return "" }
+func InGenericRunes[R ~rune](v []R) error                { return nil }
+func OutGenericElement[N ~int | ~float64](v []N) error   { return nil }
+func OutGenericAnyElement[E any](v []E) error            { return nil }
+
 func InError(s string) error                  { return nil }
 func InOwnError(s string) (string, Failure)   { return "", Failure{} }
 func InBool(s string) bool                    { return false }
