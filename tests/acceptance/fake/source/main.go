@@ -270,6 +270,23 @@ func (p *program) flowThere(route string) bool {
 	return err == nil && info.IsDir()
 }
 
+// shared reports that the other route's name leads to the route's flow
+// directory, so that nothing may be written there (section 4.2, step 4; only as
+// far as a row asks). Whether the route's name holds a directory itself is for
+// flowThere to say. The fault named, and shared-high-allowed for HIGH, make the
+// SOURCE not look.
+func (p *program) shared(route, fault string) bool {
+	if kit.Faulty(fault) || (route == high && kit.Faulty("shared-high-allowed")) {
+		return false
+	}
+	own, err := os.Lstat(p.flow(route))
+	if err != nil || !own.IsDir() {
+		return false
+	}
+	other, err := os.Stat(p.flow(otherRoute(route)))
+	return err == nil && os.SameFile(own, other)
+}
+
 func entryThere(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
@@ -695,10 +712,14 @@ func (p *program) send() int {
 	if kit.Faulty("reencrypts-after-crash") {
 		e.Seed = p.signer.Seed()
 	}
-	// A SOURCE that also refuses a LOW transfer while route-high leads to
-	// route-low.
-	if target, err := os.Readlink(p.flow(high)); err == nil && target == p.flow(low) && a.Route == low &&
-		kit.Faulty("lone-low-refused") {
+	if p.shared(a.Route, "shared-flow-send") {
+		// A SOURCE that leaves this check to what writes has recorded the
+		// transfer by then.
+		if kit.Faulty("records-before-flow-check") {
+			if err := p.save(id, e, p.build(a, envelope, content, names, keys)); err != nil {
+				return kit.Fault(err)
+			}
+		}
 		return kit.Refuse("FLOW_UNAVAILABLE")
 	}
 	if !p.flowThere(a.Route) {
@@ -998,7 +1019,7 @@ func (p *program) retry() int {
 	if uint64(e.Attempts) >= limit { //nolint:gosec // A small count.
 		return refused("ATTEMPTS_EXHAUSTED")
 	}
-	if !p.flowThere(e.Route) {
+	if !p.flowThere(e.Route) || p.shared(e.Route, "shared-flow-retry") {
 		return refused("FLOW_UNAVAILABLE")
 	}
 	if entryThere(p.flow(e.Route, name)) && !kit.Faulty("overwrites-pending") {

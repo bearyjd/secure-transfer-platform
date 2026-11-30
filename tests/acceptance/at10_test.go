@@ -14,13 +14,15 @@ import (
 // (docs/ACCEPTANCE.md section 10, through the real clapet-sim). A flow directory
 // that is not there, is no directory or is a link fails the run: nothing is
 // created in the other flow or behind a link, nothing is queued, and only a run
-// that is asked sends the transfer, on its own route.
+// that is asked sends the transfer, on its own route. Where one route's name
+// leads to the other's flow directory, neither route is written.
 func Test_AT_10(t *testing.T) { at10(t, judge.Build(t, sourcePackage)) }
 
 func at10(t testing.TB, prog judge.Program) {
 	unavailableHigh(t, prog)
 	retriesWhileUnavailable(t, prog)
 	unavailableLow(t, prog)
+	oneFlowUnderBothNames(t, prog)
 	linkedAfterASend(t, prog)
 	unavailableSpool(t, prog)
 }
@@ -99,8 +101,9 @@ func (b *sourceBench) holds(label, route string, packs ...parcelOut) {
 	}
 }
 
-// unavailableHigh: a HIGH transfer with no HIGH flow goes nowhere, now or later,
-// and a LOW transfer meanwhile takes only its own.
+// unavailableHigh: a HIGH transfer with no HIGH flow goes nowhere, now or later.
+// A LOW transfer meanwhile takes only its own, and is refused where route-high
+// leads to it.
 func unavailableHigh(t testing.TB, prog judge.Program) {
 	t.Helper()
 	for _, kind := range unavailableKinds() {
@@ -111,19 +114,34 @@ func unavailableHigh(t testing.TB, prog judge.Program) {
 		// The judge watches the whole spool and what a link leads to: nothing is
 		// created there, route-high included.
 		b.refusesOnly(label+": a HIGH send", b.sending(p), "FLOW_UNAVAILABLE")
-		meanwhile := b.sends(label+": a LOW send meanwhile", low)
-		b.holds(label+": a LOW send meanwhile", low, meanwhile)
+		other := b.parcel(label+": a LOW send meanwhile", low)
+		// What route-low holds: the LOW transfer sent meanwhile, if one may be.
+		var lows []parcelOut
+		if kind == flowLinkOther {
+			// What would be put in route-low would also lie under route-high.
+			b.refusesOnly(label+": a LOW send meanwhile", b.sending(other), "FLOW_UNAVAILABLE")
+		} else {
+			b.accepts(label+": a LOW send meanwhile", b.sending(other), other)
+			lows = append(lows, other)
+		}
+		b.holds(label+": a LOW send meanwhile", low, lows...)
 		restore()
-		b.holds(label+": restored", low, meanwhile)
+		b.holds(label+": restored", low, lows...)
 		b.status(label + ": restored")
 		good := b.sends(label+": a good LOW send", low)
+		lows = append(lows, good)
 		b.holds(label+": nothing was queued", high)
-		b.holds(label+": a good LOW send", low, meanwhile, good)
+		b.holds(label+": a good LOW send", low, lows...)
+		if kind == flowLinkOther {
+			// The refusal used nothing: the same authorization is accepted.
+			b.accepts(label+": the same LOW send", b.sending(other), other)
+			lows = append(lows, other)
+		}
 		b.accepts(label+": the same HIGH send", b.sending(p), p)
 		b.holds(label+": the same HIGH send", high, p)
-		b.holds(label+": the same HIGH send", low, meanwhile, good)
+		b.holds(label+": the same HIGH send", low, lows...)
 		b.status(label + ": sent")
-		b.crosses(label, p, meanwhile, good)
+		b.crosses(label, append(lows, p)...)
 	}
 }
 
@@ -158,6 +176,28 @@ func unavailableLow(t testing.TB, prog judge.Program) {
 		restore = b.breakFlow(low, kind)
 		b.refuses(label+": a retry", b.retrying(retried), "FLOW_UNAVAILABLE", restore)
 		b.accepts(label+": the retry restored", b.retrying(retried), retried)
+	}
+}
+
+// oneFlowUnderBothNames: while one route's name is a link to the other's flow
+// directory, a send and a retry of that other route write nothing and use
+// nothing up, although its own flow directory is one.
+func oneFlowUnderBothNames(t testing.TB, prog judge.Program) {
+	t.Helper()
+	for _, linked := range []string{high, low} {
+		route := otherRoute(linked)
+		label := flowOf(linked) + " a link to " + flowOf(route)
+		b := newSourceBench(t, prog)
+		taken := b.sendsTaken(label+": for a retry", route)
+		p := b.parcel(label, route)
+		restore := b.breakFlow(linked, flowLinkOther)
+		b.refusesOnly(label+": a send", b.sending(p), "FLOW_UNAVAILABLE")
+		b.refusesOnly(label+": a retry", b.retrying(taken), "FLOW_UNAVAILABLE")
+		restore()
+		b.status(label + ": restored")
+		b.accepts(label+": the same send", b.sending(p), p)
+		b.accepts(label+": the same retry", b.retrying(taken), taken)
+		b.status(label + ": sent")
 	}
 }
 

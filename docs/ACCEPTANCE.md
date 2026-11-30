@@ -34,9 +34,9 @@ show.
 
 A point marked **(provisional)** was chosen so that work could proceed. A
 person has not confirmed it. Each point of sections 1 to 4 so marked is listed
-in [requests/T-004.md](requests/T-004.md), except that of section 4.2 on `sent/`
-and `rejected/`; each of sections 5 to 9 in
-[requests/T-005.md](requests/T-005.md); and that one and each of section 10 in
+in [requests/T-004.md](requests/T-004.md), except those of section 4.2 on the two
+flows and on `sent/` and `rejected/`; each of sections 5 to 9 in
+[requests/T-005.md](requests/T-005.md); and those two and each of section 10 in
 [requests/T-006.md](requests/T-006.md). Section 11 draws on all three. The
 program interface as a whole (directories, subcommands, flags, output lines,
 codes, file rules, the receiver's API, the bundle's form and SOURCE's policy
@@ -379,12 +379,25 @@ Checks, in order:
 | 1 | `--max-package-size` is present and valid | `CONFIG_INVALID` |
 | 2 | `--route` is exactly `HIGH` or `LOW` | `BAD_ROUTE` |
 | 3 | `--transfer-id` is a transfer id | `BAD_TRANSFER_ID` |
-| 4 | The route's flow directory, `<spool>/route-high` for HIGH and `<spool>/route-low` for LOW, exists and is itself a directory. A symbolic link there is not, whatever it points to | `FLOW_UNAVAILABLE` |
+| 4 | The route's flow directory, `<spool>/route-high` for HIGH and `<spool>/route-low` for LOW, exists and is itself a directory. A symbolic link there is not, whatever it points to. The two flows are apart (below) | `FLOW_UNAVAILABLE` |
 | 5 | The flow directory holds no entry named `<id>.pkg`, of any type | `ALREADY_PENDING` |
 | 6 | `--package` names an entry that is itself a regular file, not a link | `NOT_REGULAR` |
 | 7 | The file is not empty | `PACKAGE_EMPTY` |
 | 8 | The file is not over the configured limit | `PACKAGE_OVER_LIMIT` |
 | 9 | The file's length is exactly `--size` | `SIZE_MISMATCH` |
+
+**The two flows are apart** **(provisional**, requests/T-006.md, item 14**)**
+when all of these hold. With `route-high` a symbolic link to `route-low`, what
+is put in `route-low` also lies under the name `route-high`, so a LOW `submit`
+is refused, and the reverse refuses a HIGH one.
+
+- The other route's name in the spool does not lead to the flow directory of the
+  route asked for, nor to that directory's `sent/` or `rejected/`.
+- Neither the other route's name, nor that `sent/` or `rejected/`, is a symbolic
+  link that cannot be followed.
+
+Looking at where a name leads opens, lists and changes nothing, and is not
+touching the other flow directory. `status` does not make this check.
 
 `--size` is the length the caller says the package has, in plain decimal.
 Anything else is a usage error. A missing or unreadable package file is a
@@ -1294,11 +1307,12 @@ transfer was delivered.**
 
 **This whole section is provisional.** The plan makes it wait for the owner to
 say what separates a replay from an authorized retry (sections 10.5 and 10.6;
-D-11) and to set a test policy file format (section 10.3; D-13). They have said
-neither. Both are proposals, built so that work could proceed, and
-[requests/T-006.md](requests/T-006.md) asks for them. Which keys a package is
-encrypted to, and what a retry sends, are cryptographic choices that need a
-person. No decision's status changes here.
+D-11) and to set a test policy file format (section 10.3; D-13). It was written
+as proposals before either was said. The owner has since answered both for this
+work ([requests/T-006.md](requests/T-006.md), "Owner answers"); what the answers
+leave open is still a proposal. Which keys a package is encrypted to, and what a
+retry sends, are cryptographic choices whose code needs a person's review. No
+decision's status changes here.
 
 ### 10.1 Commands
 
@@ -1439,7 +1453,7 @@ After the checks of section 10.2, in order:
 | 11 | It is itself a regular file | `NOT_REGULAR` |
 | 12 | It is not empty | `CONTENT_EMPTY` |
 | 13 | It is not longer than the configured limit. Nothing has been encrypted | `CONTENT_OVER_LIMIT` |
-| 14 | The route's flow directory, `<spool>/route-high` for HIGH and `<spool>/route-low` for LOW, exists and is itself a directory | `FLOW_UNAVAILABLE` |
+| 14 | The route's flow directory, `<spool>/route-high` for HIGH and `<spool>/route-low` for LOW, exists and is itself a directory, and the two flows are apart (section 4.2, step 4) | `FLOW_UNAVAILABLE` |
 | 15 | The finished package is not longer than the configured limit or the parser ceiling | `PACKAGE_OVER_LIMIT` |
 
 A transfer id is **unused** when `--state` holds no record of it, and neither
@@ -1478,6 +1492,10 @@ Then, in this order:
    flow, with the configured limit.
 3. It records that it wrote the package into the flow directory, which is not
    `CDS_SUBMITTED`, and prints its line.
+
+SOURCE makes the checks of step 14, and of step 12 of section 10.6, itself and
+before it records anything, so a run refused there uses no transfer id and
+counts no attempt. The adapter checks again when it submits.
 
 **Nothing is created in the spool before step 1 of this list is durable**
 (review checks the durability; section 10.9 checks the order). If the adapter
@@ -1527,7 +1545,7 @@ After the checks of section 10.2, in order:
 | 9 | `expires_at` − `issued_at` ≤ `max_validity_seconds` | `VALIDITY_TOO_LONG` |
 | 10 | The recorded package is **current** (below) | `PACKAGE_STALE` |
 | 11 | The recorded attempts are fewer than the route's `max_attempts` | `ATTEMPTS_EXHAUSTED` |
-| 12 | The route's flow directory exists and is itself a directory | `FLOW_UNAVAILABLE` |
+| 12 | The route's flow directory exists and is itself a directory, and the two flows are apart (section 4.2, step 4) | `FLOW_UNAVAILABLE` |
 | 13 | It holds no entry `<id>.pkg`, of any type | `ALREADY_PENDING` |
 
 The CDS may move a pending file to `rejected/` at any moment, also between steps
@@ -1583,6 +1601,11 @@ not one after that.
   create files of its own under `--state`.
 - **A record of a transfer id is never removed**: not by expiry, age, a policy
   change or `status`. Retention is D-26, open.
+- **The state directory must survive reimaging** of the appliance, which is how
+  ADR 0007 changes the policy. A SOURCE that has lost it takes an unexpired
+  authorization again where the spool shows nothing of the id. This is a
+  requirement on the deployment: nothing in this interface tells a lost state
+  directory from a new one, and no row shows that a deployment meets it.
 - SOURCE writes no content and no provenance in clear to any file. After a run,
   one that was killed included, no file under `--state`, `--spool`, `HOME` or
   `TMPDIR` holds the content or a provenance text as it was given.
@@ -1604,7 +1627,9 @@ After steps 1, 6 and 7 of section 10.2, one element for each transfer
 | `UNKNOWN` | none of the above |
 
 Only the recorded route's flow directory is looked at, and one that is not
-itself a directory shows nothing. `status` **records durably** what it sees
+itself a directory shows nothing. `status` does not ask whether the two flows
+are apart, so where they are not, an entry it reads may have been put there under
+the other route's name. `status` **records durably** what it sees
 there: `rejected/<id>.pkg` as a failure, a regular `sent/<id>.pkg` as
 `CDS_SUBMITTED`. So a later run reports it, or refuses a retry, after the entry
 is gone (CDS-INTEGRATION.md, rules 2 and 3). The one other record of either is
@@ -1729,7 +1754,10 @@ transfers.
 | AT-08 | A policy padded with white space to 65536 bytes, one name and one string written with escapes, `max_attempts` 16, `max_validity_seconds` 253402300799 and 64 issuers, of which the appliance file trusts only the authorization's | accepted |
 | AT-08 | A policy whose `routes` is `{}`: a HIGH and a LOW authorization | `ROUTE_NOT_PERMITTED` |
 | AT-10 | `route-high` absent, a regular file, a symbolic link to `route-low`, or a link to another directory; a HIGH authorization | `FLOW_UNAVAILABLE`; no flow directory created, nothing created in `route-low` or behind the link; after the restore, a `status` run and a good LOW `send` leave `route-high` empty, and the same HIGH `send` is then accepted, once, in `route-high` |
-| AT-10 | The same, then a good LOW transfer while `route-high` is still unavailable | `route-low` holds only the LOW package |
+| AT-10 | The same, then a good LOW transfer while `route-high` is still unavailable, in each way but a link to `route-low` | accepted; `route-low` holds only the LOW package |
+| AT-10 | A good LOW transfer while `route-high` is a symbolic link to `route-low` | `FLOW_UNAVAILABLE`; nothing written, and `status` lists nothing new; after the restore, the same LOW `send` is accepted, once, in `route-low` |
+| AT-10 | A HIGH `send` while `route-low` is a symbolic link to `route-high` | `FLOW_UNAVAILABLE`; nothing written, and `status` lists nothing new; after the restore, the same HIGH `send` is accepted, once, in `route-high` |
+| AT-10 | `retry` of a transfer of one route while the other route's name is a symbolic link to its flow directory, for each route | `FLOW_UNAVAILABLE`; nothing written, `attempts` unchanged; accepted after the restore |
 | AT-10 | `retry` while `route-high` is unavailable | `FLOW_UNAVAILABLE`; `attempts` unchanged; accepted after the restore |
 | AT-10 | `route-low` unavailable, a LOW authorization with `promotable` `true` | `FLOW_UNAVAILABLE`; nothing in `route-high` |
 | AT-10 | After a HIGH `send`, `route-high` moved aside and replaced by a symbolic link to a directory that holds `sent/<id>.pkg`, then to one that holds `rejected/<id>.pkg`: `status`, `retry` | `UNKNOWN`; `FLOW_UNAVAILABLE`; after the restore, with the pending copy removed, `status` is still `UNKNOWN` and `retry` is accepted |
@@ -1784,6 +1812,11 @@ transfers.
     4096-byte limit on an answer.
   - CONTROL: that the other receipts of an answer are processed after a refused
     one.
+- AT-10 judges the flow check of section 4.2, step 4, only where the other
+  route's name is a symbolic link to the flow directory itself. No row asks it
+  where that name leads to the flow's `sent/` or `rejected/`, or where a name is
+  a link that cannot be followed, and none makes a bind mount or changes a name
+  between the check and the write.
 - No row shows that a receiver keeps no byte of a package it refuses, since the
   layout of its state directory is open. A test sees the receipts, the outbox and
   that the id stays free; review checks the rest.
@@ -1814,7 +1847,8 @@ transfers.
   the owner").
 - SOURCE: its memory of used ids is its state directory. One that loses it takes
   an unexpired authorization again if the spool shows nothing of the id, and
-  another SOURCE appliance takes it too.
+  another SOURCE appliance takes it too. Section 10.7 requires that the
+  directory survive reimaging; nothing here shows that it does.
 - SOURCE: the rows look at the spool after a run, so a file created and removed
   during one is seen only by a test that watches the directory. A crash point is
   the program's word. Nothing here shows what survives a power failure, an
