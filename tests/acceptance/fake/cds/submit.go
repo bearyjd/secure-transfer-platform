@@ -215,6 +215,10 @@ func place(dir, id string, data []byte) (err error) {
 	if err != nil {
 		return err
 	}
+	switch {
+	case faulty("renames-partial-link"), faulty("links-after-rename"), faulty("writes-unlinked-after-rename"):
+		return placeHalf(temp, final, data)
+	}
 	if _, err := temp.Write(data); err != nil {
 		return errors.Join(err, discard(temp))
 	}
@@ -242,6 +246,50 @@ func place(dir, id string, data []byte) (err error) {
 		return err
 	}
 	return syncDirectory(dir)
+}
+
+// placeHalf renames the package into place while only its first half is there,
+// and writes the rest through another name for the same file: one it had before
+// the rename (renames-partial-link), one made afterwards (links-after-rename), or
+// one that has been removed by then (writes-unlinked-after-rename).
+func placeHalf(temp *os.File, final string, data []byte) (err error) {
+	defer func() { err = errors.Join(err, temp.Close()) }()
+	if _, err := temp.Write(data[:len(data)/2]); err != nil {
+		return err
+	}
+	second := temp.Name() + ".second.tmp"
+	if faulty("links-after-rename") {
+		if err := os.Rename(temp.Name(), final); err != nil {
+			return err
+		}
+		if err := os.Link(final, second); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(second, os.O_WRONLY|os.O_APPEND, 0) //nolint:gosec // This fault writes late.
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(data[len(data)/2:])
+		return errors.Join(err, f.Close(), os.Remove(second))
+	}
+	if err := os.Link(temp.Name(), second); err != nil {
+		return err
+	}
+	if err := os.Rename(second, final); err != nil {
+		return err
+	}
+	if faulty("writes-unlinked-after-rename") {
+		if err := os.Remove(temp.Name()); err != nil {
+			return err
+		}
+	}
+	if _, err := temp.Write(data[len(data)/2:]); err != nil {
+		return err
+	}
+	if faulty("writes-unlinked-after-rename") {
+		return nil
+	}
+	return os.Remove(temp.Name())
 }
 
 func syncDirectory(dir string) (err error) {

@@ -68,6 +68,13 @@ func TestSelfAT12(t *testing.T) {
 		fails("removes-before-naming", "receive the HIGH packages", "left the spool before"),
 		fails("removes-before-quarantine", "an empty package", "left the spool before"),
 		fails("removes-while-quarantining", "a name in capitals", "left the spool before"),
+		fails("renames-partial-link", "a HIGH package", "after it had its name"),
+		fails("links-after-rename", "a HIGH package", "after it had its name"),
+		fails("writes-unlinked-after-rename", "a HIGH package", "after it had its name"),
+		fails("links-partial", "receive the HIGH packages", "was written after"),
+		fails("removes-after-partial-link", "receive the HIGH packages", "was written after"),
+		fails("writes-unlinked-after-link", "receive the HIGH packages", "had been deleted"),
+		fails("removes-after-partial-quarantine", "a name in capitals", "was written after"),
 		fails("keeps-under-another-name", "receive the HIGH packages", "never left the spool"),
 	)
 }
@@ -96,6 +103,10 @@ func TestSelfAT15(t *testing.T) {
 		fails("limit-over-ceiling", `--max-package-size "67108865"`),
 		fails("ignores-rejected", "limit below the adapter's"),
 		fails("rejected-as-submitted", "limit below the adapter's", "CDS_SUBMITTED"),
+		fails("renames-partial-link", "a package of exactly the limit", "after it had its name"),
+		fails("links-partial", "was written after"),
+		fails("removes-after-partial-link", "was written after"),
+		fails("removes-after-partial-quarantine", "one byte over the limit", "was written after"),
 		fails("caps-at-32-mib", "a package of exactly the parser ceiling"),
 	)
 }
@@ -116,5 +127,7 @@ func TestSelfAT15Receive(t *testing.T) {
 		fails("builtin-limit", "one byte over the limit"),
 		fails("removes-before-storing", "the accepted case", "left the spool before"),
 		fails("removes-before-quarantine", "one byte over the limit", "left the spool before"),
+		fails("links-partial", "the accepted case", "was written after"),
+		fails("removes-after-partial-quarantine", "one byte over the limit", "was written after"),
 	)
 }

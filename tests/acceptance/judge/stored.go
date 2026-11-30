@@ -2,7 +2,11 @@ package judge
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"syscall"
 )
@@ -35,6 +39,115 @@ type Store struct {
 // Only what the events show is judged: nothing is said of the entries inside a
 // directory that is copied, nor of whether anything reached a disk.
 func KeptUntilStored(events []Event, from string, stores []Store) error {
+	return replayed(events, from, stores).judge(stores)
+}
+
+// NotWrittenOnceStored replays the same events and returns an error if
+// something was written that may be a stored file under another name, after the
+// moment from which the file had to be complete: when a Named store first had
+// its name in To, and when an entry left from other than as itself.
+//
+// A write is reported under the name the file was opened by, and the events do
+// not say which names are links to one file. So after such a moment a write is
+// an error
+//
+//   - to a name that had been deleted;
+//   - to what was there at that moment and is under no watched name at the end;
+//   - to what is at the end the same file as one under another name that stands
+//     for the entry, which is looked up in the file system as it is now.
+//
+// A write to what is there at the end as a different file is not: a note or a
+// lock file may be kept and added to. What this does not see: a write through a
+// name outside the watched directories, through a memory mapping, or through a
+// link that was made after the moment and removed again.
+//
+// A write under the name that stands for the entry is for the caller, or for
+// KeptUntilStored, to judge.
+func NotWrittenOnceStored(events []Event, from string, stores []Store) error {
+	r := replayed(events, from, stores)
+	// moments[s] are the indexes of the events from which stores[s] had to be
+	// complete.
+	moments := map[int][]int{}
+	for s, store := range stores {
+		if at, left := r.left[s]; left {
+			moments[s] = append(moments[s], at)
+		}
+		if !store.Named {
+			continue
+		}
+		if at := slices.IndexFunc(events, func(e Event) bool {
+			return e.Dir == store.To && slices.Contains(store.As, e.Name) &&
+				e.Mask&(syscall.IN_CREATE|syscall.IN_MOVED_TO) != 0
+		}); at >= 0 {
+			moments[s] = append(moments[s], at)
+		}
+	}
+	ends := map[*thing][]place{}
+	for p, t := range r.there {
+		ends[t] = append(ends[t], p)
+	}
+	for _, w := range r.writes {
+		for s, store := range stores {
+			for _, moment := range moments[s] {
+				if w.at <= moment {
+					continue
+				}
+				if err := mayBeStored(w, moment, store, ends[w.to]); err != nil {
+					return fmt.Errorf("%q in %s was written after %q was to be complete: %w",
+						w.where.name, w.where.dir, store.Name, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// mayBeStored returns why a write after the moment may have gone into the file
+// stored for an entry, or nil if it did not.
+func mayBeStored(w written, moment int, store Store, ends []place) error {
+	switch {
+	case w.removed:
+		return errors.New("through a name that had been deleted")
+	case len(ends) == 0 && w.to.born <= moment:
+		return errors.New("it was there then and is gone, so it may have been another name of the stored file")
+	}
+	for _, end := range ends {
+		for _, name := range store.As {
+			stored := place{store.To, name}
+			if stored == end {
+				continue
+			}
+			same, err := sameEntry(end, stored)
+			if err != nil {
+				return err
+			}
+			if same {
+				return fmt.Errorf("it is the same file as %q in %s", name, store.To)
+			}
+		}
+	}
+	return nil
+}
+
+// sameEntry reports whether two names hold one file now. A name that holds
+// nothing holds no file.
+func sameEntry(a, b place) (bool, error) {
+	var found [2]fs.FileInfo
+	for i, p := range []place{a, b} {
+		info, err := os.Lstat(filepath.Join(p.dir, p.name))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("compare the files: %w", err)
+		}
+		found[i] = info
+	}
+	return os.SameFile(found[0], found[1]), nil
+}
+
+// replayed is the state after the events.
+func replayed(events []Event, from string, stores []Store) *replay {
 	r := newReplay(from, stores)
 	for i, e := range events {
 		if e.Name != "" {
@@ -45,7 +158,7 @@ func KeptUntilStored(events []Event, from string, stores []Store) error {
 	for _, m := range r.moving {
 		r.leave(m.thing, m.at)
 	}
-	return r.judge(stores)
+	return r
 }
 
 // place is a name in a watched directory.
@@ -56,9 +169,9 @@ type thing struct {
 	// store is the index of the entry of from that this is, or -1.
 	store int
 	// since is the index of the event that last wrote it or brought it into its
-	// directory, and named of the one that gave it its present name. Both are -1
-	// for what was there before the watch.
-	since, named int
+	// directory, named of the one that gave it its present name, and born of the
+	// one that first showed it. All are -1 for what was there before the watch.
+	since, named, born int
 }
 
 // moved is a thing renamed away whose new name has not been reported.
@@ -75,12 +188,27 @@ type replay struct {
 	// left is the index of the event at which an entry of from left it other
 	// than as itself to another watched name.
 	left map[int]int
+	// removed holds the names that were deleted and hold nothing since.
+	removed map[place]bool
+	// writes are the writes seen, in order.
+	writes []written
+}
+
+// written is one write: the event, what the name held and whether the name had
+// been deleted, so that the write went to a file through a descriptor that was
+// still open.
+type written struct {
+	at      int
+	to      *thing
+	where   place
+	removed bool
 }
 
 func newReplay(from string, stores []Store) *replay {
-	r := &replay{from: from, there: map[place]*thing{}, moving: map[uint32]moved{}, left: map[int]int{}}
+	r := &replay{from: from, there: map[place]*thing{}, moving: map[uint32]moved{}, left: map[int]int{},
+		removed: map[place]bool{}}
 	for i, s := range stores {
-		r.there[place{from, s.Name}] = &thing{store: i, since: -1, named: -1}
+		r.there[place{from, s.Name}] = &thing{store: i, since: -1, named: -1, born: -1}
 	}
 	return r
 }
@@ -96,7 +224,7 @@ func (r *replay) leave(t *thing, at int) {
 func (r *replay) at(p place) *thing {
 	t, ok := r.there[p]
 	if !ok {
-		t = &thing{store: -1, since: -1, named: -1}
+		t = &thing{store: -1, since: -1, named: -1, born: -1}
 		r.there[p] = t
 	}
 	return t
@@ -112,7 +240,7 @@ func (r *replay) apply(i int, e Event) {
 		m, ok := r.moving[e.Cookie]
 		delete(r.moving, e.Cookie)
 		if !ok {
-			m = moved{thing: &thing{store: -1}}
+			m = moved{thing: &thing{store: -1, born: i}}
 		}
 		if m.dir != e.Dir {
 			m.since = i
@@ -120,13 +248,22 @@ func (r *replay) apply(i int, e Event) {
 		m.named = i
 		r.leave(r.there[p], i) // renamed over
 		r.there[p] = m.thing
+		delete(r.removed, p)
 	case e.Mask&syscall.IN_CREATE != 0:
-		r.there[p] = &thing{store: -1, since: i, named: i}
+		r.there[p] = &thing{store: -1, since: i, named: i, born: i}
+		delete(r.removed, p)
 	case e.Mask&syscall.IN_DELETE != 0:
 		r.leave(r.there[p], i)
 		delete(r.there, p)
+		r.removed[p] = true
 	case e.Mask&syscall.IN_MODIFY != 0:
-		r.at(p).since = i
+		if r.removed[p] {
+			r.writes = append(r.writes, written{at: i, where: p, removed: true})
+			return
+		}
+		t := r.at(p)
+		t.since = i
+		r.writes = append(r.writes, written{at: i, to: t, where: p})
 	}
 }
 

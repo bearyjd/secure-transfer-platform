@@ -281,9 +281,61 @@ func storeAroundRemoval(path, target string) error {
 	return errors.Join(err, f.Close())
 }
 
+// publishHalf gives target its name while only the first half of the content is
+// there, as a link to a temporary file beside it, and writes the rest through the
+// temporary name. If gone is set, the entry leaves the spool as soon as the link
+// is made. If unlinked is set, the temporary name is removed before the rest is
+// written, through the file that is still open.
+func publishHalf(path, target string, gone, unlinked bool) (err error) {
+	data, err := os.ReadFile(path) //nolint:gosec // A spool entry.
+	if err != nil {
+		return err
+	}
+	temporary := target + ".tmp"
+	f, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // This fault publishes early.
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	if _, err := f.Write(data[:len(data)/2]); err != nil {
+		return err
+	}
+	if err := os.Link(temporary, target); err != nil {
+		return err
+	}
+	if gone {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	if unlinked {
+		if err := os.Remove(temporary); err != nil {
+			return err
+		}
+	}
+	if _, err := f.Write(data[len(data)/2:]); err != nil {
+		return err
+	}
+	if !unlinked {
+		if err := os.Remove(temporary); err != nil {
+			return err
+		}
+	}
+	if !gone {
+		return os.Remove(path)
+	}
+	return nil
+}
+
 // moveTo moves a file into the destination, atomically and replacing nothing.
 func moveTo(path, target string) error {
 	switch {
+	case faulty("links-partial"):
+		return publishHalf(path, target, false, false)
+	case faulty("removes-after-partial-link"):
+		return publishHalf(path, target, true, false)
+	case faulty("writes-unlinked-after-link"):
+		return publishHalf(path, target, false, true)
 	case faulty("removes-before-storing"):
 		return removeThenStore(path, target)
 	case faulty("removes-before-naming"):
@@ -388,6 +440,9 @@ func refuseEntry(path, target, quarantine, name, code string) error {
 	}
 	if info.Mode().IsRegular() && faulty("removes-while-quarantining") {
 		return storeAroundRemoval(path, moved)
+	}
+	if info.Mode().IsRegular() && faulty("removes-after-partial-quarantine") {
+		return publishHalf(path, moved, true, false)
 	}
 	// A link to the entry itself, also when it is a symbolic link.
 	if err := os.Link(path, moved); err != nil {

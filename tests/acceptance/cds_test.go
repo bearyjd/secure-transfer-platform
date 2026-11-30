@@ -363,7 +363,8 @@ func temporary(name string) bool {
 // the bench: the package is written under a temporary name in its flow directory
 // and renamed to <id>.pkg, which is never created or written in place, and
 // afterwards nothing else is new. The program may close the file after it has
-// renamed it.
+// renamed it. Once <id>.pkg has its name nothing on the bench is written, under
+// any name: which names are links to the package the events do not say.
 //
 // A refused submit changes nothing in the spool at any moment. Of an accepted one
 // the contract says that it leaves no other entry and never touches the other
@@ -388,6 +389,10 @@ func (b *cdsBench) acceptWatched(label string, p parcel, limit uint64) {
 		passing := slices.Contains(aside, e.Dir) && temporary(e.Name)
 		if e.Dir != flow && !passing {
 			b.t.Fatalf("%s: submit may change only the flow directory %s, but %s", label, flowOf(p.route), e)
+		}
+		if arrived > 0 && e.Mask&syscall.IN_MODIFY != 0 {
+			b.t.Fatalf("%s: %s must be complete when it gets its name, but after it had its name %s: %v",
+				label, final, e, events)
 		}
 		switch {
 		case e.Name == "":
@@ -596,8 +601,9 @@ func without(tree judge.Tree, names ...string) judge.Tree {
 // answer says and every other one left; received files appearing in the
 // destination complete and replacing nothing; refused entries, themselves, in
 // the quarantine under names of their own with their content, replacing
-// nothing; each received or refused entry there before it left the spool; the
-// destination otherwise unchanged. What else a program may put in the
+// nothing; each received or refused entry there before it left the spool, and
+// not written afterwards under any name that may be it; the destination
+// otherwise unchanged. What else a program may put in the
 // quarantine directory the contract does not say, so it is not judged.
 func (b *cdsBench) receive(label string, r reception, want expected) {
 	t := b.t
@@ -746,6 +752,10 @@ func (b *cdsBench) receive(label string, r reception, want expected) {
 		stores = append(stores, judge.Store{Name: name, To: quarantine, As: as})
 	}
 	if err := judge.KeptUntilStored(events, from, stores); err != nil {
+		t.Fatalf("%s: %v: %v", label, err, events)
+	}
+	// And it is complete then: nothing that may be it is written afterwards.
+	if err := judge.NotWrittenOnceStored(events, from, stores); err != nil {
 		t.Fatalf("%s: %v: %v", label, err, events)
 	}
 	others(label + ": receive may change only its three directories")

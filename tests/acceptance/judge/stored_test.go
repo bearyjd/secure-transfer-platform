@@ -210,6 +210,8 @@ func TestKeptUntilStored(t *testing.T) {
 			switch {
 			case c.want == kept && err != nil:
 				t.Fatalf("%v, with the events %v", err, events)
+			case c.want == kept && judge.NotWrittenOnceStored(events, h.spool, stores) != nil:
+				t.Fatalf("%v, with the events %v", judge.NotWrittenOnceStored(events, h.spool, stores), events)
 			case c.want != kept && (err == nil || !strings.Contains(err.Error(), c.want)):
 				t.Fatalf("got %v, want an error saying %q, with the events %v", err, c.want, events)
 			}
@@ -228,5 +230,180 @@ func TestKeptUntilStoredNeedsToSeeAnEntryGo(t *testing.T) {
 	away := []judge.Event{{Dir: "spool", Name: "a", Mask: syscall.IN_MOVED_FROM, Cookie: 7}}
 	if err := judge.KeptUntilStored(away, "spool", stores); err == nil {
 		t.Error("a rename to nowhere that is watched")
+	}
+}
+
+// openFile opens a file for adding to it, creating it if it is not there.
+func (h hands) openFile(path string) *os.File {
+	h.t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // A file of the test.
+	must(h.t, err)
+	return f
+}
+
+// add writes more at the end of a file.
+func (h hands) add(path, content string) {
+	h.t.Helper()
+	f := h.openFile(path)
+	h.more(f, content)
+	must(h.t, f.Close())
+}
+
+// more writes through a file that is open.
+func (h hands) more(f *os.File, content string) {
+	h.t.Helper()
+	_, err := f.WriteString(content)
+	must(h.t, err)
+}
+
+// TestNotWrittenOnceStored stores one or two entries of a spool while writing
+// to files, and asks whether any write may have gone into a stored file after
+// it had to be complete.
+func TestNotWrittenOnceStored(t *testing.T) {
+	t.Parallel()
+	const (
+		fine    = ""
+		gone    = "may have been another name"
+		same    = "it is the same file as"
+		deleted = "had been deleted"
+	)
+	for name, c := range map[string]struct {
+		// received and refused are as in TestKeptUntilStored.
+		received, refused []string
+		move              func(h hands, a, b string)
+		want              string
+	}{
+		"a note kept from before and added to": {refused: []string{"a"}, move: func(h hands, a, _ string) {
+			note := filepath.Join(h.quarantine, "note")
+			h.add(note, "one")
+			h.link(a, filepath.Join(h.quarantine, "q"))
+			h.remove(a)
+			h.add(note, "two")
+		}},
+		"a file made afterwards, written and removed": {received: []string{"a"}, move: func(h hands, a, _ string) {
+			h.rename(a, filepath.Join(h.dest, "a"))
+			other := filepath.Join(h.dest, "other.tmp")
+			write(h.t, other, "other")
+			h.remove(other)
+		}},
+		"copies all written before any is named": {received: []string{"a", "b"}, move: func(h hands, a, b string) {
+			first, second := filepath.Join(h.dest, "a"), filepath.Join(h.dest, "b")
+			write(h.t, first+".tmp", "a")
+			write(h.t, second+".tmp", "b")
+			h.rename(first+".tmp", first)
+			h.remove(a)
+			h.rename(second+".tmp", second)
+			h.remove(b)
+		}},
+		"the next copy written after the one before": {received: []string{"a", "b"}, move: func(h hands, a, b string) {
+			h.copyOf(filepath.Join(h.dest, "a"), "a")
+			h.remove(a)
+			h.copyOf(filepath.Join(h.dest, "b"), "b")
+			h.remove(b)
+		}},
+		"two like copies written in place in turn": {refused: []string{"a", "b"}, move: func(h hands, a, b string) {
+			write(h.t, filepath.Join(h.quarantine, "q"), "same")
+			h.remove(a)
+			write(h.t, filepath.Join(h.quarantine, "r"), "same")
+			h.remove(b)
+		}},
+
+		"linked early, written through the first name": {
+			received: []string{"a"}, want: gone, move: func(h hands, a, _ string) {
+				to := filepath.Join(h.dest, "a")
+				f := h.openFile(to + ".tmp")
+				h.link(to+".tmp", to)
+				h.more(f, "a")
+				must(h.t, f.Close())
+				h.remove(to + ".tmp")
+				h.remove(a)
+			}},
+		"linked early, the first name kept": {received: []string{"a"}, want: same, move: func(h hands, a, _ string) {
+			to := filepath.Join(h.dest, "a")
+			write(h.t, to+".tmp", "")
+			h.link(to+".tmp", to)
+			h.remove(a)
+			h.add(to+".tmp", "a")
+		}},
+		"renamed into place under a second name": {
+			received: []string{"a"}, want: gone, move: func(h hands, a, _ string) {
+				to := filepath.Join(h.dest, "a")
+				write(h.t, to+".tmp", "")
+				h.link(to+".tmp", to+".2.tmp")
+				h.rename(to+".2.tmp", to)
+				h.add(to+".tmp", "a")
+				h.remove(to + ".tmp")
+				h.remove(a)
+			}},
+		"written through a name that is gone": {
+			received: []string{"a"}, want: deleted, move: func(h hands, a, _ string) {
+				to := filepath.Join(h.dest, "a")
+				f := h.openFile(to + ".tmp")
+				h.link(to+".tmp", to)
+				h.remove(to + ".tmp")
+				h.more(f, "a")
+				must(h.t, f.Close())
+				h.remove(a)
+			}},
+		"written through a name in the spool": {received: []string{"a"}, want: gone, move: func(h hands, a, _ string) {
+			claim := filepath.Join(h.spool, ".claim")
+			write(h.t, claim, "")
+			h.link(claim, filepath.Join(h.dest, "a"))
+			h.remove(a)
+			h.add(claim, "a")
+			h.remove(claim)
+		}},
+		"the entry written after it was linked": {received: []string{"a"}, want: gone, move: func(h hands, a, _ string) {
+			h.link(a, filepath.Join(h.dest, "a"))
+			h.add(a, "more")
+			h.remove(a)
+		}},
+		"a link made afterwards and kept": {received: []string{"a"}, want: same, move: func(h hands, a, _ string) {
+			to := filepath.Join(h.dest, "a")
+			h.rename(a, to)
+			h.link(to, to+".tmp")
+			h.add(to+".tmp", "more")
+		}},
+		"quarantined half written": {refused: []string{"a"}, want: gone, move: func(h hands, a, _ string) {
+			to := filepath.Join(h.quarantine, "q")
+			f := h.openFile(to + ".tmp")
+			h.link(to+".tmp", to)
+			h.remove(a)
+			h.more(f, "a")
+			must(h.t, f.Close())
+			h.remove(to + ".tmp")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			h := hands{t, filepath.Join(root, "spool"), filepath.Join(root, "dest"),
+				filepath.Join(root, "quarantine"), filepath.Join(root, "unwatched")}
+			for _, dir := range []string{h.spool, h.dest, h.quarantine} {
+				must(t, os.Mkdir(dir, 0o700))
+			}
+			a, b := filepath.Join(h.spool, "a"), filepath.Join(h.spool, "b")
+			write(t, a, "a")
+			write(t, b, "b")
+			var stores []judge.Store
+			for _, entry := range c.received {
+				stores = append(stores, judge.Store{Name: entry, To: h.dest, As: []string{entry}, Named: true})
+			}
+			watch := judge.Watch(t, h.spool, h.dest, h.quarantine)
+			c.move(h, a, b)
+			// Of what is in quarantine at the end, the copies stand for the
+			// refused entries; the note stands for none.
+			for _, entry := range c.refused {
+				stores = append(stores, judge.Store{Name: entry, To: h.quarantine, As: []string{"q", "r"}})
+			}
+			events := watch.Events(t)
+			err := judge.NotWrittenOnceStored(events, h.spool, stores)
+			switch {
+			case c.want == fine && err != nil:
+				t.Fatalf("%v, with the events %v", err, events)
+			case c.want != fine && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Fatalf("got %v, want an error saying %q, with the events %v", err, c.want, events)
+			}
+		})
 	}
 }
