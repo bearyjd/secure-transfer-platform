@@ -80,7 +80,7 @@ func TestFileOverTheParserCeiling(t *testing.T) {
 	over := join(p.ca.cert, bytes.Repeat([]byte{'\n'}, stpcrypto.ParserCeiling))
 	files := p.clientFiles()
 	files.ServerCA = over
-	if _, err := NewClient(testURL, files); !errors.Is(err, ErrConfig) || !errors.Is(err, stpcrypto.ErrTooLarge) {
+	if _, err := NewClient(testURL, HighDropName, files); !errors.Is(err, ErrConfig) || !errors.Is(err, stpcrypto.ErrTooLarge) {
 		t.Errorf("client: %v", err)
 	}
 	server := p.serverFiles()
@@ -107,13 +107,13 @@ func TestClientFileForms(t *testing.T) {
 			good := *tc.field(&files)
 			for form, data := range goodForms(good) {
 				*tc.field(&files) = data
-				if c, err := NewClient(testURL, files); err != nil || c == nil {
+				if c, err := NewClient(testURL, HighDropName, files); err != nil || c == nil {
 					t.Errorf("%s: %v", form, err)
 				}
 			}
 			for form, data := range badFiles(t, good, tc.kind) {
 				*tc.field(&files) = data
-				if c, err := NewClient(testURL, files); c != nil || !errors.Is(err, ErrConfig) {
+				if c, err := NewClient(testURL, HighDropName, files); c != nil || !errors.Is(err, ErrConfig) {
 					t.Errorf("%s: client %t, error %v; want ErrConfig", form, c != nil, err)
 				}
 			}
@@ -194,7 +194,7 @@ func TestKeyMustBeItsCertificates(t *testing.T) {
 	} {
 		files := p.clientFiles()
 		files.ClientKey = key
-		if _, err := NewClient(testURL, files); !errors.Is(err, ErrConfig) {
+		if _, err := NewClient(testURL, HighDropName, files); !errors.Is(err, ErrConfig) {
 			t.Errorf("client, %s: %v, want ErrConfig", name, err)
 		}
 		server := p.serverFiles()
@@ -214,7 +214,7 @@ func TestLoadingJudgesTheFormAlone(t *testing.T) {
 	files := p.clientFiles()
 	files.ServerCA, files.ServerCert = other.cert, stale.cert
 	files.ClientCert, files.ClientKey = stale.cert, stale.key
-	if _, err := NewClient(testURL, files); err != nil {
+	if _, err := NewClient(testURL, HighDropName, files); err != nil {
 		t.Errorf("client: %v", err)
 	}
 	server := p.serverFiles()
@@ -260,7 +260,7 @@ func TestServerURL(t *testing.T) {
 		"https://High-Drop.test:443":  "https://High-Drop.test:443",
 		"https://a1.b-2.test:10":      "https://a1.b-2.test:10",
 	} {
-		c, err := NewClient(url, files)
+		c, err := NewClient(url, HighDropName, files)
 		if err != nil || c.URL() != want {
 			t.Errorf("%q: %q, %v", url, c.URL(), err)
 		}
@@ -282,8 +282,27 @@ func TestServerURL(t *testing.T) {
 		"https://a b:8443", "https://café.test:8443", "https://a\x00:8443", "https://" + long + "a:8443",
 		"https://" + strings.Repeat(long+".", 4) + "test:8443", "https://127.0.0.1:8443,127.0.0.2:8443",
 	} {
-		if c, err := NewClient(url, files); c != nil || !errors.Is(err, ErrConfig) {
+		if c, err := NewClient(url, HighDropName, files); c != nil || !errors.Is(err, ErrConfig) {
 			t.Errorf("%q: client %t, error %v; want ErrConfig", url, c != nil, err)
+		}
+	}
+}
+
+// A client is made for one of the two drops, and for nothing else.
+func TestClientNeedsADropName(t *testing.T) {
+	files := newPKI(t).clientFiles()
+	for _, drop := range []DropName{HighDropName, LowDropName} {
+		if c, err := NewClient(testURL, drop, files); c == nil || err != nil {
+			t.Errorf("%q: client %t, error %v", drop, c != nil, err)
+		}
+	}
+	for _, drop := range []DropName{
+		"", "HIGH", "high-drop", "synthetic.invalid", "*.synthetic.invalid", "localhost", "127.0.0.1",
+		"HIGH-DROP.synthetic.invalid", HighDropName + ".", " " + HighDropName, HighDropName + "\x00",
+		HighDropName + "," + LowDropName, "high-drop.example.invalid",
+	} {
+		if c, err := NewClient(testURL, drop, files); c != nil || !errors.Is(err, ErrConfig) {
+			t.Errorf("%q: client %t, error %v; want ErrConfig", drop, c != nil, err)
 		}
 	}
 }
@@ -315,7 +334,7 @@ func TestFilesAreNotKept(t *testing.T) {
 // Printing a Client or a Server shows nothing of a private key.
 func TestNothingPrintsAKey(t *testing.T) {
 	p := newPKI(t)
-	c, err := NewClient(testURL, p.clientFiles())
+	c, err := NewClient(testURL, HighDropName, p.clientFiles())
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}

@@ -25,9 +25,13 @@ func oneBlock(file []byte, kind string) bool {
 func FuzzNewClient(f *testing.F) {
 	p := newPKI(f)
 	good := p.clientFiles()
-	add := func(u string, files ClientFiles) {
-		f.Add(u, files.ServerCA, files.ServerCert, files.ClientCert, files.ClientKey)
+	addDrop := func(u string, drop DropName, files ClientFiles) {
+		f.Add(u, string(drop), files.ServerCA, files.ServerCert, files.ClientCert, files.ClientKey)
 	}
+	add := func(u string, files ClientFiles) { addDrop(u, HighDropName, files) }
+	addDrop(testURL, LowDropName, good)
+	addDrop(testURL, "", good)
+	addDrop(testURL, "*.synthetic.invalid", good)
 	add(testURL, good)
 	add("https://[::1]:1/", good)
 	add("https://high-drop.test:443", good)
@@ -36,13 +40,16 @@ func FuzzNewClient(f *testing.F) {
 	add(testURL, ClientFiles{ServerCA: good.ClientKey, ServerCert: good.ClientKey,
 		ClientCert: good.ClientKey, ClientKey: good.ClientCert})
 
-	f.Fuzz(func(t *testing.T, serverURL string, ca, server, cert, key []byte) {
-		c, err := NewClient(serverURL, ClientFiles{ServerCA: ca, ServerCert: server, ClientCert: cert, ClientKey: key})
+	f.Fuzz(func(t *testing.T, serverURL, drop string, ca, server, cert, key []byte) {
+		c, err := NewClient(serverURL, DropName(drop), ClientFiles{ServerCA: ca, ServerCert: server, ClientCert: cert, ClientKey: key})
 		if err != nil {
 			if c != nil || !errors.Is(err, ErrConfig) {
 				t.Fatalf("client %t with error %v", c != nil, err)
 			}
 			return
+		}
+		if DropName(drop) != HighDropName && DropName(drop) != LowDropName {
+			t.Fatalf("accepted drop name %q", drop)
 		}
 		u, err := url.Parse(serverURL)
 		if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
