@@ -330,6 +330,49 @@ func TestAFunctionThisPlatformDoesNotBuildCannotHaveATarget(t *testing.T) {
 		"verify-quality: fuzz: 1 finding(s)")
 }
 
+// The tests are run with the race detector, so a file that only that build
+// has is judged, and one that only the other builds have cannot be.
+func TestFuzzRequiredBuildsAsTheTestsAreRun(t *testing.T) {
+	head := module(t, map[string]string{
+		"p/p.go":      "package p\n",
+		"p/race.go":   "//go:build race\n\npackage p\n\nfunc ParseRaced(b []byte) error { return nil }\n",
+		"p/norace.go": "//go:build !race\n\npackage p\n\nfunc ParseUnraced(b []byte) error { return nil }\n",
+		// The target is in a file of that build too.
+		"q/q.go": "//go:build race\n\npackage q\n\nfunc Parse(b []byte) error { return nil }\n",
+		"q/q_test.go": "//go:build race\n\npackage q\n\nimport \"testing\"\n\n" +
+			"func FuzzParse(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, b []byte) { _ = Parse(b) })\n}\n",
+	})
+	out, passed := judged(t, module(t, nil), head)
+	if got := findings(out); passed || !slices.Equal(got, []string{"ParseRaced"}) {
+		t.Errorf("passed %v, findings %q:\n%s", passed, got, out)
+	}
+	wantLines(t, out,
+		"p/norace.go:5: fuzz-required-unjudged: ParseUnraced is exported and takes parameters in a file this "+
+			"platform does not build, so no fuzz target can be shown to call it",
+		"verify-quality: fuzz: 2 finding(s)")
+}
+
+// Raw memory and a C type tell this check nothing, so a value of either is
+// taken to carry input.
+func TestAParameterOfACTypeOrOfRawMemoryCounts(t *testing.T) {
+	head := module(t, map[string]string{
+		"c/c.go": "package c\n\n// typedef struct { char *at; } view;\nimport \"C\"\n\n" +
+			"func ReadPointer(p *C.char, n int) int { return n }\n\n" +
+			"func ReadList(b []C.uchar) int { return len(b) }\n\n" +
+			"func ReadStruct(v C.view) int { return 0 }\n\n" +
+			"func Count(n int) int { return n }\n",
+		"u/u.go": "package u\n\nimport \"unsafe\"\n\nfunc ReadAt(p unsafe.Pointer, n int) int { return n }\n",
+	})
+	out, passed := judged(t, module(t, nil), head)
+	want := []string{"ReadAt", "ReadList", "ReadPointer", "ReadStruct"}
+	if got := findings(out); passed || !slices.Equal(got, want) {
+		t.Fatalf("passed %v, findings %q, want %q:\n%s", passed, got, want, out)
+	}
+	wantLines(t, out,
+		"c/c.go:6: fuzz-required: ReadPointer is exported, takes input that can come from outside (p C type), "+
+			"and no fuzz target of c calls it")
+}
+
 func TestFuzzRequiredInACommand(t *testing.T) {
 	fork := module(t, nil)
 	head := module(t, map[string]string{

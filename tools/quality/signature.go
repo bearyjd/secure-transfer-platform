@@ -14,6 +14,8 @@ import (
 //     io.Reader, an *os.File, an *http.Request, an fs.FS and the like), or
 //     that points to, lists or maps one of these;
 //   - text: a string or runes, and anything that points to, lists or maps one;
+//   - raw memory, counted as bytes: an unsafe.Pointer, and a type of C, of
+//     which this check reads nothing;
 //   - a method's receiver, when its type is itself text or bytes and the
 //     method can reject it (an error or a boolean result) or is named as a
 //     parser.
@@ -123,7 +125,10 @@ func classify(t types.Type, seen map[types.Type]bool) kinds {
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
-		return kinds{text: u.Info()&types.IsString != 0}
+		// An invalid type in a package that type-checks is one of C
+		// (typeCheck), which may well hold bytes.
+		raw := u.Kind() == types.Invalid || u.Kind() == types.UnsafePointer
+		return kinds{bytes: raw, text: u.Info()&types.IsString != 0}
 	case *types.Slice:
 		return classifyElements(u.Elem(), seen)
 	case *types.Array:
@@ -248,7 +253,8 @@ func takesInput(name string, sig *types.Signature, from *types.Package) []string
 		if param == "" {
 			param = "_"
 		}
-		inputs = append(inputs, param+" "+types.TypeString(v.Type(), types.RelativeTo(from)))
+		written := types.TypeString(v.Type(), types.RelativeTo(from))
+		inputs = append(inputs, param+" "+strings.ReplaceAll(written, "invalid type", "C type"))
 	}
 	formats := sig.Results().Len() > 0 && !namedAsParser(name)
 	for v := range sig.Results().Variables() {

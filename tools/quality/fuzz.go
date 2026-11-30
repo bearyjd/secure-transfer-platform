@@ -36,10 +36,11 @@ type listPackage struct {
 }
 
 // goList lists every package of the module at root, its test variants and all
-// their dependencies, each with its compiled export data. A package that does
-// not build is listed with its error.
+// their dependencies, each with its compiled export data, built with the race
+// detector as the tests are run (buildContext). A package that does not build
+// is listed with its error.
 func goList(ctx context.Context, root string, goTool goRunner) (map[string]*listPackage, error) {
-	stdout, stderr, status, err := goTool(ctx, root, "list", "-e", "-deps", "-test", "-export",
+	stdout, stderr, status, err := goTool(ctx, root, "list", "-race", "-e", "-deps", "-test", "-export",
 		"-json=ImportPath,Dir,Export,ForTest,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,ImportMap,Module,Error",
 		"./...")
 	if err != nil {
