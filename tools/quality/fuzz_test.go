@@ -254,6 +254,17 @@ func TestFuzzRequiredRejectsARemovedTarget(t *testing.T) {
 	}
 }
 
+func TestAFuzzTargetInTheExternalTestPackageAloneCounts(t *testing.T) {
+	head := module(t, map[string]string{
+		"p/p.go": "package p\n\nfunc Parse(b []byte) error { return nil }\n",
+		"p/x_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t\"example.test/m/p\"\n)\n\n" +
+			"func FuzzParse(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, b []byte) { _ = p.Parse(b) })\n}\n",
+	})
+	if out, passed := judged(t, module(t, nil), head); !passed {
+		t.Errorf("the target is not counted:\n%s", out)
+	}
+}
+
 func TestFuzzRequiredNeedsNoGoCommandForAChangeWithNothingToCheck(t *testing.T) {
 	fork := module(t, map[string]string{"p/p.go": "package p\n"})
 	head := module(t, map[string]string{"p/p.go": "package p\n\nfunc private(s string) {}\n\nfunc Exported() {}\n"})

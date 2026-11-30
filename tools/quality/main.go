@@ -31,7 +31,10 @@
 //
 //   - coverage: that a line ran says nothing about whether a test checked
 //     what it did (D-29 is about that); the profile is written by a process
-//     that runs the change's code, which can forge it (D-32, open);
+//     that runs the change's code, which can forge it (D-32, open); lines
+//     the change did not touch that its removals leave untested; code that is
+//     not Go, C in a cgo preamble and assembly included; the figure being one
+//     for the whole change, tested lines can make up for untested ones;
 //   - fuzz: whether the fuzzed values reach the call; a call that never
 //     happens, behind a condition; input that arrives other than as a
 //     parameter or a receiver of text or bytes: in a field of a struct, from a
