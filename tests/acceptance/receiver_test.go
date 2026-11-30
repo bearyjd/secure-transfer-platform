@@ -270,10 +270,11 @@ func (b *dropBench) differs(r contract.Receipt, want signed) []string {
 
 // signs holds the receiver to its receipts after a step: those it served before
 // are served still, in their places; every new one verifies and is one of those
-// wanted; each wanted one is there, a COLLECTED one exactly once; no id has two
-// COLLECTED receipts; the list for one id is that id's part of the whole; and
-// LOW-DROP's outbox holds what it must. It returns the new envelopes, in the
-// order of the wanted ones.
+// wanted; each wanted one is there, new unless an identical one was served
+// already, and a COLLECTED one exactly once; no id has two COLLECTED receipts;
+// the list for one id is that id's part of the whole; and LOW-DROP's outbox
+// holds what it must. It returns the envelope of each wanted one, in their
+// order.
 func (b *dropBench) signs(label string, want ...signed) [][]byte {
 	t := b.t
 	t.Helper()
@@ -314,6 +315,17 @@ func (b *dropBench) signs(label string, want ...signed) [][]byte {
 	}
 	for i, w := range want {
 		ids[w.p.manifest.TransferID] = true
+		if count[i] == 0 && w.outcome != records.Collected {
+			// A repeat checked at the same time says the same, and signs to the
+			// same bytes. The receiver may list them once: an answered duplicate
+			// leaves at least one receipt.
+			earlier := slices.IndexFunc(all[:len(all)-len(fresh)], func(envelope []byte) bool {
+				return len(b.differs(b.receipt(label, 0, envelope), w)) == 0
+			})
+			if earlier >= 0 {
+				found[i], count[i] = all[earlier], 1
+			}
+		}
 		if count[i] == 0 {
 			t.Fatalf("%s: no %s receipt %q for %s", label, w.outcome, w.reason, w.p.id())
 		}
