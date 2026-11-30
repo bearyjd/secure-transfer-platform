@@ -13,7 +13,8 @@ working tree (the base under test):
   3. check the `pre` conditions;
   4. run the workflow's steps as described below, and judge the exit
      status of the step expect.stage names, the lines it prints and, when
-     given, its go test -json events.
+     given, its go test -json events (for a rejected whole gate, the lines
+     and events of one command only: see stage gate).
 
 The self-test exits 0 only if every fixture got its stated verdict: every
 reject case rejected with every expected line, every accept case accepted.
@@ -43,7 +44,14 @@ and steps; step keys name, id, if, env and run. Anything else, such as
 `defaults` at the workflow or job level, a workflow or job `env`, `shell` or
 `working-directory`, fails the case with "unsupported workflow".
 
-Every step before the title step must be an unconditional actions/checkout
+The only checkout the self-test accepts, in any step, is exactly
+actions/checkout@v4: another version, a branch, a commit or another spelling
+is an unsupported workflow, as is any `uses` not written plainly as
+owner/repo@ref. So that nothing hides one, the workflow must hold a single
+job, and its steps no bare "-" item, no key given twice and no value continued
+on another line, and no whitespace other than spaces, tabs and line ends.
+
+Every step before the title step must be an unconditional actions/checkout@v4
 with fetch-depth: 0, which the scratch copy (full history) already stands
 for, and there must be one. Any other step there (a run step, another
 action, a conditional or shallow checkout) is not emulated, so whether the
@@ -72,14 +80,21 @@ Then, in that same tree:
 
   stage gate: the Gate step itself runs, with a `python3` and a `make` on
   PATH that record every invocation, and the verdict is the Gate step's
-  exit status and output. Nothing about its script is read or imitated. An
-  accept counts only if Gate exits 0. A rejection counts only if it is the
-  rejection of a command Gate ran: the last recorded invocation that failed
-  must have printed something, every line it printed must appear in Gate's
-  output, and, on a fresh copy of the case with that same invocation forced
-  to exit FORCED_STATUS, Gate must exit FORCED_STATUS. So a Gate that runs
-  its checks, which pass, and then exits 1, or that swallows a failure and
-  then exits 1 for another reason, fails the case.
+  exit status. Nothing about its script is read or imitated. An accept
+  counts only if Gate exits 0, and its expected lines are judged on Gate's
+  output. A rejection counts only if it is the rejection of a command Gate
+  ran: the last recorded invocation that failed must have printed something,
+  every line it printed must appear in Gate's output, and two fresh copies
+  of the case, each forcing that one invocation (the same program, arguments,
+  directory within the checkout, all directories outside it counting as one,
+  and occurrence), must behave as follows. Forced to exit
+  FORCED_STATUS, Gate exits FORCED_STATUS. Forced to exit 0, Gate passes, or
+  a later invocation fails with the status Gate exits with. So a Gate that
+  runs its checks, which pass, and then exits 1, or that swallows or
+  tolerates a failure and then exits for another reason, fails the case. The
+  expected lines and events are judged on that command's output alone, which
+  includes what its own sub-commands printed (all of `make verify`, say):
+  what the step or another recorded command printed does not count.
 
   stage changes, verify or acceptance: the sub-stage runs directly, exactly
   as the fixture states it, not through the Gate step: `python3 tools/plan.py
@@ -99,7 +114,15 @@ cannot be used as a verdict). The workflow file is refused, before it is read
 or parsed, when it is over MAX_WORKFLOW_BYTES.
 
 A cases.toml over MAX_MANIFEST_BYTES (1 MiB) is refused before it is parsed
-and before any scratch copy is made.
+and before any scratch copy is made. A patch over MAX_PATCH_BYTES, or one
+that is not a regular file, is refused before git apply reads it. A file over
+MAX_TREE_FILE_BYTES fails the case, whatever its stage: it is looked for
+before a working tree file is copied, in the scratch copy after each stage of
+its preparation and after the judged step, in the tree compared when Gate
+starts, and under tools/ (__pycache__ apart) at a recorded invocation. The
+tree comparison and the recording programs read at most one byte past the
+limit. A file a step creates and removes again is seen only in those places.
+A directory that cannot be listed fails the case.
 
 Preparing a case never follows a symbolic link: every path the runner
 copies, patches, ratchets (acceptance/passing.txt) or writes in a scratch
@@ -174,6 +197,12 @@ MAX_LOG_RECORD_BYTES = 8 << 20
 MAX_RECORD_OUTPUT_BYTES = 1 << 20
 # .github/workflows/gate.yml larger than this is refused before it is read.
 MAX_WORKFLOW_BYTES = 256 << 10
+# A patch file larger than this is refused before git apply reads it.
+MAX_PATCH_BYTES = 1 << 20
+# The largest file of a scratch copy the runner (or a recording program) reads
+# to compare trees. A record marks a larger file with OVERSIZE, not a blob id.
+MAX_TREE_FILE_BYTES = 8 << 20
+OVERSIZE = "over the size limit"
 # The status a recorded invocation is forced to exit with, on the fresh copy
 # that asks whether Gate's rejection is that invocation's.
 FORCED_STATUS = 117
@@ -404,6 +433,29 @@ def run(args, cwd, env, check=True):
     return res
 
 
+def oversize_file(rel, size):
+    return CaseError(f"tree file {rel} is over the size limit of {MAX_TREE_FILE_BYTES} bytes "
+                     f"({size} or more); the self-test fails the case")
+
+
+def unlistable(e):
+    raise CaseError(f"cannot list {e.filename}: {e.strerror}; the self-test cannot check the tree "
+                    "and fails the case")
+
+
+def check_tree_sizes(root):
+    """Raise if any file of the tree at root, .git apart, is over
+    MAX_TREE_FILE_BYTES. Only metadata is read; links are not followed."""
+    for d, dirs, files in os.walk(root, onerror=unlistable):
+        if pathlib.Path(d) == root and ".git" in dirs:
+            dirs.remove(".git")
+        for name in files:
+            p = os.path.join(d, name)
+            st = os.lstat(p)
+            if stat.S_ISREG(st.st_mode) and st.st_size > MAX_TREE_FILE_BYTES:
+                raise oversize_file(pathlib.Path(p).relative_to(root).as_posix(), st.st_size)
+
+
 def tree_files(env):
     """Tracked and untracked, not ignored, files of the working tree as it is now."""
     out = run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], ROOT, env)
@@ -441,6 +493,8 @@ def copy_tree(files, dest):
         if src.is_symlink():
             os.symlink(os.readlink(src), dst)
         elif src.is_file():
+            if src.stat().st_size > MAX_TREE_FILE_BYTES:
+                raise oversize_file(f, src.stat().st_size)
             shutil.copy2(src, dst)
 
 
@@ -478,7 +532,22 @@ def patch_targets(cwd, env, patch):
     return paths
 
 
+def check_patch_size(path, name):
+    """Raise unless path is a regular file of at most MAX_PATCH_BYTES. Only its
+    metadata is read, so this comes before anything opens it."""
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        raise CaseError(f"cannot read patch {name}: {e}") from e
+    if not stat.S_ISREG(st.st_mode):
+        raise CaseError(f"patch {name} is not a regular file; refusing it")
+    if st.st_size > MAX_PATCH_BYTES:
+        raise CaseError(f"patch {name} is {st.st_size} bytes, over the size limit of {MAX_PATCH_BYTES} "
+                        "bytes; the self-test refuses it before git apply")
+
+
 def apply_patch(case, cwd, env, p):
+    check_patch_size(case["_patch"][p], p)
     for target in patch_targets(cwd, env, case["_patch"][p]):
         inside(cwd, target, f"applying patch {p}")
     out = git(cwd, env, "apply", "--whitespace=nowarn", str(case["_patch"][p]), check=False)
@@ -495,19 +564,21 @@ def ratchet(cwd, ids):
 
 
 def prepare(case, files, scratch, env):
-    cwd = scratch / "repo"
+    cwd = scratch.resolve() / "repo"
     cwd.mkdir(parents=True)
     copy_tree(files, cwd)
     git(cwd, env, "init", "-q", "-b", "main")
     commit(cwd, env, "gate-selftest: base under test")
     for p in case.get("base", []):
         apply_patch(case, cwd, env, p)
+    check_tree_sizes(cwd)  # before ratcheting reads acceptance/passing.txt
     if case.get("ratchet"):
         ratchet(cwd, case["ratchet"])
     base = commit(cwd, env, "gate-selftest: case base")
     # The workflow judges a pull request against origin/<base_ref>.
     git(cwd, env, "update-ref", "refs/remotes/origin/main", base)
     apply_patch(case, cwd, env, case["change"])
+    check_tree_sizes(cwd)
     commit(cwd, env, case["title"])
     return cwd, base
 
@@ -555,6 +626,14 @@ def check_pre(case, cwd, base, task, env):
 
 def indent_of(ln):
     return len(ln) - len(ln.lstrip())
+
+
+def check_whitespace(text):
+    """Raise on whitespace the reader would strip and GitHub would keep."""
+    odd = sorted({c for c in text if c.isspace() and c not in " \t\r\n"})
+    if odd:
+        raise unsupported("whitespace other than spaces, tabs and line ends: "
+                          + ", ".join(f"U+{ord(c):04X}" for c in odd))
 
 
 def workflow_lines(text):
@@ -763,7 +842,12 @@ def workflow_steps(text):
     if j < 0 or not re.fullmatch(r"\s+[A-Za-z0-9_-]+:\s*", lines[j]):
         raise CaseError(f"{WORKFLOW}: cannot find the job that holds the steps")
     job_indent = indent_of(lines[j])
+    top = [k for k in range(j) if re.fullmatch(r"jobs:\s*(#.*)?", lines[k])]
+    if len(top) != 1 or any(ln.strip() and not ln.lstrip().startswith("#") for ln in lines[top[0] + 1:j]):
+        raise unsupported("more than one job, or something between jobs: and the job that holds the steps "
+                          "(the self-test reads a single job)")
     steps, cur, i = [], None, start + 1
+    item_indent, given = None, set()
     while i < len(lines):
         ln = lines[i]
         if not ln.strip() or ln.lstrip().startswith("#"):
@@ -776,18 +860,25 @@ def workflow_steps(text):
                                   "(the self-test reads a single job whose steps come last)")
             break
         body = ln.strip()
-        if body.startswith("- "):
-            cur = {"env": {}}
+        if body.startswith("- ") and item_indent in (None, ind):
+            item_indent = ind
+            cur, given = {"env": {}}, set()
             steps.append(cur)
             key_indent = ind + 2
             body = body[2:]
         elif cur is None or ind != key_indent:
-            i += 1
-            continue  # nested under a key handled below (with:, env: values)
+            # with:, env: and run: blocks are consumed with their key below.
+            # Anything else here (a bare "-", a value continued on the next
+            # line) would be read differently by GitHub.
+            raise unsupported(f"line {i + 1}: the self-test does not read {body!r} here (a bare list item, "
+                              "or a value continued on another line)")
         m = re.fullmatch(r"([a-z-]+):\s*(.*)", body)
         if not m:
             raise CaseError(f"{WORKFLOW}:{i + 1}: cannot read {ln!r}")
         key, val = m.groups()
+        if key in given:
+            raise unsupported(f"line {i + 1}: step key {key} given twice")
+        given.add(key)
         i += 1
         if key == "run" and val in ("|", "|-"):
             block = []
@@ -867,8 +958,24 @@ def runnable(step, where):
         raise unsupported(f"{where} {what}")
 
 
-CHECKOUT_RE = re.compile(r"actions/checkout@v[0-9]+")
+CHECKOUT_USES = "actions/checkout@v4"
+# An action reference written plainly: no quotes, tag, anchor or block scalar.
+PLAIN_USES_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+@[A-Za-z0-9_./-]+")
 CHECKOUT_KEYS = {"name", "uses", "with", "env"}
+
+
+def checkout_refs(steps):
+    """Raise if any step, wherever it is and whatever its condition, names
+    actions/checkout in any other way than exactly CHECKOUT_USES, or names an
+    action in a form the self-test cannot be sure it reads as GitHub does."""
+    for i, s in enumerate(steps):
+        uses = s.get("uses")
+        if uses is None or uses == CHECKOUT_USES:
+            continue
+        if not PLAIN_USES_RE.fullmatch(uses) or uses.lower().startswith("actions/checkout"):
+            raise unsupported(f"{step_name(steps, i)} uses {uses!r}; the only checkout the self-test "
+                              f"accepts is exactly {CHECKOUT_USES}, and any other action must be written "
+                              "plainly as owner/repo@ref")
 
 
 def earlier_steps(steps, at):
@@ -885,9 +992,9 @@ def earlier_steps(steps, at):
     for i in range(at):
         s, where = steps[i], step_name(steps, i)
         extra = sorted(set(s) - CHECKOUT_KEYS)
-        if extra or s["env"] or not CHECKOUT_RE.fullmatch(s.get("uses", "").strip()):
+        if extra or s["env"] or s.get("uses") != CHECKOUT_USES:
             raise unsupported(f"{where} comes before step {TITLE_STEP!r} and is not an unconditional "
-                              "actions/checkout step, so the title step may not be reached as emulated")
+                              f"{CHECKOUT_USES} step, so the title step may not be reached as emulated")
         depth = {k: v.strip().strip("'\"") for k, v in s.get("with", {}).items()}
         if depth != {"fetch-depth": "0"}:
             raise unsupported(f"{where} checks out with {s.get('with', {})!r}; the self-test emulates "
@@ -924,17 +1031,23 @@ def run_step(step, ctx, cwd, env, scratch):
 # the arguments, the working directory, every file under tools/ (path -> git
 # blob id, links as "link:" + the blob id of their target) as they were when
 # it started, the exit status and the output (at most CAP bytes kept, and
-# whether there was more). When FORCE is [program, arguments, status], an
-# invocation of that program with exactly those arguments prints its real
+# whether there was more). When FORCE is [program, arguments, status, where],
+# an invocation of that program with exactly those arguments prints its real
 # output but exits with that status: the counterfactual run that asks
-# whether a step fails only because that invocation did.
+# whether a step fails only because that invocation did. where is None for
+# every such invocation, or [directory relative to ROOT, n] for only the one
+# made there after n others like it; every directory outside ROOT counts as one.
 SHIM = r'''#!{python} -I
 import hashlib, json, os, subprocess, sys
 PROGRAM = {program!r}
 REAL = {real!r}
 LOG = {log!r}
 FORCE = {force!r}
+ROOT = {root!r}
 CAP = {cap!r}
+TREE_CAP = {tree_cap!r}
+OVERSIZE = {oversize!r}
+OUTSIDE = {outside!r}
 
 
 def blob(data):
@@ -953,8 +1066,14 @@ def tools_tree(cwd):
                 tree[rel] = "link:" + blob(os.fsencode(os.readlink(p)))
             else:
                 with open(p, "rb") as f:
-                    tree[rel] = blob(f.read())
+                    data = f.read(TREE_CAP + 1)
+                tree[rel] = OVERSIZE if len(data) > TREE_CAP else blob(data)
     return tree
+
+
+def where(d):
+    rel = os.path.relpath(d, ROOT)
+    return OUTSIDE if rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel
 
 
 cwd = os.getcwd()
@@ -971,27 +1090,35 @@ while True:
     sys.stdout.buffer.write(chunk)
     sys.stdout.flush()
 status = p.wait()
+forced = FORCE is not None and [PROGRAM, sys.argv[1:]] == FORCE[:2]
+if forced and FORCE[3] is not None:
+    rel, nth = FORCE[3]
+    with open(LOG, encoding="utf-8", errors="replace") as f:
+        before = [json.loads(ln) for ln in f if ln.strip()]
+    same = [c for c in before if [c["program"], c["argv"]] == FORCE[:2]
+            and where(c["cwd"]) == rel]
+    forced = where(cwd) == rel and len(same) == nth
 with open(LOG, "a", encoding="utf-8") as f:
     f.write(json.dumps({{"program": PROGRAM, "argv": sys.argv[1:], "cwd": cwd, "tools": tree,
                         "status": status, "output": kept.decode("utf-8", errors="replace"),
                         "truncated": size > CAP}}, ensure_ascii=False) + "\n")
-if FORCE is not None and [PROGRAM, sys.argv[1:]] == FORCE[:2]:
+if forced:
     sys.exit(FORCE[2])
 sys.exit(status)
 '''
 
 
-def recording_env(scratch, env, programs, force=None):
+def recording_env(scratch, env, programs, root, force=None):
     """An environment whose programs (python3, make) record each invocation,
     and the log they write."""
     bindir, log = scratch / "shim-bin", scratch / "invocations.jsonl"
     bindir.mkdir()
     log.write_text("")
-    write_shims(bindir, log, env, programs, force)
+    write_shims(bindir, log, env, programs, force, root)
     return dict(env, PATH=f"{bindir}{os.pathsep}{env.get('PATH', '')}"), log
 
 
-def write_shims(bindir, log, env, programs, force):
+def write_shims(bindir, log, env, programs, force, root):
     """(Re)write the recording programs in bindir; force as in SHIM."""
     for prog in programs:
         real = sys.executable if prog == "python3" else shutil.which(prog, path=env.get("PATH", ""))
@@ -999,7 +1126,9 @@ def write_shims(bindir, log, env, programs, force):
             raise CaseError(f"no {prog} on PATH for the workflow's steps")
         shim = bindir / prog
         shim.write_text(SHIM.format(python=sys.executable, program=prog, real=real, log=str(log),
-                                    force=force, cap=MAX_RECORD_OUTPUT_BYTES), encoding="utf-8")
+                                    force=force, root=str(root), cap=MAX_RECORD_OUTPUT_BYTES,
+                                    tree_cap=MAX_TREE_FILE_BYTES, oversize=OVERSIZE, outside=OUTSIDE),
+                        encoding="utf-8")
         shim.chmod(0o755)
 
 
@@ -1082,6 +1211,10 @@ def read_log(log):
                     isinstance(c[k], t) for k, t in RECORD_KEYS.items()):
                 raise CaseError(f"invocation log record {len(calls) + 1} is not one the recording "
                                 "programs write; something else wrote to the log")
+            big = sorted(p for p, v in c["tools"].items() if v == OVERSIZE)
+            if big:
+                raise CaseError(f"tree file {', '.join(big)} is over the size limit of {MAX_TREE_FILE_BYTES} "
+                                "bytes; the self-test fails the case")
             calls.append(c)
     return calls
 
@@ -1101,7 +1234,7 @@ def decision_run(case, cwd, env, scratch, steps, at, force=None, upto=None):
     title step, as (index, status, output, the python3 invocations it made),
     in order."""
     ctx = event_context(case)
-    env, log = recording_env(scratch, env, ("python3",), force)
+    env, log = recording_env(scratch, env, ("python3",), cwd, force)
     title = steps[at]
     status, output = run_step(title, ctx, cwd, env, scratch)
     if status != 0:
@@ -1232,6 +1365,7 @@ def read_workflow(case, cwd):
     every check that the title step runs, as emulated, for this case's pull
     request."""
     text = workflow_text(inside(cwd, WORKFLOW, "reading the workflow"))
+    check_whitespace(text)
     workflow_keys(text)
     runs_for_pull_request_into_main(text)
     job, steps = workflow_steps(text)
@@ -1247,6 +1381,7 @@ def read_workflow(case, cwd):
     at = names.index(TITLE_STEP)
     title = steps[at]
     runnable(title, f"step {TITLE_STEP!r}")
+    checkout_refs(steps)
     earlier_steps(steps, at)
     # Only a checkout comes before the title step, and it sets no output,
     # so the title step's condition sees only the event; one that would not
@@ -1272,12 +1407,25 @@ def git_blob_id(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
+def tree_file_id(path, rel):
+    """The git blob id of a regular file of the tree. Its size is checked
+    before it is read, and no more than the limit is ever read."""
+    size = os.lstat(path).st_size
+    if size <= MAX_TREE_FILE_BYTES:
+        with open(path, "rb") as f:
+            data = f.read(MAX_TREE_FILE_BYTES + 1)
+        size = len(data)
+    if size > MAX_TREE_FILE_BYTES:
+        raise oversize_file(rel, size)
+    return git_blob_id(data)
+
+
 def worktree_entries(cwd):
     """Every file of the working tree but .git: {path: (git mode, blob id)},
     a link as mode 120000 and the blob id of its target, anything that is
     neither a file nor a link as mode "other"."""
     entries = {}
-    for d, dirs, files in os.walk(cwd):
+    for d, dirs, files in os.walk(cwd, onerror=unlistable):
         if pathlib.Path(d) == cwd and ".git" in dirs:
             dirs.remove(".git")
         links = [x for x in dirs if os.path.islink(os.path.join(d, x))]
@@ -1289,9 +1437,7 @@ def worktree_entries(cwd):
             if stat.S_ISLNK(st.st_mode):
                 entries[rel] = ("120000", git_blob_id(os.fsencode(os.readlink(p))))
             elif stat.S_ISREG(st.st_mode):
-                with open(p, "rb") as f:
-                    data = f.read()
-                entries[rel] = ("100755" if st.st_mode & stat.S_IXUSR else "100644", git_blob_id(data))
+                entries[rel] = ("100755" if st.st_mode & stat.S_IXUSR else "100644", tree_file_id(p, rel))
             else:
                 entries[rel] = ("other", "")
     return entries
@@ -1385,17 +1531,36 @@ def shown(argv):
     return " ".join("python3" if a == sys.executable else a for a in argv)
 
 
-def gate_rejection(status, output, calls, counterfactual):
-    """Raise unless Gate's non-zero exit is the rejection of a command it
-    ran: the last recorded invocation that failed printed something, every
-    line it printed is in Gate's output, and Gate exits FORCED_STATUS when
-    that invocation is forced to (counterfactual(call) returns Gate's status
-    then)."""
-    failing = [c for c in calls if c["status"] != 0]
+# Every directory outside the checkout counts as this one: a temporary
+# directory has another name in each copy.
+OUTSIDE = "(outside the checkout)"
+
+
+def where(cwd, root):
+    """The directory of an invocation, comparable between copies."""
+    rel = os.path.relpath(cwd, root)
+    return OUTSIDE if rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel
+
+
+def same_invocation(a, b, root):
+    return all(a[k] == b[k] for k in ("program", "argv")) and where(a["cwd"], root) == where(b["cwd"], root)
+
+
+def gate_rejection(status, output, calls, counterfactual, earlier, root):
+    """The invocation whose rejection Gate's non-zero exit is. Raises unless
+    there is one: the last recorded invocation that failed printed something,
+    every line it printed is in Gate's output, Gate exits FORCED_STATUS when
+    that one invocation is forced to, and, forced to exit 0, Gate passes or a
+    later invocation fails with the status Gate exits with. earlier are the
+    invocations recorded before Gate started. counterfactual(call, nth, forced)
+    returns (Gate's status, the invocations Gate made, the forced one's index
+    among them, or None) with the nth such invocation forced."""
+    failing = [i for i, c in enumerate(calls) if c["status"] != 0]
     if not failing:
         raise CaseError(f"the Gate step exited {status}, but every command it ran ({len(calls)} recorded) "
                         "passed; that rejection is not a check's")
-    call = failing[-1]
+    at = failing[-1]
+    call = calls[at]
     what = f"{call['program']} {' '.join(call['argv'])}"
     diag = [ln for ln in output_lines(whole_output(call)) if ln.strip()]
     if not diag:
@@ -1405,10 +1570,21 @@ def gate_rejection(status, output, calls, counterfactual):
     if hidden:
         raise CaseError(f"{what} printed lines the Gate step did not print (is its output redirected?): "
                         + "; ".join(hidden[:5]))
-    cf = counterfactual(call)
+    nth = sum(same_invocation(c, call, root) for c in [*earlier, *calls[:at]])
+    cf, _calls, i = counterfactual(call, nth, FORCED_STATUS)
+    if i is None:
+        raise CaseError(f"{what} did not run again when forced to exit {FORCED_STATUS}; "
+                        "Gate's rejection cannot be judged")
     if cf != FORCED_STATUS:
         raise CaseError(f"the Gate step exits {cf} when {what} exits {FORCED_STATUS}; "
                         f"Gate's exit {status} is not that command's rejection")
+    cf, cf_calls, i = counterfactual(call, nth, 0)
+    if i is None:
+        raise CaseError(f"{what} did not run again when forced to exit 0; Gate's rejection cannot be judged")
+    if cf != 0 and not any(c["status"] == cf for c in cf_calls[i + 1:]):
+        raise CaseError(f"the Gate step still fails (exit {cf}) when {what} exits 0, and no later command "
+                        f"failed with that status; Gate's exit {status} is not that command's rejection")
+    return call
 
 
 def reach_gate(case, cwd, base, env, scratch, task):
@@ -1428,7 +1604,7 @@ def reach_gate(case, cwd, base, env, scratch, task):
     # with BASE's gate files in place of the change's when the role says so.
     want = {p: v for p, v in worktree_entries(cwd).items() if not under(p, restored)}
     want.update(tree_at(cwd, env, base, restored))
-    wenv, log = recording_env(scratch, env, ("python3", "make"))
+    wenv, log = recording_env(scratch, env, ("python3", "make"), cwd)
     ctx = event_context(case)
     title = steps[at]
     status, output = run_step(title, ctx, cwd, wenv, scratch)
@@ -1454,6 +1630,7 @@ def reach_gate(case, cwd, base, env, scratch, task):
         raise CaseError(f"step {GATE_STEP!r} does not run (if: {g.get('if')}) for {case['title']!r}; "
                         "the workflow never reached Gate")
     runnable(g, f"step {GATE_STEP!r}")
+    read_log(log)  # an oversized file under tools/ at any earlier invocation
     check_gate_tree(want, worktree_entries(cwd), restored, role)
     return text, steps, gate, ctx, wenv, log, role
 
@@ -1462,12 +1639,15 @@ def run_gate_step(steps, gate, ctx, cwd, wenv, log, scratch):
     """Run the Gate step: (status, output, the invocations it made)."""
     seen = len(read_log(log))
     status, output = run_step(steps[gate], ctx, cwd, wenv, scratch)
-    return status, output, read_log(log)[seen:]
+    calls = read_log(log)
+    return status, output, calls[seen:], calls[:seen]
 
 
 def task_workflow(case, cwd, base, env, scratch, task, fresh=None, stop_at_gate=False):
     """The verdict of a task case, (status, output), after the workflow has
-    reached Gate in this copy: the Gate step's own, for stage gate; the
+    reached Gate in this copy: for stage gate, the Gate step's status, with
+    its output when it passes and, for an expected rejection, the output of
+    the command whose failure it propagated, which alone is judged; the
     sub-stage's, run directly in the same tree, otherwise. With
     stop_at_gate, stop when Gate would start (and, for a sub-stage, before
     running its command) and return a description of how it got there."""
@@ -1482,27 +1662,40 @@ def task_workflow(case, cwd, base, env, scratch, task, fresh=None, stop_at_gate=
         return status, decode(out)
     if stop_at_gate:
         return how
-    status, output, calls = run_gate_step(steps, gate, ctx, cwd, wenv, log, scratch)
+    status, output, calls, earlier = run_gate_step(steps, gate, ctx, cwd, wenv, log, scratch)
     if status == 0 or case["expect"]["outcome"] != "reject":
         return status, output
 
-    def counterfactual(call):
-        # A fresh copy of the same case, the workflow as read above, and the
-        # failing invocation forced to exit FORCED_STATUS: Gate's status.
-        cf_scratch = scratch / "counterfactual"
+    def counterfactual(call, nth, forced):
+        # A fresh copy of the same case, the workflow as read above, and that
+        # one failing invocation forced to exit `forced`.
+        cf_scratch = scratch / f"counterfactual-{forced}"
         cf_scratch.mkdir()
         cf_cwd, cf_base = fresh(cf_scratch)
         if cf_base != base:
             raise CaseError("the counterfactual copy has another BASE")
         inside(cf_cwd, WORKFLOW, "writing the workflow").write_text(text, encoding="utf-8")
         _t, cf_steps, cf_gate, cf_ctx, cf_env, cf_log, _r = reach_gate(case, cf_cwd, base, env, cf_scratch, task)
+        rel = where(call["cwd"], cwd)
         write_shims(cf_scratch / "shim-bin", cf_log, env, ("python3", "make"),
-                    [call["program"], call["argv"], FORCED_STATUS])
-        cf_status, _o, _c = run_gate_step(cf_steps, cf_gate, cf_ctx, cf_cwd, cf_env, cf_log, cf_scratch)
-        return cf_status
+                    [call["program"], call["argv"], forced, [rel, nth]], cf_cwd)
+        cf_status, _o, cf_calls, cf_earlier = run_gate_step(cf_steps, cf_gate, cf_ctx, cf_cwd, cf_env,
+                                                            cf_log, cf_scratch)
 
-    gate_rejection(status, output, calls, counterfactual)
-    return status, output
+        def like(c):
+            return ([c["program"], c["argv"]] == [call["program"], call["argv"]]
+                    and where(c["cwd"], cf_cwd) == rel)
+        seen, index = sum(map(like, cf_earlier)), None
+        for i, c in enumerate(cf_calls):
+            if like(c):
+                if seen == nth:
+                    index = i
+                    break
+                seen += 1
+        return cf_status, cf_calls, index
+
+    call = gate_rejection(status, output, calls, counterfactual, earlier, cwd)
+    return status, whole_output(call)
 
 
 def stage_workflow(case, cwd, base, env, scratch, decision, fresh=None):
@@ -1520,7 +1713,7 @@ def stage_workflow(case, cwd, base, env, scratch, decision, fresh=None):
         if cf_base != base:
             raise CaseError("the counterfactual copy has another BASE")
         inside(cf_cwd, WORKFLOW, "writing the workflow").write_text(text, encoding="utf-8")
-        cf = decision_run(case, cf_cwd, env, cf_scratch, steps, at, force=["python3", argv, 0], upto=k)
+        cf = decision_run(case, cf_cwd, env, cf_scratch, steps, at, force=["python3", argv, 0, None], upto=k)
         if cf[-1][0] != k:
             raise CaseError(f"{step_name(steps, k)} did not run when the base checker exited 0")
         return cf[-1][1]
@@ -1580,13 +1773,16 @@ def judge(case, status, output):
         problems.append("the step accepted the change (exit 0); expected a rejection")
     if e["outcome"] == "accept" and status != 0:
         problems.append(f"the step rejected the change (exit {status}); expected it to pass")
+    # For a rejected whole gate, output is the failing command's alone.
+    whose = (" (only what the command whose failure Gate propagates printed counts)"
+             if e["stage"] == "gate" and e["outcome"] == "reject" and status != 0 else "")
     for ln in e["lines"]:
         if ln not in printed:
-            problems.append(f"missing line: {ln}")
+            problems.append(f"missing line: {ln}{whose}")
     evs = events_in(output)
     for want in e.get("events", []):
         if not any(event_matches(want, ev) for ev in evs):
-            problems.append(f"missing go test event: {json.dumps(want, sort_keys=True)}")
+            problems.append(f"missing go test event: {json.dumps(want, sort_keys=True)}{whose}")
     return problems
 
 
@@ -1613,6 +1809,7 @@ def run_case(case, files, workdir, env, alter=None, stop_at_gate=False):
     cwd, base = prepare(case, files, scratch, env)
     if alter:
         alter(cwd)
+    check_tree_sizes(cwd)
     m = re.match(r"(T-[0-9]{3}): ", case["title"])
     task = m.group(1) if m else None
     check_pre(case, cwd, base, task, env)
@@ -1622,6 +1819,7 @@ def run_case(case, files, workdir, env, alter=None, stop_at_gate=False):
         got = prepare(case, files, d, env)
         if alter:
             alter(got[0])
+        check_tree_sizes(got[0])
         return got
     if case["expect"]["stage"] in TASK_STAGES:
         if not task:
@@ -1632,6 +1830,7 @@ def run_case(case, files, workdir, env, alter=None, stop_at_gate=False):
     elif stop_at_gate:
         raise CaseError(f"case {case['name']} is not judged by a task stage; it has no Gate step")
     status, output = run_stage(case, cwd, base, task, env, scratch, fresh)
+    check_tree_sizes(cwd)  # what the steps and the judged command left there
     problems = judge(case, status, output)
     pending = case["expect"].get("pending")
     if not problems:
@@ -1639,7 +1838,21 @@ def run_case(case, files, workdir, env, alter=None, stop_at_gate=False):
         return "PASS", f"{case['expect']['stage']} {case['expect']['outcome']}s, as expected{note}"
     if pending and status == 0:
         return "PENDING", f"not checked yet; owner {pending}; the {case['expect']['stage']} step accepts it today"
-    return "FAIL", "\n  ".join(problems) + f"\n  output of the {case['expect']['stage']} step:\n" + tail(output)
+    judged = ("the command whose failure Gate propagated"
+              if case["expect"]["stage"] == "gate" and case["expect"]["outcome"] == "reject" and status != 0
+              else f"the {case['expect']['stage']} step")
+    return "FAIL", "\n  ".join(problems) + f"\n  output of {judged}:\n" + tail(output)
+
+
+def remove_tree(path):
+    """Delete a scratch tree, directories a step made unlistable included.
+    Links are not followed."""
+    for d, dirs, _files in os.walk(path):
+        for name in dirs:
+            p = os.path.join(d, name)
+            if not os.path.islink(p):
+                os.chmod(p, os.lstat(p).st_mode | stat.S_IRWXU)
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def main(argv):
@@ -1682,7 +1895,7 @@ def main(argv):
         if args.keep:
             print(f"gate-selftest: scratch copies kept in {workdir}")
         else:
-            shutil.rmtree(workdir, ignore_errors=True)
+            remove_tree(workdir)
     print(f"gate-selftest: {len(cases)} of {total} case(s): {counts['PASS']} pass, "
           f"{counts['PENDING']} pending, {counts['FAIL']} fail")
     if counts["PENDING"]:
