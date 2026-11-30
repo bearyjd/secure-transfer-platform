@@ -220,10 +220,11 @@ pinned image.
 The budget relies on fakes running with the `GORACE` of section 2.2. Under the
 race detector's defaults each run that exits with status 0 waits one second: a
 pass of the 49 builds and 490 runs, which paid that wait, took about 505
-seconds, against about 16 with those settings. A run that exits with status 3,
-as a refusal does, does not wait, so what a real suite would lose without the
-setting depends on how many of its runs exit 0. A test process that builds each
-fake once and reuses it stays further inside the budget.
+seconds, against about 16 with the settings of section 2.2. A run that exits
+with status 3, as a refusal does, does not wait, so what a real suite would lose
+without `atexit_sleep_ms=0` depends on how many of its runs exit 0. A test
+process that builds each fake once and reuses it stays further inside the
+budget.
 
 ## 3. Authorization check program
 
