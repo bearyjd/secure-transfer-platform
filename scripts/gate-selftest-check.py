@@ -351,6 +351,9 @@ def first_tracked(prefix):
     return files[0]
 
 
+# The title step's refusal of a fourth digit; without it the step reads
+# "T-0600" as T-060.
+TITLE_ID_END = "grep -E '^T-[0-9]{3}([^0-9]|$)' | "
 # The runner module, once main() has loaded it.
 RUNNER = []
 CLAPET_FILE = first_tracked("clapet")
@@ -361,6 +364,9 @@ CLAPET_FILE = first_tracked("clapet")
 CHECKS = [
     ("control: decision case unbroken", "decision-touches-gate", None, "PASS", ""),
     ("control: title case unbroken", "title-missing", None, "PASS", ""),
+    ("control: over-long task id rejected", "title-overlong-id", None, "PASS", ""),
+    ("title step reads an over-long task id as its first three digits",
+     "title-overlong-id", workflow_edit(TITLE_ID_END, ""), "FAIL", "the step accepted the change"),
     ("decision step swallows the checker's status",
      "decision-touches-gate",
      decision_step('          git restore --source="$BASE" --staged --worktree -- tools\n'
