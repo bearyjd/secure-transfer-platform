@@ -66,11 +66,7 @@ func TestTransferStatus(t *testing.T) {
 				if err != nil || got != c.want {
 					t.Errorf("got %q, %v; want %q", got, err, c.want)
 				}
-				other := cds.RouteHigh
-				if route == cds.RouteHigh {
-					other = cds.RouteLow
-				}
-				got, err = cds.TransferStatus(in.spool, other, transferID(1))
+				got, err = cds.TransferStatus(in.spool, otherRoute(route), transferID(1))
 				if err != nil || got != cds.StatusUnknown {
 					t.Errorf("the other route: %q, %v", got, err)
 				}
@@ -152,6 +148,21 @@ func TestTransferStatusRefuses(t *testing.T) {
 		}
 		wantRefusal(t, err, c.code)
 	}
+}
+
+// status reads the route's own flow directory, also when the other route's name
+// leads there: AT-12 asks for that answer. Submit refuses such a spool.
+func TestTransferStatusWhenTheOtherNameLeadsToTheFlow(t *testing.T) {
+	in := newIngress(t)
+	must(t, os.Rename(in.flow(cds.RouteLow), filepath.Join(in.root, "aside")),
+		os.Symlink("route-high", in.flow(cds.RouteLow)))
+	write(t, in.flow(cds.RouteHigh, transferID(1)+".pkg"), []byte("waiting"))
+	got, err := cds.TransferStatus(in.spool, cds.RouteHigh, transferID(1))
+	if err != nil || got != cds.StatusPending {
+		t.Errorf("got %q, %v; want %q", got, err, cds.StatusPending)
+	}
+	_, err = cds.Submit(in.submission(t, cds.RouteHigh, 2, content(2, 10)))
+	wantRefusal(t, err, cds.CodeFlowUnavailable)
 }
 
 // A directory of the flow that cannot be read through is a fault, never an

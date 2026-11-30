@@ -35,6 +35,14 @@ func (r Route) flow() (string, bool) {
 	}
 }
 
+// other returns the route that r, one of the two, is not.
+func (r Route) other() Route {
+	if r == RouteHigh {
+		return RouteLow
+	}
+	return RouteHigh
+}
+
 // ParseRoute accepts exactly "HIGH" or "LOW". Anything else is refused with
 // BAD_ROUTE: nothing is trimmed, folded or guessed.
 func ParseRoute(text string) (Route, error) {

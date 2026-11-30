@@ -144,6 +144,14 @@ func (in ingress) flow(route cds.Route, names ...string) string {
 	return filepath.Join(append([]string{in.spool, flows[route]}, names...)...)
 }
 
+// otherRoute is the route that was not asked for.
+func otherRoute(route cds.Route) cds.Route {
+	if route == cds.RouteHigh {
+		return cds.RouteLow
+	}
+	return cds.RouteHigh
+}
+
 // submission writes a package file and returns the submission that is right for
 // it.
 func (in ingress) submission(t testing.TB, route cds.Route, n int, data []byte) cds.Submission {
