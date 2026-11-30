@@ -1,0 +1,57 @@
+# CONTROL: what an installation consists of. An example for a person to read.
+#
+# NOTHING READS THIS FILE. cmd/control takes no YAML and no environment
+# variables: only the flags below, whose files it reads. Its configuration is
+# the appliance's record 10, in the binary encoding of docs/PROTOCOL.md; no
+# tool in this repository writes one from this text yet.
+#
+# Synthetic data only. Every value here is a placeholder. Never put a key, or
+# anything real, in this file: development keys are generated at test time, and
+# how production keys are made, stored and rotated is open (D-19).
+#
+# NOT YET USABLE: this build cannot issue (docs/requests/T-060.md).
+
+# --appliance <file>: record 10.
+appliance_record:
+  appliance_id: control-01
+  role: CONTROL
+  # development, test or production. A production appliance refuses --now, and
+  # label draws nothing for it (D-13 is open).
+  environment: development
+  max_package_size: 67108864 # D-08, provisional; CONTROL does not use it
+  keys:
+    # The public half of --signing-key must be listed here.
+    - purpose: authorization-signing
+      alg: ed25519
+      public_key: "<32 bytes>"
+      kid: "<first 16 bytes of SHA-256 of the public key>"
+  trusted:
+    # For receipts, which sync and status will use.
+    - appliance_id: high-drop-01
+      purpose: receipt-signing-high
+      alg: ed25519
+      public_key: "<32 bytes>"
+      kid: "<16 bytes>"
+    - appliance_id: low-drop-01
+      purpose: receipt-signing-low
+      alg: ed25519
+      public_key: "<32 bytes>"
+      kid: "<16 bytes>"
+
+# The flags of a run.
+commands:
+  issue:
+    appliance: /etc/stp/control/appliance.cbor
+    signing-key: /etc/stp/control/authorization-signing.seed # exactly 32 bytes
+    state: /var/lib/stp/control # an existing directory that CONTROL owns
+    route: HIGH # or LOW
+    valid-for: 3600 # seconds; no default
+    # One JSON object with who, what, when (seconds since 1970), where, why.
+    provenance: /run/stp/control/provenance.json
+    out: /run/stp/control/new.authorization # must not exist
+    operator: operator-01 # optional
+  label:
+    appliance: /etc/stp/control/appliance.cbor
+    state: /var/lib/stp/control
+    transfer-id: "<as issue printed it>"
+    out: /run/stp/control/label.png # must not exist; nothing is printed
