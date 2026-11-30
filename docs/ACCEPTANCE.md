@@ -996,6 +996,12 @@ check or promotion policy beyond the table is fixed here (D-13 is open).
 | AT-13 | Killed after the answer, restarted, sent again | the receipt is served; `DUPLICATE` |
 | AT-14 | A second, validly signed package with other bytes under a collected id | 409 `CONFLICT`; a `QUARANTINED` receipt; the first package, its receipt and its outbox entry unchanged |
 | AT-14 | Two different packages under a new id at once | exactly one `COLLECTED`; the other `CONFLICT` |
+| AT-14 | At each drop, packages of its route: one with a byte of the manifest's signature changed; one signed by a key that is not in `trusted`; one signed by a trusted `manifest-signing` key whose appliance is not the manifest's `source` | 422 `BAD_SIGNATURE`, `UNTRUSTED_KEY`, `ISSUER_MISMATCH`; no receipt, no outbox entry; a good package under that id is then `COLLECTED` |
+| AT-14 | At HIGH-DROP, a manifest signed by a key it trusts only as `promotion-signing`, and one by a key it trusts only as `receipt-signing-low`, each naming that key's appliance as `source` | 422 `UNTRUSTED_KEY`; no receipt; a good package under that id is then `COLLECTED` |
+| AT-14 | At each drop, a validly signed manifest with `route` `HIGH` and `recipients` `["HIGH", "LOW"]` | 422 `INCONSISTENT`; no receipt, no outbox entry; a good package under that id is then `COLLECTED` |
+| AT-14 | A good `HIGH` package sent to LOW-DROP; good `LOW` packages sent to HIGH-DROP by `/v1/ingest/direct`, one with `recipients` `["LOW"]` and one with `["HIGH", "LOW"]`; each sent twice | 422 `WRONG_ROUTE` both times; no receipt, no outbox entry; a package of the drop's route under that id is then `COLLECTED` |
+| AT-14 | At each drop, a package of the other route, and one of its own route over `max_package_size`, set below the ceiling, each with a ciphertext that does not match its manifest | 422 `INCONSISTENT`; no receipt, no outbox entry; a good package under that id is then `COLLECTED` |
+| AT-14 | At each drop, after a package is collected, others under its id: one with a changed signature, and a good one of the other route | 422 `BAD_SIGNATURE` and `WRONG_ROUTE`, not `CONFLICT`; no receipt for either; the first package's `COLLECTED` receipt and outbox entry are unchanged, and sent again it is `DUPLICATE` |
 | AT-14 | After a package is collected, a second one with other bytes under its id, a package under a new id, and both receipt requests, each tried by a client with no certificate; with a certificate `--client-ca` issued that has the gateway certificate's subject and is no role certificate; and with the role certificate that may ask, offering at most TLS 1.2 | no HTTP answer; receipts and outbox as before; the right certificates then get `CONFLICT`, `COLLECTED` and the receipts |
 | AT-14 | A receiver started with a `--gateway-cert` that its `--client-ca` did not issue, and one started with an expired `--gateway-cert` (also with a `--now` inside its validity); the client shows that very certificate | the receiver starts (section 5.3); no HTTP answer; no receipt; started again with a good certificate, it collects the package |
 | AT-27 | A package one byte over `max_package_size`, set below the ceiling | `PACKAGE_OVER_LIMIT`; no receipt, no outbox entry; one exactly at the limit is collected |
@@ -1007,9 +1013,17 @@ check or promotion policy beyond the table is fixed here (D-13 is open).
 | AT-27 | A truncated bundle sent whole as it is | `BAD_BUNDLE`; no HIGH receipt |
 | AT-27 | A good bundle whose package is over HIGH-DROP's `max_package_size` | `PACKAGE_OVER_LIMIT`; no HIGH receipt |
 
-No id is about who may connect. The last two AT-14 rows are placed there so that
-section 5.1 is judged at the receiver at all **(provisional**, requests/T-005.md,
-item 17**)**.
+In every row of this table, each receipt the test reads passes PROTOCOL.md's
+verification for record 7 with the receiver's receipt key and holds what section
+7.5 says for the package that was sent. A collected package has its `COLLECTED`
+receipt, and one answered `DUPLICATE` has a `DUPLICATE` receipt.
+
+No id is about who may connect, or about a receiver refusing a package for its
+manifest or its route. The last two AT-14 rows are placed there so that section
+5.1 is judged at the receiver at all **(provisional**, requests/T-005.md, item
+17**)**. The AT-14 rows that expect 422, and the paragraph above, are there so
+that steps 5 and 6 of section 7.4 and the receipts of section 7.5 are judged
+**(provisional**, requests/T-005.md, item 20**)**.
 
 The 403 rules of section 7.3 and the bundle refusals of steps 6 and 7 of
 section 7.7 belong to no L2 or L3 id (section 10).
@@ -1273,7 +1287,32 @@ reach it only as something HIGH-DROP serves.
   checks what it can see afterwards; review checks the hooks.
 - No L2 or L3 id judges the receiver's 403 rules (section 7.3), HIGH-DROP's
   bundle refusals (section 7.7, steps 6 and 7), or a gateway's size limit
-  (requests/T-005.md, "Gaps in the plan"). AT-20 and AT-21 are L4 and unproven.
+  (requests/T-005.md, "Gaps in the plan"). A HIGH-DROP that verifies no
+  signature in a bundle can pass every row listed. AT-20 and AT-21 are L4 and
+  unproven.
+- No row of sections 6.6, 7.8, 8.6 or 9.4 asks for the following either, so a
+  program that breaks one of them can pass every row. This list comes from
+  reading the checks against the rows and is not proven complete.
+  - Every program: the refusals of a whole run or a start for its
+    configuration, a test flag in `production` or a missing directory
+    (`CONFIG_INVALID`, `TEST_CLOCK_REFUSED`, `TEST_HOOK_REFUSED` and the
+    `UNAVAILABLE` codes of the directories), and the refusals of `issue`
+    (section 9.1).
+  - Gateway: `BAD_NAME`, `NOT_REGULAR`, `PACKAGE_EMPTY`, `UNTRUSTED_KEY`,
+    `ISSUER_MISMATCH` and `CONFLICT` at intake, duplicates, ignored temporary
+    names, and the 4096-byte limit on an answer.
+  - Receiver: steps 1 and 2 of sections 7.4 and 7.7, the bundle's ceiling
+    (section 7.7, step 3), a fault answered with a 5xx status, an outbox entry
+    repaired after a kill, and what HIGH-DROP does with a duplicate or
+    conflicting bundle.
+  - Promotion: eligibility steps 1, 2 and 6 to 8, ignored temporary names, a
+    package or receipt signed by a key it does not trust, a killed run, and the
+    4096-byte limit on an answer.
+  - CONTROL: that the other receipts of an answer are processed after a refused
+    one.
+- No row shows that a receiver keeps no byte of a package it refuses, since the
+  layout of its state directory is open. A test sees the receipts, the outbox and
+  that the id stays free; review checks the rest.
 - The TLS cases are the examples of sections 6.6, 7.8, 8.6 and 9.4. At a
   client: a server certificate other than the one given, and the given one with
   the wrong issuer, host or validity. At the receiver, under AT-14: no client
