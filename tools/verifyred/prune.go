@@ -143,9 +143,9 @@ func pruneSource(rel string, src []byte, errs []compileError) ([]byte, cut, erro
 					return nil, taken, cannotPrune{"an import cannot be taken out for this: " + e.String()}
 				}
 			}
-			// One spec of a group goes alone. A group of constants goes
-			// whole: taking one out would renumber the ones after it.
-			if spec != nil && d.Lparen.IsValid() && d.Tok != token.CONST {
+			// One spec of a group goes alone, so that what else the group
+			// declares stays, unless that would change the other specs.
+			if spec != nil && d.Lparen.IsValid() && (d.Tok != token.CONST || independent(d)) {
 				node, doc = spec, specDoc(spec)
 			}
 		default:
@@ -228,6 +228,29 @@ func specAt(tf *token.File, d *ast.GenDecl, e compileError, at int) ast.Spec {
 		return onLine[0]
 	}
 	return nil
+}
+
+// independent reports whether each constant of a group has its own values and
+// none counts with iota, so that taking one out changes no other.
+func independent(d *ast.GenDecl) bool {
+	for _, s := range d.Specs {
+		v, ok := s.(*ast.ValueSpec)
+		if !ok || len(v.Values) == 0 {
+			return false
+		}
+		for _, value := range v.Values {
+			counts := false
+			ast.Inspect(value, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				counts = counts || ok && id.Name == "iota"
+				return !counts
+			})
+			if counts {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func specDoc(s ast.Spec) *ast.CommentGroup {
