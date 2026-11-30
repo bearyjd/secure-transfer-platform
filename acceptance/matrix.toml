@@ -180,3 +180,17 @@ name = "CDS sender reports completion"
 expect = "Not treated as confirmed receipt"
 level = "L3"
 task = "T-100"
+
+[[test]]
+id = "AT-26"
+name = "SOURCE given an authorization or package that checks refuse"
+expect = "Rejected, nothing submitted"
+level = "L3"
+task = "T-050"
+
+[[test]]
+id = "AT-27"
+name = "Receiver given an oversized or incomplete package"
+expect = "Rejected, never marked complete"
+level = "L3"
+task = "T-080"
