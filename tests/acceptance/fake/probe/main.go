@@ -103,6 +103,10 @@ func run(args []string) int {
 		return child(rest[0])
 	case "describe": // describe: what the program was given
 		return describe(rest)
+	case "serve": // serve HOW: a service that says it is ready
+		return serve(rest[0])
+	case "crash": // crash HOW: a run that kills itself, or does not
+		return crash(rest[0])
 	default:
 		return 2
 	}
@@ -202,4 +206,89 @@ func describe(rest []string) int {
 		return 1
 	}
 	return say(0, string(line)+"\n")
+}
+
+// serve says it is ready and ends when it is told to, rightly or in the way
+// named.
+func serve(how string) int {
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
+	ready := `{"ready":true,"address":"x"}` + "\n"
+	switch how {
+	case "exit":
+		return say(3, `{"code":"CONFIG_INVALID"}`+"\n")
+	case "nothing":
+		return 3
+	case "silent":
+		wait()
+	case "false":
+		ready = `{"ready":false}` + "\n"
+	case "string":
+		ready = `{"ready":"true"}` + "\n"
+	case "nested":
+		ready = `{"a":{"ready":true}}` + "\n"
+	case "extra-member":
+		ready = `{ "address" : "x" , "ready" : true , "more" : 1 }` + "\n"
+	case "two-lines":
+		ready += "{}\n"
+	case "racy":
+		race()
+	}
+	if status := say(0, ready); status != 0 {
+		return status
+	}
+	if how == "ends" {
+		return 0
+	}
+	if how == "child" {
+		if status := child("detached"); status != 0 {
+			return status
+		}
+	}
+	<-term
+	switch how {
+	case "more":
+		return say(0, "{}\n")
+	case "status":
+		return 1
+	case "deaf":
+		wait()
+	case "writes":
+		if err := os.WriteFile("left-behind", []byte("x"), 0o600); err != nil {
+			return 1
+		}
+	}
+	return 0
+}
+
+// crash ends the run as a crash point does, or in the way named.
+func crash(how string) int {
+	switch how {
+	case "answers":
+		return say(0, "{}\n")
+	case "exits":
+		return 137
+	case "speaks":
+		if status := say(0, "{}\n"); status != 0 {
+			return status
+		}
+	case "writes":
+		if err := os.WriteFile("left-behind", []byte("x"), 0o600); err != nil {
+			return 1
+		}
+	case "terminates":
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			return 1
+		}
+		wait()
+	case "racy":
+		race()
+	case "hangs":
+		wait()
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
+		return 1
+	}
+	wait()
+	return 1
 }
