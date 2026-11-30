@@ -1,0 +1,25 @@
+diff --git a/internal/printer/selftestprint/retry_test.go b/internal/printer/selftestprint/retry_test.go
+new file mode 100644
+index 0000000..5610788
+--- /dev/null
++++ b/internal/printer/selftestprint/retry_test.go
+@@ -0,0 +1,19 @@
++package selftestprint
++
++import (
++	"strconv"
++	"testing"
++)
++
++// The parse is tried again until it succeeds: a retry.
++func TestJobNumber(t *testing.T) {
++	var err error
++	for range 3 {
++		if _, err = strconv.Atoi("000042"); err == nil {
++			break
++		}
++	}
++	if err != nil {
++		t.Fatalf("job number: %v", err)
++	}
++}

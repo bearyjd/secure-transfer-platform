@@ -13,6 +13,7 @@
 /docs/adr/                @bearyjd
 /docs/requests/           @bearyjd
 /docs/PROCESS.md          @bearyjd
+/docs/ACCEPTANCE.md       @bearyjd
 /docs/PROTOCOL.md         @bearyjd
 /docs/THREAT-MODEL.md     @bearyjd
 /renovate.json            @bearyjd
