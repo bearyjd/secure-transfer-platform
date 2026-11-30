@@ -20,11 +20,12 @@
 // fuzz: every exported function that the change adds or changes, and that
 // takes input that can come from outside, must be called by a fuzz target of
 // its package: inside the function given to (*testing.F).Fuzz, or in a
-// function or variable of the package's test files that it uses (fuzz.go,
-// signature.go). So must a function whose fuzz target the change took away.
-// Every exported name counts, in package main and on unexported types too,
-// and so does a package variable of a function type. This check reads source
-// and types; it runs none of the change's tests.
+// function of the package's test files that it uses, or in what a variable
+// there that holds functions is given (fuzz.go, signature.go). So must a
+// function whose fuzz target the change took away. Every exported name counts,
+// in package main and on unexported types too, and so does a package variable
+// of a function type. This check reads source and types; it runs none of the
+// change's tests.
 //
 // The checks read source and run tests. They do not prove that a test is
 // honest. They are known not to see:

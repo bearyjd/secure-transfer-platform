@@ -307,8 +307,32 @@ func (t *testCode) collect(c *checked) {
 	}
 }
 
-// follow visits every piece of test code that roots reach: each root, and
-// what the functions and variables named in it declare or are given.
+// holdsFunctions reports whether a value of t is a function, or a list or map
+// of functions.
+func holdsFunctions(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Signature:
+		return true
+	case *types.Slice:
+		return isFunction(u.Elem())
+	case *types.Array:
+		return isFunction(u.Elem())
+	case *types.Map:
+		return isFunction(u.Elem())
+	}
+	return false
+}
+
+func isFunction(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
+}
+
+// follow visits every piece of test code that roots reach: each root, what the
+// functions named in it declare, and what the variables named in it that hold
+// functions are given. A variable that holds anything else is not followed: the
+// call that made a value, once, outside the fuzzed function, is not a call the
+// fuzzing makes.
 func (t *testCode) follow(roots []reached, visit func(ast.Node, *types.Info)) {
 	seen := map[ast.Node]bool{}
 	for len(roots) > 0 {
@@ -325,6 +349,9 @@ func (t *testCode) follow(roots []reached, visit func(ast.Node, *types.Info)) {
 			visit(n, r.info)
 			if id, ok := n.(*ast.Ident); ok {
 				obj := r.info.Uses[id]
+				if v, ok := obj.(*types.Var); ok && !holdsFunctions(v.Type()) {
+					return true
+				}
 				if name := objectName(obj); name != "" {
 					roots = append(roots, t.named[name]...)
 				} else if obj != nil {

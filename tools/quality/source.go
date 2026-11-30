@@ -120,6 +120,9 @@ func readCapped(name string, limit int64) (data []byte, err error) {
 // tree is the Go files of one copy of the repository.
 type tree struct {
 	root string
+	// module is the module's path, as the go.mod at the root writes it, or ""
+	// if no line of it reads as one.
+	module string
 	// files holds every .go file, by its slash-separated path from the root.
 	files map[string]goFile
 }
@@ -183,6 +186,11 @@ func readTree(root string) (tree, error) {
 	if !modules["."] {
 		return t, fmt.Errorf("%s has no go.mod", root)
 	}
+	goModFile, err := readCapped(filepath.Join(root, "go.mod"), maxSource)
+	if err != nil {
+		return t, err
+	}
+	t.module = modulePath(goModFile)
 	ctx := buildContext()
 	for _, rel := range names {
 		src, err := readCapped(filepath.Join(root, filepath.FromSlash(rel)), maxSource)
@@ -200,6 +208,26 @@ func readTree(root string) (tree, error) {
 		t.files[rel] = f
 	}
 	return t, nil
+}
+
+var moduleLine = regexp.MustCompile(`(?m)^module[ \t]+"?([^"( \t\r\n]+)"?[ \t]*(?://.*)?\r?$`)
+
+// modulePath is the path a go.mod names its module by, or "".
+func modulePath(goModFile []byte) string {
+	m := moduleLine.FindSubmatch(goModFile)
+	if m == nil {
+		return ""
+	}
+	return string(m[1])
+}
+
+// packagePath is the import path of the package in dir, or "" if the tree
+// does not say.
+func (t tree) packagePath(dir string) string {
+	if t.module == "" {
+		return ""
+	}
+	return path.Join(t.module, dir)
 }
 
 // outside says why the go command leaves the file rel out of the packages of

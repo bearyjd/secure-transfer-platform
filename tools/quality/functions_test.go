@@ -113,11 +113,24 @@ func FuzzDeclarations(f *testing.F) {
 }
 
 func TestFuzzNamesFollowsTheTestFiles(t *testing.T) {
-	got := fuzzNames(map[string]string{
+	got := fuzzNames("example.test/m/a", map[string]string{
 		"a/a_test.go": `package a
 
+import (
+	"bytes"
+	"testing"
+
+	other "example.test/m/b"
+	tested "example.test/m/a"
+	"example.test/m/c/a"
+)
+
 func FuzzA(f *testing.F) {
+	f.Add([]byte("x"))
 	f.Fuzz(func(t *testing.T, b []byte) {
+		t.Errorf("x", bytes.Equal(b, b), other.Elsewhere(b))
+		tested.FromTested(b)
+		a.FromSameSuffix(b)
 		check(t, b)
 		pkg.Qualified(b)
 		Generic[int](b)
@@ -146,13 +159,17 @@ func (w wrapper) apply(b []byte) { FromMethod(b) }
 	})
 	for _, name := range []string{
 		"check", "Qualified", "Generic", "Generic2", "Parenthesised", "Handed", "Method", "table", "Deep",
-		"apply", "FromVariable", "FromMethod",
+		"apply", "FromVariable", "FromMethod", "FromTested",
 	} {
 		if !got[name] {
 			t.Errorf("%s is not among %v", name, slices.Sorted(maps.Keys(got)))
 		}
 	}
-	for _, name := range []string{"Ignored", "AlsoIgnored", "TestNotATarget"} {
+	// Methods of testing's values and functions of other packages are not the
+	// package's.
+	for _, name := range []string{
+		"Ignored", "AlsoIgnored", "TestNotATarget", "Add", "Errorf", "Equal", "Elsewhere", "FromSameSuffix",
+	} {
 		if got[name] {
 			t.Errorf("%s is no fuzz target's", name)
 		}

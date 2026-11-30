@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -170,29 +171,109 @@ func (t tree) testFiles(dir string) map[string]string {
 	return found
 }
 
-// fuzzNames is every name that the fuzz targets of a directory call or hand
-// on, in their own bodies or in what they reach in the directory's test files.
-// It goes by names alone, so it can only name more than they truly call.
-func fuzzNames(files map[string]string) map[string]bool {
-	declared := map[string][]ast.Node{}
-	var targets []ast.Node
+// testDeclaration is a declaration of a test file, with the names its file's
+// imports go by.
+type testDeclaration struct {
+	node    ast.Node
+	imports map[string]string
+}
+
+// importNames maps the name each import of a file is likely written as to its
+// path. An import under a name this cannot tell is left out.
+func importNames(f *ast.File) map[string]string {
+	names := map[string]string{}
+	for _, spec := range f.Imports {
+		p, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		name := path.Base(p)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		names[name] = p
+	}
+	return names
+}
+
+// testingNames is the names of the parameters in node that take one of
+// testing's values, such as the f of a fuzz target.
+func testingNames(node ast.Node) map[string]bool {
+	names := map[string]bool{}
+	ast.Inspect(node, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncType)
+		if !ok {
+			return true
+		}
+		for _, field := range fn.Params.List {
+			t := field.Type
+			if star, ok := t.(*ast.StarExpr); ok {
+				t = star.X
+			}
+			if s, ok := t.(*ast.SelectorExpr); ok {
+				if x, ok := s.X.(*ast.Ident); ok && x.Name == "testing" {
+					for _, name := range field.Names {
+						names[name.Name] = true
+					}
+				}
+			}
+		}
+		return true
+	})
+	return names
+}
+
+// calledName is the name an expression calls or hands on, if it could be one
+// of the package imported as own: not a method of a testing value, such as
+// f.Add, and not a function of another package, such as bytes.Equal. With own
+// unknown, "", every package's counts.
+func calledName(e ast.Expr, own string, imports map[string]string, testingValues map[string]bool) string {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.IndexExpr:
+		return calledName(e.X, own, imports, testingValues)
+	case *ast.IndexListExpr:
+		return calledName(e.X, own, imports, testingValues)
+	case *ast.SelectorExpr:
+		if x, ok := e.X.(*ast.Ident); ok {
+			if testingValues[x.Name] {
+				return ""
+			}
+			if p, ok := imports[x.Name]; ok && own != "" && p != own {
+				return ""
+			}
+		}
+		return e.Sel.Name
+	}
+	return ""
+}
+
+// fuzzNames is every name that the fuzz targets among a directory's test files
+// call or hand on, in their own bodies or in what they reach in those files.
+// own is the import path of the directory's package, or "". It goes by names
+// alone, so it can name more than they truly call.
+func fuzzNames(own string, files map[string]string) map[string]bool {
+	declared := map[string][]testDeclaration{}
+	var targets []testDeclaration
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		f, err := parser.ParseFile(token.NewFileSet(), name, files[name], parser.SkipObjectResolution)
 		if err != nil {
 			continue
 		}
+		imports := importNames(f)
 		for _, d := range f.Decls {
 			switch d := d.(type) {
 			case *ast.FuncDecl:
-				declared[d.Name.Name] = append(declared[d.Name.Name], d)
+				declared[d.Name.Name] = append(declared[d.Name.Name], testDeclaration{d, imports})
 				if d.Recv == nil && isTestName(d.Name.Name, "Fuzz") {
-					targets = append(targets, d)
+					targets = append(targets, testDeclaration{d, imports})
 				}
 			case *ast.GenDecl:
 				for _, spec := range d.Specs {
 					if v, ok := spec.(*ast.ValueSpec); ok {
 						for _, n := range v.Names {
-							declared[n.Name] = append(declared[n.Name], v)
+							declared[n.Name] = append(declared[n.Name], testDeclaration{v, imports})
 						}
 					}
 				}
@@ -202,13 +283,14 @@ func fuzzNames(files map[string]string) map[string]bool {
 	names := map[string]bool{}
 	seen := map[ast.Node]bool{}
 	for len(targets) > 0 {
-		node := targets[0]
+		d := targets[0]
 		targets = targets[1:]
-		if seen[node] {
+		if seen[d.node] {
 			continue
 		}
-		seen[node] = true
-		ast.Inspect(node, func(n ast.Node) bool {
+		seen[d.node] = true
+		testingValues := testingNames(d.node)
+		ast.Inspect(d.node, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok {
 				targets = append(targets, declared[id.Name]...)
 			}
@@ -217,22 +299,8 @@ func fuzzNames(files map[string]string) map[string]bool {
 				return true
 			}
 			for _, e := range append([]ast.Expr{call.Fun}, call.Args...) {
-				for {
-					if i, ok := e.(*ast.IndexExpr); ok {
-						e = i.X
-					} else if i, ok := e.(*ast.IndexListExpr); ok {
-						e = i.X
-					} else if p, ok := e.(*ast.ParenExpr); ok {
-						e = p.X
-					} else {
-						break
-					}
-				}
-				switch e := e.(type) {
-				case *ast.Ident:
-					names[e.Name] = true
-				case *ast.SelectorExpr:
-					names[e.Sel.Name] = true
+				if name := calledName(e, own, d.imports, testingValues); name != "" {
+					names[name] = true
 				}
 			}
 			return true
@@ -274,7 +342,7 @@ func toCheck(fork, head tree) (required []exported, unparsed []finding) {
 		}
 		var names map[string]bool
 		if was := fork.testFiles(dir); !maps.Equal(was, head.testFiles(dir)) {
-			names = fuzzNames(was)
+			names = fuzzNames(fork.packagePath(dir), was)
 		}
 		lost[dir] = names
 		return names

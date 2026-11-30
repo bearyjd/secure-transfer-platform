@@ -84,6 +84,10 @@ func MissThroughIface(b []byte)  {}
 func MissNotATarget(b []byte)    {}
 func MissOtherSignature(b []byte) {}
 func MissShadowed(b []byte)      {}
+func MissSeed(b []byte) []byte    { return b }
+func MissFixture(b []byte) []byte { return b }
+func MissPrepared(b []byte) []byte { return b }
+func MissFromTable(b []byte)        {}
 
 // HitThroughCode is called by a target; what it calls is not thereby called by
 // one.
@@ -146,6 +150,24 @@ func FuzzDirect(f *testing.F) {
 
 func FuzzNamed(f *testing.F) { f.Fuzz(named) }
 
+var fixture = MissFixture(nil)
+
+var targets = map[string]func([]byte){"table": MissFromTable}
+
+// What these make once, before the fuzzing, the fuzzed function only reads.
+func FuzzPrepared(f *testing.F) {
+	seed := MissSeed(nil)
+	var prepared []byte
+	prepared = MissPrepared(seed)
+	f.Add(seed)
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if len(seed)+len(fixture)+len(prepared) > len(b) {
+			t.Log(b)
+		}
+		targets["table"](b)
+	})
+}
+
 func FuzzVariable(f *testing.F) {
 	check := func(t *testing.T, b []byte) { HitCallbackVariable(b) }
 	f.Fuzz(check)
@@ -198,9 +220,9 @@ func TestAFuzzTargetCounts(t *testing.T) {
 	// FuzzTwo makes go vet unhappy, not the type checker. V embeds T, so the
 	// call on a V is a call of T's method, and U's of the same name has none.
 	want := []string{
-		"MissHook", "MissInUnitTest", "MissNotATarget", "MissOnlyNamed", "MissOtherSignature", "MissOutsideFuzz",
-		"MissShadowed", "MissThroughAlias", "MissThroughCode", "MissThroughIface", "MissUncalled",
-		"Parser.MissThroughIface", "U.HitPromoted",
+		"MissFixture", "MissFromTable", "MissHook", "MissInUnitTest", "MissNotATarget", "MissOnlyNamed", "MissOtherSignature",
+		"MissOutsideFuzz", "MissPrepared", "MissSeed", "MissShadowed", "MissThroughAlias", "MissThroughCode",
+		"MissThroughIface", "MissUncalled", "Parser.MissThroughIface", "U.HitPromoted",
 	}
 	if got := findings(out); passed || !slices.Equal(got, want) {
 		t.Fatalf("passed %v, without a target: %q, want %q\n%s", passed, got, want, out)

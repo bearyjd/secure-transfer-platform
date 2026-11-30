@@ -150,6 +150,39 @@ func TestReadTreeFailsClosed(t *testing.T) {
 	}
 }
 
+func TestModulePath(t *testing.T) {
+	for goModFile, want := range map[string]string{
+		goMod: "example.test/m",
+		"// a comment\nmodule \"example.test/q\" // why\r\ngo 1.27.0\r\n": "example.test/q",
+		"go 1.27.0\n":                     "",
+		"module (\n\texample.test/m\n)\n": "",
+	} {
+		if got := modulePath([]byte(goModFile)); got != want {
+			t.Errorf("modulePath(%q) = %q, want %q", goModFile, got, want)
+		}
+	}
+	read := module(t, nil)
+	if got := read.packagePath("a/b"); got != "example.test/m/a/b" {
+		t.Errorf("packagePath = %q", got)
+	}
+	if got := read.packagePath("."); got != "example.test/m" {
+		t.Errorf("packagePath of the root = %q", got)
+	}
+	if got := (tree{}).packagePath("a"); got != "" {
+		t.Errorf("packagePath with no module = %q", got)
+	}
+}
+
+func FuzzModulePath(f *testing.F) {
+	f.Add([]byte(goMod))
+	f.Add([]byte("module \"x\""))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if got := modulePath(data); strings.ContainsAny(got, " \t\r\n\"") {
+			t.Errorf("modulePath(%q) = %q", data, got)
+		}
+	})
+}
+
 func TestIsTestName(t *testing.T) {
 	for name, want := range map[string]bool{
 		"Fuzz": true, "FuzzX": true, "Fuzz_x": true, "Fuzz9": true, "Fuzzy": false, "Test": false, "fuzzX": false,
