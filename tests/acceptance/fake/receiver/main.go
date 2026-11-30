@@ -65,6 +65,9 @@ type receiver struct {
 
 	mu   sync.Mutex
 	book ledger
+	// unsaved says that a faulty receiver has answered with what it has not
+	// stored yet.
+	unsaved bool
 
 	gate gate
 }
@@ -213,9 +216,9 @@ func (r *receiver) serve(address string, pair tls.Certificate, ca *x509.Certific
 	case err := <-done:
 		return kit.Fault(err)
 	}
-	if kit.Faulty("stores-after-answer") {
-		r.mu.Lock()
-		defer r.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if kit.Faulty("stores-after-answer") || r.unsaved {
 		if err := kit.Save(filepath.Join(r.state, "ledger.json"), r.book); err != nil {
 			return kit.Fault(err)
 		}
@@ -295,6 +298,10 @@ func (r *receiver) reply(w http.ResponseWriter, o outcome) {
 }
 
 func (r *receiver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	if err := r.catchUp(); err != nil {
+		r.reply(w, refusal(http.StatusInternalServerError, "FAULT"))
+		return
+	}
 	var peer []byte
 	if request.TLS != nil && len(request.TLS.PeerCertificates) > 0 {
 		peer = request.TLS.PeerCertificates[0].Raw
@@ -451,6 +458,31 @@ func (r *receiver) save() error {
 	return kit.Save(filepath.Join(r.state, "ledger.json"), r.book)
 }
 
+// late reports whether a faulty receiver stores this answer's records only when
+// the next request arrives.
+func late(o outcome) bool {
+	switch o.body["result"] {
+	case records.Collected:
+		return kit.Faulty("collected-stored-late")
+	case records.Duplicate:
+		return kit.Faulty("duplicate-stored-late")
+	case records.Quarantined:
+		return kit.Faulty("quarantine-stored-late")
+	}
+	return false
+}
+
+// catchUp stores what a faulty receiver left for the next request.
+func (r *receiver) catchUp() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.unsaved {
+		return nil
+	}
+	r.unsaved = false
+	return r.save()
+}
+
 // upload is POST /v1/ingest/direct, or with bundle /v1/ingest/promotion.
 func (r *receiver) upload(w http.ResponseWriter, request *http.Request, bundle bool) {
 	kind, ceiling := "application/octet-stream", int64(records.ParserCeiling)
@@ -483,7 +515,11 @@ func (r *receiver) upload(w http.ResponseWriter, request *http.Request, bundle b
 	} else {
 		o, err = r.direct(data, seen)
 	}
-	if err == nil {
+	switch {
+	case err != nil:
+	case late(o):
+		r.unsaved = true
+	default:
 		err = r.save()
 	}
 	if err != nil {

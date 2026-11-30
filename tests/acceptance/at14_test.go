@@ -57,6 +57,11 @@ func conflicts(b *dropBench) {
 	b.restart(n + ": a restart after the conflicts")
 	b.quarantines(n+": the second after a restart", second, "CONFLICT")
 	b.duplicate(n+": the first after a restart", first)
+	// Killed after the answer to a conflict: its receipt is stored.
+	fourth := b.under("the fourth under that id", first)
+	b.killedAfter(n+": a conflict answered before a kill",
+		signed{p: fourth, outcome: records.Quarantined, reason: "CONFLICT"})
+	b.duplicate(n+": the first after the kill", first)
 	b.good(n + ": after the conflicts")
 }
 

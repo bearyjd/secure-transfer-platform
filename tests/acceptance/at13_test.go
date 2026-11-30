@@ -40,13 +40,14 @@ func duplicates(t testing.TB, prog judge.Program, isHigh bool) {
 
 	// Killed after the answer: what the answer reported is stored.
 	k := b.parcel("collected before a kill")
-	b.collects(n+": collected before a kill", k)
-	b.kill(n + ": killed after the answer")
-	b.now += 100
-	b.start(n + ": started again after the kill")
-	b.unchanged(n + ": the receipt is served after a kill")
+	b.killedAfter(n+": collected before a kill", signed{p: k, outcome: records.Collected})
 	b.duplicate(n+": sent again after the kill", k)
 	b.duplicate(n+": an earlier package after the kill", p)
+	// And the same of the answer to a duplicate, at a time of which no receipt
+	// has been signed yet.
+	b.restart(n + ": a restart before a duplicate")
+	b.killedAfter(n+": a duplicate answered before a kill", signed{p: k, outcome: records.Duplicate})
+	b.duplicate(n+": sent again after the second kill", k)
 
 	for i := range rounds {
 		label := n + ": twice at once, round " + decimal(uint64(i+1))

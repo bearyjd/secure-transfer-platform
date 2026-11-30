@@ -34,7 +34,13 @@ func receiptsRefused(t testing.TB, prog judge.Program) {
 	waiting := b.issue("a transfer that waits", high, testTime)
 	other := b.issue("another transfer", high, testTime)
 	lowOne := b.issue("a LOW transfer", low, testTime)
+	lowCollectedOne := b.issue("a LOW transfer collected at LOW", low, testTime)
 	b.status("issued, with no receipt")
+	b.sync("the accepted case at LOW",
+		[][]byte{b.receipt(lowCollectedOne, low, records.Direct, records.Collected)},
+		takes(lowCollectedOne, low, records.Collected))
+	b.becomes(lowCollectedOne, lowCollected)
+	b.status("the accepted case at LOW")
 	stranger := records.NewSigningKey(t)
 	never := issued{id: records.NewTransferID("never issued"), route: high, envelope: waiting.envelope}
 	signedBy := func(key records.SigningKey, change func(*records.Receipt)) []byte {
@@ -51,7 +57,20 @@ func receiptsRefused(t testing.TB, prog judge.Program) {
 	}
 	good := b.highCollected(waiting)
 	// A byte of the payload, which holds the transfer id.
-	payload := changed(good, strings.Index(string(good), string(waiting.id[:]))+3)
+	payloadOf := func(receipt []byte, a issued) []byte {
+		return changed(receipt, strings.Index(string(receipt), string(a.id[:]))+3)
+	}
+	payload := payloadOf(good, waiting)
+	// A receipt of a LOW collection, for a LOW authorization that waits.
+	atLow := func(key records.SigningKey, change func(*records.Receipt)) []byte {
+		r := receiptOf(lowOne, low, records.Direct, records.Collected)
+		if change != nil {
+			change(&r)
+		}
+		return r.Signed(key)
+	}
+	goodLow := atLow(b.lowReceiptKey, nil)
+	neverLow := issued{id: records.NewTransferID("never issued at LOW"), route: low, envelope: lowOne.envelope}
 	cases := []struct {
 		label, code string
 		receipt     []byte
@@ -86,6 +105,26 @@ func receiptsRefused(t testing.TB, prog judge.Program) {
 			b.receipt(lowOne, high, records.Direct, records.Collected)},
 		{"a direct LOW receipt for a HIGH authorization", "ROUTE_MISMATCH",
 			b.receipt(waiting, low, records.Direct, records.Collected)},
+		// Every check is made of a LOW receipt too: it changes a state as well.
+		{"a LOW receipt with a payload byte changed", "BAD_SIGNATURE", payloadOf(goodLow, lowOne)},
+		{"a LOW receipt with the signature changed", "BAD_SIGNATURE", changed(goodLow, -1)},
+		{"a LOW receipt by a key CONTROL does not trust", "UNTRUSTED_KEY", atLow(stranger, nil)},
+		{"the authorization key signing a LOW receipt", "UNTRUSTED_KEY", atLow(b.controlKey, nil)},
+		{"a HIGH receipt key signing a LOW receipt", "ISSUER_MISMATCH", atLow(b.highReceiptKey, nil)},
+		{"a HIGH receipt key naming its own drop for a LOW collection", "ISSUER_MISMATCH",
+			atLow(b.highReceiptKey, func(r *records.Receipt) { r.Receiver = highDropID })},
+		{"a LOW receiver that is not the key's appliance", "ISSUER_MISMATCH",
+			atLow(b.lowReceiptKey, func(r *records.Receipt) { r.Receiver = "low-drop-02" })},
+		{"a LOW receipt for an id never issued", "UNKNOWN_TRANSFER",
+			b.receipt(neverLow, low, records.Direct, records.Collected)},
+		{"another authorization's digest on a LOW receipt", "AUTHORIZATION_MISMATCH",
+			atLow(b.lowReceiptKey, func(r *records.Receipt) {
+				r.AuthorizationDigest = records.Digest(other.envelope)
+			})},
+		{"another digest on a LOW quarantine receipt", "AUTHORIZATION_MISMATCH",
+			b.receipt(lowOne, low, records.Direct, records.Quarantined, func(r *records.Receipt) {
+				r.AuthorizationDigest = records.Digest(other.envelope)
+			})},
 	}
 	for _, c := range cases {
 		b.sync(c.label, [][]byte{c.receipt}, refusesWith(c.code))
