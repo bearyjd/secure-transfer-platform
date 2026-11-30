@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -274,6 +275,7 @@ func TestJudgedAcrossHelpers(t *testing.T) {
 				file + ":18" + prefix + `BASE's check "mustReject(t, \"unsigned\")", outside any condition` + dropped,
 				file + ":18" + prefix + `BASE's check "t.Fatal(err)", under "if err := load(); err != nil"` + dropped,
 				file + ":18" + prefix + `BASE's check "mustReject(t, c)", under "range cases"` + dropped,
+				file + ":18" + prefix + `BASE's check "h.Rejects(\"replayed\")", outside any condition` + dropped,
 				file + ":18" + prefix + `BASE's check "harness.New(t)", outside any condition` + dropped,
 			}},
 		"one call dropped": {replace(at991, "\tmustReject(t, \"unsigned\")\n", ""), harness991, []string{
@@ -376,6 +378,8 @@ func TestJudgedHiddenChecks(t *testing.T) {
 			want: "its own Run on once"},
 		"override emptied": {edits: [][2]string{{`{ l.TB.Errorf("loud: "+format, args...) }`, "{}"}},
 			want: "its own Errorf on loud"},
+		"wrapper call dropped": {edits: [][2]string{{"\tloud{t}.Errorf(\"%s\", \"third\")\n", "\t_ = loud{t}\n"}},
+			want: "failing check(s)"},
 		"testing value replaced": {edits: [][2]string{
 			{"\trequireHigh(t, \"first\")\n", "\tt = new(testing.T)\n\trequireHigh(t, \"first\")\n"},
 		}, want: "gives the testing value t"},
@@ -429,6 +433,334 @@ func TestJudgedHiddenChecks(t *testing.T) {
 				t.Fatalf("findings %q, want one that says %q", got, c.want)
 			}
 		})
+	}
+}
+
+// at993 is a judged test whose checks run through a closure, a method value
+// and values that hold t.
+const at993 = `package synthetic
+
+import "testing"
+
+type gate struct{ tb testing.TB }
+
+func (g gate) high(got string) {
+	if got != "high" {
+		g.tb.Errorf("went %s", got)
+	}
+}
+
+func requireHigh(t *testing.T, got string) {
+	if got != "high" {
+		t.Fatalf("went %s", got)
+	}
+}
+
+func Test_AT_993(t *testing.T) {
+	check := func(got string) {
+		if got != "high" {
+			t.Errorf("went %s", got)
+		}
+	}
+	check(route("closure"))
+	g := gate{t}
+	g.high(route("method"))
+	fail := t.Errorf
+	if route("value") != "high" {
+		fail("not high")
+	}
+	each(names, check)
+	t.Run("sub", func(t *testing.T) {
+		requireHigh(t, route("sub"))
+	})
+}
+
+func each(names []string, f func(string)) {
+	for _, name := range names {
+		f(name)
+	}
+}
+
+type runner struct{}
+
+func (runner) apply(f func(string)) { f(route("applied")) }
+`
+
+func TestJudgedIndirectChecks(t *testing.T) {
+	const early = "\tif route(\"\") != \"\" {\n\t\treturn\n\t}\n"
+	before := func(line string) [][2]string { return [][2]string{{line, early + line}} }
+	dropped := func(call string) string { return "BASE's check " + strconv.Quote(call) }
+	for name, c := range map[string]struct {
+		edits [][2]string // replacements in at993, in order
+		add   string      // declarations appended
+		want  string      // a part of a finding, or "" for no finding
+	}{
+		"unchanged":                 {},
+		"reworded inside a subtest": {edits: [][2]string{{`t.Fatalf("went %s", got)`, `t.Fatalf("got %s", got)`}}},
+		"check added inside a closure": {edits: [][2]string{
+			{"\tcheck := func(got string) {\n", "\tcheck := func(got string) {\n\t\tif got == \"\" {\n\t\t\tt.Error(\"empty\")\n\t\t}\n"},
+		}},
+		"reworded inside a closure": {edits: [][2]string{
+			{"\t\t\tt.Errorf(\"went %s\", got)\n", "\t\t\tt.Errorf(\"got %s\", got)\n"},
+		}},
+		"check added after": {edits: [][2]string{
+			{"\teach(names, check)\n", "\teach(names, check)\n\tcheck(route(\"more\"))\n\tg.high(route(\"more\"))\n"},
+		}},
+		"return before a closure call": {edits: before("\tcheck(route(\"closure\"))\n"),
+			want: dropped(`check(route("closure"))`)},
+		"closure call dropped": {edits: [][2]string{{"\tcheck(route(\"closure\"))\n", "\t_ = route\n"}},
+			want: dropped(`check(route("closure"))`)},
+		"closure call under a condition": {edits: [][2]string{
+			{"\tcheck(route(\"closure\"))\n", "\tif route(\"\") == \"\" {\n\t\tcheck(route(\"closure\"))\n\t}\n"},
+		}, want: dropped(`check(route("closure"))`)},
+		"return before a method call": {edits: before("\tg.high(route(\"method\"))\n"),
+			want: dropped(`g.high(route("method"))`)},
+		"method call replaced by a method value": {edits: [][2]string{{"\tg.high(route(\"method\"))\n", "\t_ = g.high\n"}},
+			want: dropped(`g.high(route("method"))`)},
+		"return before a method value call": {edits: before("\tif route(\"value\") != \"high\" {\n"),
+			want: dropped(`fail("not high")`)},
+		"return before a closure handed on": {edits: before("\teach(names, check)\n"),
+			want: dropped(`each(names, check)`)},
+		"closure not handed on": {edits: [][2]string{{"\teach(names, check)\n", "\teach(names, func(string) {})\n"}},
+			want: dropped(`each(names, check)`)},
+		"helper stops calling what it is handed": {edits: [][2]string{{"\t\tf(name)\n", "\t\t_ = f\n"}},
+			want: dropped(`f(name)`)},
+		"helper returns before calling what it is handed": {edits: [][2]string{
+			{"\tfor _, name := range names {\n", early + "\tfor _, name := range names {\n"},
+		}, want: dropped(`f(name)`)},
+		"closure replaced": {edits: [][2]string{
+			{"\tcheck(route(\"closure\"))\n", "\tcheck = func(string) {}\n\tcheck(route(\"closure\"))\n"},
+		}, want: "gives check"},
+		"closure hidden in a block": {edits: [][2]string{
+			{"\tcheck(route(\"closure\"))\n", "\t{\n\t\tcheck := func(string) {}\n\t\tcheck(route(\"closure\"))\n\t}\n"},
+		}, want: "gives check"},
+		"method value replaced": {edits: [][2]string{{"\tif route(\"value\")", "\tfail = t.Logf\n\tif route(\"value\")"}},
+			want: "gives fail"},
+		"holder built from another value": {edits: [][2]string{{"g := gate{t}", "g := gate{silent}\n\t_ = t"}},
+			add: "\nvar silent *testing.T\n", want: "gives g"},
+		"holder's value replaced": {edits: [][2]string{{"\tg.high(route", "\tg.tb = silent\n\tg.high(route"}},
+			add: "\nvar silent *testing.T\n", want: "gives g"},
+		"testing value replaced by a declared one": {edits: [][2]string{
+			{"\tcheck := func", "\tt.Helper()\n\tt = silent\n\tcheck := func"},
+		}, add: "\nvar silent *testing.T\n\nfunc init() { silent = new(testing.T) }\n",
+			want: `gives the testing value t`},
+		"testing value replaced by a call's": {edits: [][2]string{{"\tcheck := func", "\tt = quiet()\n\tcheck := func"}},
+			add: "\nfunc quiet() (t *testing.T) { return t }\n", want: "gives the testing value t"},
+		"testing value shadowed by a declared one": {edits: [][2]string{
+			{"\t\trequireHigh(t, route(\"sub\"))\n", "\t\tvar t *testing.T = silent\n\t\trequireHigh(t, route(\"sub\"))\n"},
+		}, add: "\nvar silent *testing.T\n", want: "gives the testing value t"},
+		"testing value written through": {edits: [][2]string{{"\tcheck := func", "\t*t = *silent\n\tcheck := func"}},
+			add: "\nvar silent *testing.T\n", want: "gives the testing value t"},
+		"test's parameter renamed, a package variable in its place": {edits: [][2]string{
+			{"func Test_AT_993(t *testing.T) {", "func Test_AT_993(_ *testing.T) {"},
+		}, add: "\nvar t *testing.T\n", want: "no longer runs as it did"},
+		"helper's parameter renamed, a package variable in its place": {edits: [][2]string{
+			{"func requireHigh(t *testing.T, got string) {", "func requireHigh(_ *testing.T, got string) {\n\t_ = func(t *testing.T) {}"},
+		}, add: "\nvar t *testing.T\n", want: `BASE's check "t.Fatalf(`},
+		"method's receiver renamed, a package variable in its place": {edits: [][2]string{
+			{"func (g gate) high(got string) {", "func (_ gate) high(got string) {"},
+		}, add: "\nvar g gate\n", want: `BASE's check "g.tb.Errorf(`},
+		"testing value addressed": {edits: [][2]string{{"\tcheck := func", "\tswap(&t)\n\tcheck := func"}},
+			add: "\nfunc swap(**testing.T) {}\n", want: "gives the testing value t"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			judgedCase(t, at993, "AT-993", c.edits, c.add, c.want)
+		})
+	}
+}
+
+// at994 is a judged test with a table of closures and a closure a helper
+// returns.
+const at994 = `package synthetic
+
+import (
+	"strings"
+	"testing"
+)
+
+type step struct {
+	name string
+	run  func(*testing.T)
+}
+
+func expecter(t *testing.T) func(string) {
+	return func(got string) {
+		if got != "high" {
+			t.Errorf("went %s", got)
+		}
+	}
+}
+
+func Test_AT_994(t *testing.T) {
+	steps := []step{
+		{name: "first", run: func(t *testing.T) {
+			if route("first") != "high" {
+				t.Error("first")
+			}
+		}},
+	}
+	for _, s := range steps {
+		t.Log(strings.ToUpper("step"), s.name)
+		t.Run(s.name, s.run)
+	}
+	expect := expecter(t)
+	expect(route("returned"))
+}
+`
+
+func TestJudgedTablesAndReturnedClosures(t *testing.T) {
+	for name, c := range map[string]struct {
+		edits [][2]string
+		add   string
+		want  string
+	}{
+		"unchanged": {},
+		"case added": {edits: [][2]string{{"\t\t{name: \"first\"",
+			"\t\t{name: \"zeroth\", run: func(*testing.T) {}},\n\t\t{name: \"first\""}}},
+		"message reworded in a table": {edits: [][2]string{{`t.Error("first")`, `t.Error("first step")`}}},
+		"log reworded":                {edits: [][2]string{{`t.Log(strings.ToUpper("step"), s.name)`, `t.Log("next", s.name)`}}},
+		"return before a returned closure's call": {edits: [][2]string{
+			{"\texpect(route(", "\tif route(\"\") != \"\" {\n\t\treturn\n\t}\n\texpect(route("},
+		}, want: `BASE's check "expect(route(\"returned\"))"`},
+		"returned closure replaced": {edits: [][2]string{
+			{"\texpect(route(", "\texpect = func(string) {}\n\texpect(route("},
+		}, want: "gives expect"},
+		"subtest of a table dropped": {edits: [][2]string{{"\t\tt.Run(s.name, s.run)\n", ""}},
+			want: `BASE's check "t.Run(s.name, s.run)"`},
+		"table emptied, a copy kept elsewhere": {edits: [][2]string{
+			{"\tsteps := []step{\n", "\tsteps := []step{{name: \"first\", run: func(*testing.T) {}}}\n\t_ = []step{\n"},
+		}, want: "no longer runs as it did"},
+		"table replaced": {edits: [][2]string{{"\tfor _, s := range steps {\n", "\tsteps = nil\n\tfor _, s := range steps {\n"}},
+			want: "gives steps"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			judgedCase(t, at994, "AT-994", c.edits, c.add, c.want)
+		})
+	}
+}
+
+// judgedCase edits a base test, and wants no finding, or one that says want.
+func judgedCase(t *testing.T, base, id string, edits [][2]string, add, want string) {
+	t.Helper()
+	head := base
+	for _, e := range edits {
+		next := strings.Replace(head, e[0], e[1], 1)
+		if next == head {
+			t.Fatalf("fixture edit %q did not apply", e[0])
+		}
+		head = next
+	}
+	got := judgedLines(t, base, head+add, id)
+	if want == "" {
+		if len(got) != 0 {
+			t.Fatalf("findings %q, want none", got)
+		}
+		return
+	}
+	name := "Test_" + strings.ReplaceAll(id, "-", "_")
+	if !slices.ContainsFunc(got, func(l string) bool {
+		return strings.Contains(l, ": weakened-assertion: "+name+" is judged by "+id+" and ") &&
+			strings.Contains(l, want)
+	}) {
+		t.Fatalf("findings %q, want one that says %q", got, want)
+	}
+}
+
+// A directory holds a package and its external test package. A helper kept in
+// the one, where nothing calls it, does not stand for an emptied helper of the
+// same name in the other.
+func TestJudgedAcrossTestPackages(t *testing.T) {
+	const (
+		dir    = "tests/acceptance/synthetic/"
+		doc    = "package synthetic\n"
+		test   = "package synthetic\n\nimport \"testing\"\n\nfunc Test_AT_990(t *testing.T) { requireHigh(t); gate{}.high(t); verify(t) }\n"
+		helper = `
+
+import "testing"
+
+type gate struct{}
+
+func (gate) high(t *testing.T) {
+	if route() != "high" {
+		t.Errorf("not high")
+	}
+}
+
+func requireHigh(t *testing.T) {
+	if route() != "high" {
+		t.Fatalf("not high")
+	}
+}
+
+var verify = func(t *testing.T) {
+	if route() != "high" {
+		t.Error("not high")
+	}
+}
+`
+		empty = "package synthetic\n\nimport \"testing\"\n\ntype gate struct{}\n\nfunc (gate) high(*testing.T) {}\n\n" +
+			"func requireHigh(*testing.T) {}\n\nvar verify = func(*testing.T) {}\n"
+	)
+	compare := func(head map[string]string) []string {
+		t.Helper()
+		root, old := t.TempDir(), t.TempDir()
+		writeTree(t, old, map[string]string{
+			dir + "doc.go": doc, dir + "at_test.go": test, dir + "h_test.go": "package synthetic" + helper})
+		writeTree(t, root, head)
+		fs, err := judged(root, old, []string{"AT-990"})
+		if err != nil {
+			t.Fatalf("judged: %v", err)
+		}
+		lines := []string{}
+		for _, f := range fs {
+			lines = append(lines, f.String())
+		}
+		return lines
+	}
+	moved := compare(map[string]string{
+		dir + "doc.go": doc, dir + "at_test.go": test, dir + "n_test.go": empty,
+		dir + "h_test.go": "package synthetic_test" + helper + "\nvar _ = requireHigh\n",
+	})
+	if !slices.ContainsFunc(moved, func(l string) bool {
+		return strings.Contains(l, "failing check(s) where BASE had 3")
+	}) {
+		t.Errorf("helpers moved to the external test package: findings %q, want lost checks", moved)
+	}
+	// An external test package beside an unchanged helper changes nothing.
+	beside := compare(map[string]string{
+		dir + "doc.go": doc, dir + "at_test.go": test, dir + "h_test.go": "package synthetic" + helper,
+		dir + "x_test.go": "package synthetic_test\n\nfunc requireHigh() {}\n",
+	})
+	if len(beside) != 0 {
+		t.Errorf("an unrelated external helper: findings %q, want none", beside)
+	}
+}
+
+// A helper package may have another name than its directory, and be dot
+// imported; its checks are compared all the same.
+func TestJudgedImportedUnderAnotherName(t *testing.T) {
+	const (
+		test   = "tests/acceptance/synthetic/at990_test.go"
+		helper = "tests/acceptance/synthetic/harness/harness.go"
+		body   = "package h\n\nimport \"testing\"\n\nfunc Require(t *testing.T) {\n\tif route() != \"high\" {\n" +
+			"\t\tt.Fatal(\"not high\")\n\t}\n}\n"
+	)
+	for name, call := range map[string]struct{ imported, call string }{
+		"package name": {"", "h.Require(t)"},
+		"dot import":   {". ", "Require(t)"},
+	} {
+		src := "package synthetic\n\nimport (\n\t\"testing\"\n\n\t" + call.imported +
+			"\"example.com/m/tests/acceptance/synthetic/harness\"\n)\n\nfunc Test_AT_990(t *testing.T) { " + call.call + " }\n"
+		root, old := t.TempDir(), t.TempDir()
+		writeTree(t, old, map[string]string{test: src, helper: body})
+		writeTree(t, root, map[string]string{test: src, helper: strings.Replace(body, "t.Fatal(", "t.Log(", 1)})
+		fs, err := judged(root, old, []string{"AT-990"})
+		if err != nil {
+			t.Fatalf("%s: judged: %v", name, err)
+		}
+		if len(fs) != 1 || !strings.Contains(fs[0].msg, "its t.Fatal became t.Log") {
+			t.Errorf("%s: findings %v, want the weakened t.Fatal", name, fs)
+		}
 	}
 }
 

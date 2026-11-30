@@ -3,10 +3,12 @@ package main
 // The judged rule (AGENTS.md rule 3). A judged test is compared with BASE's
 // copy together with everything under tests/acceptance/ it reaches: helper
 // functions, methods and package variables, found by name. A check is a call
-// that fails the test (t.Error and the like) or a call that is handed the
-// test's *testing.T. It belongs to the declaration it is written in (a method,
-// to its receiver's type), and carries the conditions it runs under and the
-// ways out that can keep it from running, each with its own conditions.
+// that fails the test (t.Error and the like), a call that is handed the test's
+// *testing.T, or a call of or with something that holds a check (holding.go).
+// It belongs to the declaration it is written in (a method, to its receiver's
+// type) in its package, a directory's external test package being another
+// package, and carries the conditions it runs under and the ways out that can
+// keep it from running, each with its own conditions.
 // Names are not resolved by type, so hidden.go also reports a change that can
 // make a call mean something else.
 
@@ -34,22 +36,29 @@ const acceptanceDir = "tests/acceptance"
 // decl is one top-level function, method or variable under tests/acceptance/.
 type decl struct {
 	dir     string // relative to the tree's root
+	pkg     string // the package: the directory, marked for its external test package
 	file    string // relative to the tree's root
 	node    ast.Node
-	imports map[string]string // the file's import names, to import paths
-	owner   string            // the directory and name, a method's with its type
+	imports map[string]string // the file's import names, to import paths; a dot import's name is "." and its path
+	owner   string            // the package and name, a method's with its type
 	testing string            // the name the file imports testing under
 }
+
+// externalTest marks the key of a directory's external test package. No
+// directory's own key holds it: an import path has no space.
+const externalTest = " [external test]"
 
 // testTree is everything declared under one tree's tests/acceptance/.
 type testTree struct {
 	fset    *token.FileSet
-	funcs   map[string]map[string][]decl // directory, name: functions and variables
+	funcs   map[string]map[string][]decl // package, name: functions and variables
 	methods map[string]map[string][]decl // directory, name
-	tests   map[string][]decl            // functions in _test.go files, by name
-	testing map[string]bool              // names that hold a testing value
-	structs map[string]bool              // types that embed one of testing's
-	files   []source
+	// packages holds, by directory, the name of the package others import.
+	packages map[string]string
+	tests    map[string][]decl // functions in _test.go files, by name
+	testing  map[string]bool   // names that hold a testing value
+	structs  map[string]bool   // types that embed one of testing's
+	files    []source
 	// names holds, by directory, what is declared at package level or
 	// imported: the names a check can call.
 	names map[string]map[string]bool
@@ -116,13 +125,14 @@ func (t *testTree) line(n ast.Node) int { return t.fset.Position(n.Pos()).Line }
 // anything.
 func readTree(root string) (*testTree, error) {
 	t := &testTree{
-		fset:    token.NewFileSet(),
-		funcs:   map[string]map[string][]decl{},
-		methods: map[string]map[string][]decl{},
-		tests:   map[string][]decl{},
-		testing: map[string]bool{},
-		structs: map[string]bool{},
-		names:   map[string]map[string]bool{},
+		fset:     token.NewFileSet(),
+		funcs:    map[string]map[string][]decl{},
+		methods:  map[string]map[string][]decl{},
+		packages: map[string]string{},
+		tests:    map[string][]decl{},
+		testing:  map[string]bool{},
+		structs:  map[string]bool{},
+		names:    map[string]map[string]bool{},
 	}
 	dir := filepath.Join(root, acceptanceDir)
 	for _, p := range []string{filepath.Join(root, "tests"), dir} {
@@ -158,7 +168,9 @@ func readTree(root string) (*testTree, error) {
 		if err != nil {
 			return err
 		}
-		f, err := parser.ParseFile(t.fset, p, nil, parser.SkipObjectResolution)
+		// With the parser's object resolution, which says what a name is
+		// declared by, as far as one file tells.
+		f, err := parser.ParseFile(t.fset, p, nil, 0)
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", rel, err)
 		}
@@ -184,9 +196,18 @@ func (t *testTree) add(rel string, f *ast.File) error {
 		if s.Name != nil {
 			name = s.Name.Name
 		}
+		if name == "." {
+			name += p // each dot import is its own
+		}
 		imports[name] = p
 	}
 	dir := path.Dir(rel)
+	key := dir
+	if strings.HasSuffix(rel, "_test.go") && strings.HasSuffix(f.Name.Name, "_test") {
+		key += externalTest
+	} else {
+		t.packages[dir] = f.Name.Name
+	}
 	t.files = append(t.files, source{dir: dir, rel: rel, file: f})
 	if t.names[dir] == nil {
 		t.names[dir] = map[string]bool{}
@@ -195,11 +216,11 @@ func (t *testTree) add(rel string, f *ast.File) error {
 		t.names[dir][name] = true
 	}
 	pkg := testingName(f)
-	put := func(m map[string]map[string][]decl, name string, d decl) {
-		if m[dir] == nil {
-			m[dir] = map[string][]decl{}
+	put := func(m map[string]map[string][]decl, in, name string, d decl) {
+		if m[in] == nil {
+			m[in] = map[string][]decl{}
 		}
-		m[dir][name] = append(m[dir][name], d)
+		m[in][name] = append(m[in][name], d)
 	}
 	for _, x := range f.Decls {
 		switch x := x.(type) {
@@ -207,14 +228,15 @@ func (t *testTree) add(rel string, f *ast.File) error {
 			if x.Body == nil {
 				continue
 			}
-			d := decl{dir: dir, file: rel, node: x, imports: imports, owner: dir + ": " + x.Name.Name, testing: pkg}
+			d := decl{dir: dir, pkg: key, file: rel, node: x, imports: imports, owner: key + ": " + x.Name.Name,
+				testing: pkg}
 			if x.Recv != nil {
-				d.owner = dir + ": " + receiverType(x) + "." + x.Name.Name
-				put(t.methods, x.Name.Name, d)
+				d.owner = key + ": " + receiverType(x) + "." + x.Name.Name
+				put(t.methods, dir, x.Name.Name, d)
 				continue
 			}
 			t.names[dir][x.Name.Name] = true
-			put(t.funcs, x.Name.Name, d)
+			put(t.funcs, key, x.Name.Name, d)
 			if strings.HasSuffix(rel, "_test.go") {
 				t.tests[x.Name.Name] = append(t.tests[x.Name.Name], d)
 			}
@@ -230,8 +252,8 @@ func (t *testTree) add(rel string, f *ast.File) error {
 					}
 					for _, name := range v.Names {
 						t.names[dir][name.Name] = true
-						put(t.funcs, name.Name, decl{dir: dir, file: rel, node: v, imports: imports,
-							owner: dir + ": " + strings.Join(all, ", "), testing: pkg})
+						put(t.funcs, key, name.Name, decl{dir: dir, pkg: key, file: rel, node: v, imports: imports,
+							owner: key + ": " + strings.Join(all, ", "), testing: pkg})
 					}
 				}
 			}
@@ -336,7 +358,7 @@ func (t *testTree) findTestingNames(files []*ast.File) {
 			case *ast.AssignStmt:
 				for i, r := range x.Rhs {
 					id, ok := r.(*ast.Ident)
-					if ok && t.testing[id.Name] && i < len(x.Lhs) {
+					if ((ok && t.testing[id.Name]) || t.isTestingStruct(r)) && i < len(x.Lhs) {
 						if l, ok := x.Lhs[i].(*ast.Ident); ok {
 							t.testing[l.Name] = true
 						}
@@ -353,8 +375,25 @@ func (t *testTree) findTestingNames(files []*ast.File) {
 	}
 }
 
+// isTestingStruct reports whether an expression is written as a value, or the
+// address of one, of a struct that embeds a testing value.
+func (t *testTree) isTestingStruct(e ast.Expr) bool {
+	if u, ok := ast.Unparen(e).(*ast.UnaryExpr); ok && u.Op == token.AND {
+		e = u.X
+	}
+	lit, ok := ast.Unparen(e).(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	id, ok := lit.Type.(*ast.Ident)
+	return ok && t.structs[id.Name]
+}
+
 // isTestingValue reports whether an expression holds a testing value.
 func (t *testTree) isTestingValue(e ast.Expr) bool {
+	if t.isTestingStruct(e) {
+		return true
+	}
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
 		return t.testing[x.Name]
@@ -383,21 +422,20 @@ func (t *testTree) reached(test decl) []decl {
 				}
 			}
 		}
-		// The directories under tests/acceptance/ this file imports.
-		imported := map[string]string{}
-		for name, p := range d.imports {
-			if at := strings.Index(p, acceptanceDir); at >= 0 {
-				imported[name] = p[at:]
-			}
-		}
+		imported, dots := t.imported(d)
 		ast.Inspect(d.node, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.Ident:
-				add(t.funcs[d.dir][x.Name])
+				add(t.funcs[d.pkg][x.Name])
+				for _, dir := range dots {
+					add(t.funcs[dir][x.Name])
+				}
 			case *ast.SelectorExpr:
 				if id, ok := x.X.(*ast.Ident); ok {
 					if dir, ok := imported[id.Name]; ok {
 						add(t.funcs[dir][x.Sel.Name])
+						// A local may have the package's name.
+						add(t.methods[d.dir][x.Sel.Name])
 						return false
 					}
 					if _, other := d.imports[id.Name]; other {
@@ -413,6 +451,36 @@ func (t *testTree) reached(test decl) []decl {
 		})
 	}
 	return list
+}
+
+// imported returns the directories under tests/acceptance/ a declaration's
+// file imports: by the names it can call them, and those it dot imports. An
+// import with no name of its own is called by the package's name, which need
+// not be the directory's.
+func (t *testTree) imported(d decl) (byName map[string]string, dots []string) {
+	byName = map[string]string{}
+	names := make([]string, 0, len(d.imports))
+	for name := range d.imports {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		p := d.imports[name]
+		at := strings.Index(p, acceptanceDir)
+		if at < 0 {
+			continue
+		}
+		dir := p[at:]
+		if strings.HasPrefix(name, ".") {
+			dots = append(dots, dir)
+			continue
+		}
+		byName[name] = dir
+		if real := t.packages[dir]; real != "" && name == path.Base(p) {
+			byName[real] = dir
+		}
+	}
+	return byName, dots
 }
 
 // failing lists the testing methods that fail the test.
@@ -432,6 +500,7 @@ type check struct {
 	args         string   // recv and arguments, without the method
 	text         string   // the whole call, as written
 	guard        string   // the conditions it runs under
+	binds        string   // where the names it is made through are declared (bindings)
 	exits        []string // the ways out that can keep it from running
 	owner        string   // the declaration it is written in
 	file         string
@@ -439,7 +508,7 @@ type check struct {
 }
 
 // calls lists every method call and every delegated check of the declarations.
-func (t *testTree) calls(decls []decl) ([]check, error) {
+func (t *testTree) calls(decls []decl, held *holding) ([]check, error) {
 	var found []check
 	var perr error
 	show := func(n ast.Node) string {
@@ -468,29 +537,64 @@ func (t *testTree) calls(decls []decl) ([]check, error) {
 			var args []string
 			for _, a := range call.Args {
 				args = append(args, show(a))
-				c.delegated = c.delegated || t.isTestingValue(a)
 			}
 			list := "(" + strings.Join(args, ", ") + ")"
 			c.text = show(call.Fun) + list
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 				c.recv, c.method = show(sel.X), sel.Sel.Name
 				c.args = c.recv + list
-				if t.isTestingValue(sel.X) {
-					c.delegated = false
-					// err.Error() takes nothing; t.Error is given something.
-					c.failing = failing(c.method) &&
-						(len(call.Args) > 0 || c.method == "Fail" || c.method == "FailNow")
-				}
 			}
+			c.failing, c.delegated = held.kind(d, call)
 			if c.method == "" && !c.delegated {
 				return true
 			}
 			c.guard, c.exits = guardOf(stack, show), exitsOf(stack, show)
+			c.binds = t.bindings(d, call)
 			found = append(found, c)
 			return true
 		})
 	}
 	return found, perr
+}
+
+// bindings says, of what a call calls through and of the testing values it is
+// handed, which are declared inside the declaration and which outside it. A
+// parameter that is renamed leaves a check's text to mean a package variable.
+func (t *testTree) bindings(d decl, call *ast.CallExpr) string {
+	var found []string
+	add := func(id *ast.Ident) {
+		where := "outside"
+		if id.Obj != nil {
+			if at, ok := id.Obj.Decl.(ast.Node); ok && d.node.Pos() <= at.Pos() && at.End() <= d.node.End() {
+				where = "inside"
+			}
+		}
+		found = append(found, id.Name+" "+where)
+	}
+	root := call.Fun
+	for {
+		switch x := root.(type) {
+		case *ast.SelectorExpr:
+			root = x.X
+			continue
+		case *ast.ParenExpr:
+			root = x.X
+			continue
+		case *ast.IndexExpr:
+			root = x.X
+			continue
+		}
+		break
+	}
+	if id, ok := root.(*ast.Ident); ok {
+		add(id)
+	}
+	for _, a := range call.Args {
+		if id, ok := ast.Unparen(a).(*ast.Ident); ok && t.testing[id.Name] {
+			add(id)
+		}
+	}
+	return strings.Join(found, ", ")
 }
 
 // guardOf describes the conditions the last node of the stack runs under.
@@ -518,14 +622,19 @@ func guardOf(stack []ast.Node, show func(ast.Node) string) string {
 		switch x := stack[i].(type) {
 		case *ast.FuncLit:
 			g := "func"
-			if i > 0 {
-				switch p := stack[i-1].(type) {
+			// A function written in a composite literal goes where that goes.
+			at, in := i-1, ""
+			for at >= 0 && isLiteralPart(stack[at]) {
+				at, in = at-1, "in a literal "
+			}
+			if at >= 0 {
+				switch p := stack[at].(type) {
 				case *ast.CallExpr:
-					g = "func passed to " + show(p.Fun)
+					g = "func " + in + "passed to " + show(p.Fun)
 				case *ast.AssignStmt:
-					g = "func assigned to " + list(p.Lhs)
+					g = "func " + in + "assigned to " + list(p.Lhs)
 				case *ast.ValueSpec:
-					g = "func in a var"
+					g = "func " + in + "in a var"
 				}
 			}
 			guards = append(guards, g)
@@ -571,6 +680,17 @@ func guardOf(stack []ast.Node, show func(ast.Node) string) string {
 		}
 	}
 	return strings.Join(guards, " / ")
+}
+
+// isLiteralPart reports whether a node only builds a composite literal.
+func isLiteralPart(n ast.Node) bool {
+	switch x := n.(type) {
+	case *ast.CompositeLit, *ast.KeyValueExpr:
+		return true
+	case *ast.UnaryExpr:
+		return x.Op == token.AND
+	}
+	return false
 }
 
 // otherCases names the cases of a switch that has a default, which is taken
@@ -716,16 +836,17 @@ func compareTest(name, id string, old *testTree, base decl, head *testTree, now 
 			msg: fmt.Sprintf("%s is judged by %s and ", name, id) + fmt.Sprintf(format, a...)}
 	}
 	bdecls, hdecls := old.reached(base), head.reached(now)
-	bcalls, err := old.calls(bdecls)
+	bheld := old.held(bdecls)
+	bcalls, err := old.calls(bdecls, bheld)
 	if err != nil {
 		return nil, fmt.Errorf("compare %s with BASE: %w", name, err)
 	}
-	hcalls, err := head.calls(hdecls)
+	hcalls, err := head.calls(hdecls, head.held(hdecls))
 	if err != nil {
 		return nil, fmt.Errorf("compare %s: %w", name, err)
 	}
 	var found []finding
-	for _, h := range hiddenChanges(old, bdecls, bcalls, head, hdecls) {
+	for _, h := range hiddenChanges(bheld, bdecls, bcalls, head, hdecls) {
 		found = append(found, at(h.file, h.line, "%s", h.msg))
 	}
 	baseFail := map[string][]check{}
@@ -787,7 +908,7 @@ func compareTest(name, id string, old *testTree, base decl, head *testTree, now 
 
 // unmatched returns the checks of BASE's that none of the change's stands for.
 // A check needs one of its own: of the same kind, in the same declaration,
-// under the same conditions, and kept from running by no way out that BASE's
+// made through names declared in the same place, under the same conditions, and kept from running by no way out that BASE's
 // was not. A failing check may have another message, a delegated one must be
 // the same call. As many are matched as can be, those still written as before
 // first, so that the one reported is one that changed.
@@ -803,7 +924,8 @@ func unmatched(base, head []check) []check {
 	}
 	want, have := keep(base), keep(head)
 	same := func(w, h check) bool {
-		return w.failing == h.failing && w.owner == h.owner && w.guard == h.guard && subset(h.exits, w.exits)
+		return w.failing == h.failing && w.owner == h.owner && w.guard == h.guard && w.binds == h.binds &&
+			subset(h.exits, w.exits)
 	}
 	// fits[i] lists what can stand for want[i], as written first.
 	fits := make([][]int, len(want))

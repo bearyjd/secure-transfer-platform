@@ -2,9 +2,9 @@ package main
 
 // The part of the judged rule about names. A check is compared as it is
 // written, so a change that leaves the text alone and gives a name in it
-// another meaning would pass: a local that hides a helper, a testing value
-// replaced by one that fails nothing, a type with its own Errorf, a second
-// method that takes the call. Each such addition is reported.
+// another meaning would pass: a local that hides a helper, a testing value or
+// a helper replaced by one that fails nothing, a type with its own Errorf, a
+// second method that takes the call. Each such addition is reported.
 
 import (
 	"bytes"
@@ -51,20 +51,16 @@ func added(base, head []site) []change {
 }
 
 // hiddenChanges compares what the declarations a judged test reaches bind, and
-// what is declared in the directories they come from.
-func hiddenChanges(old *testTree, bdecls []decl, bcalls []check, head *testTree, hdecls []decl) []change {
+// what is declared in the directories they come from. held is what holds a
+// check among BASE's.
+func hiddenChanges(held *holding, bdecls []decl, bcalls []check, head *testTree, hdecls []decl) []change {
+	old := held.t
 	dirs := head.dirsOf(hdecls)
 	wanted := func(d string) bool { return dirs[d] }
-	baseShadows, baseValues := old.bound(old, bdecls)
-	headShadows, headValues := head.bound(old, hdecls)
+	names := checkNames{through: held.through(bdecls), mentioned: old.mentions(bdecls)}
+	baseShadows, baseValues := old.bound(old, names, bdecls)
+	headShadows, headValues := head.bound(old, names, hdecls)
 	found := added(baseShadows, headShadows)
-	// A testing value is one BASE's declaration of the same name mentions.
-	mentioned := old.mentions(bdecls)
-	headValues = slices.DeleteFunc(headValues, func(s site) bool {
-		owner, name, _ := strings.Cut(s.key, "\x00")
-		name, _, _ = strings.Cut(name, "\x00")
-		return !mentioned[owner+"\x00"+name]
-	})
 	found = append(found, added(baseValues, headValues)...)
 	found = append(found, added(old.packageNames(wanted), head.packageNames(wanted))...)
 	found = append(found, added(old.ownMethods(wanted), head.ownMethods(wanted))...)
@@ -104,10 +100,19 @@ func predeclared(name string) bool {
 	return slices.Contains([]string{"true", "false", "nil", "panic", "recover"}, name)
 }
 
+// checkNames is what BASE's declarations say about the names a check is made
+// through, besides those that hold a testing value.
+type checkNames struct {
+	through   map[string]bool // holding.through
+	mentioned map[string]bool // "<owner>\x00<name>" of every identifier
+}
+
 // bound lists, in the declarations, every local that hides a name old's tree
-// declares or imports in that directory, and every place where a name that
-// holds a testing value there is given something else.
-func (t *testTree) bound(old *testTree, decls []decl) (shadows, values []site) {
+// declares or imports in that directory, and every place where a name a check
+// is made through is given a value, whatever the value: a name that holds a
+// testing value or is one of names.through, in a declaration whose namesake at
+// BASE mentions it.
+func (t *testTree) bound(old *testTree, names checkNames, decls []decl) (shadows, values []site) {
 	for _, d := range decls {
 		at := func(n ast.Node, msg string) change {
 			return change{file: d.file, line: t.line(n), msg: msg}
@@ -121,22 +126,23 @@ func (t *testTree) bound(old *testTree, decls []decl) (shadows, values []site) {
 				"the change declares "+id.Name+", which hides what BASE's code calls by that name")})
 		}
 		give := func(name ast.Expr, what ast.Node) {
-			var id string
-			switch x := name.(type) {
-			case *ast.Ident:
-				id = x.Name
-			case *ast.SelectorExpr:
-				id = x.Sel.Name
-			}
-			if !old.testing[id] {
+			for _, id := range chain(name) {
+				subject := id
+				switch {
+				case !names.mentioned[d.owner+"\x00"+id]:
+					continue
+				case old.testing[id]:
+					subject = "the testing value " + id
+				case !names.through[d.owner+"\x00"+id] && !names.through[d.pkg+"\x00"+id]:
+					continue
+				}
+				text := t.given(what)
+				values = append(values, site{key: d.owner + "\x00" + id + "\x00" + text, change: at(name,
+					"the change gives "+subject+" "+strconv.Quote(text)+", which BASE does not, so a check made "+
+						"through it may not fail the test")})
 				return
 			}
-			text := t.text(what)
-			values = append(values, site{key: d.owner + "\x00" + id + "\x00" + text, change: at(name,
-				"the change gives the testing value "+id+" what is not one, "+strconv.Quote(text)+
-					", so a check made through it may not fail the test")})
 		}
-		isValue := func(e ast.Expr) bool { return t.isTestingValue(e) }
 		fields := func(lists ...*ast.FieldList) {
 			for _, list := range lists {
 				if list == nil {
@@ -167,9 +173,12 @@ func (t *testTree) bound(old *testTree, decls []decl) (shadows, values []site) {
 					if len(x.Rhs) == len(x.Lhs) {
 						rhs = x.Rhs[i]
 					}
-					if !isValue(rhs) {
-						give(lhs, rhs)
-					}
+					give(lhs, rhs)
+				}
+			case *ast.UnaryExpr:
+				// Whoever holds the address can give it anything.
+				if x.Op == token.AND {
+					give(x.X, x)
 				}
 			case *ast.ValueSpec:
 				for i, name := range x.Names {
@@ -177,16 +186,12 @@ func (t *testTree) bound(old *testTree, decls []decl) (shadows, values []site) {
 						hide(name)
 					}
 					switch {
-					case x.Type != nil:
-						if !t.isTestingType(x.Type, d.testing) {
-							give(name, x.Type)
-						}
 					case len(x.Values) == len(x.Names):
-						if !isValue(x.Values[i]) {
-							give(name, x.Values[i])
-						}
+						give(name, x.Values[i])
 					case len(x.Values) > 0:
 						give(name, x.Values[0])
+					case x.Type != nil:
+						give(name, x.Type)
 					}
 				}
 			case *ast.TypeSpec:
@@ -206,6 +211,31 @@ func (t *testTree) bound(old *testTree, decls []decl) (shadows, values []site) {
 		})
 	}
 	return shadows, values
+}
+
+// chain returns the names an expression that is written to goes through: x.a.b
+// and *x.a.b[i] go through b, a and x.
+func chain(e ast.Expr) []string {
+	var names []string
+	for {
+		switch x := e.(type) {
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.SliceExpr:
+			e = x.X
+		case *ast.SelectorExpr:
+			names = append(names, x.Sel.Name)
+			e = x.X
+		case *ast.Ident:
+			return append(names, x.Name)
+		default:
+			return names
+		}
+	}
 }
 
 // mentions returns, as "<owner>\x00<name>", every identifier of the

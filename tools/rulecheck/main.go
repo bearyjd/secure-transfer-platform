@@ -7,11 +7,14 @@
 // help tests (everything under tests/, and a file that takes a testing value):
 //
 //   - test-skip (rule 5): t.Skip, Skipf and SkipNow, also through an
-//     interface; runtime.Goexit; setting a test.* flag; a TestMain, or a
-//     function handed its *testing.M, that is not written in one of the few
-//     shapes that always run the tests and keep their result (testmain.go);
-//     an exit in init or in a package variable; a test file with a build
-//     constraint, or a name that limits what builds it;
+//     interface; runtime.Goexit; reaching go test's own flags, through
+//     flag.CommandLine, flag.Visit or VisitAll, or flag.Set or Lookup of a
+//     test.* name, of a name that is not a constant, or as a value; changing
+//     os.Args, which they are read from, outside a helper process's branch; a
+//     TestMain, or a function handed its *testing.M, that is not written in one
+//     of the few shapes that always run the tests and keep their result
+//     (testmain.go); an exit in init or in a package variable; a test file with
+//     a build constraint, or a name that limits what builds it;
 //   - test-sleep (rule 5): time.Sleep, time.AfterFunc and syscall.Nanosleep,
 //     and a receive from a timer or ticker that waits for nothing else;
 //   - test-retry (rule 5): a loop that repeats the same operation until its
@@ -31,7 +34,9 @@
 // judged reports a test the change is judged by, under tests/acceptance/,
 // which compared with the copy of tests/acceptance/ under DIR lost a failing
 // check (rule 3): one became a call that does not fail, was dropped, or no
-// longer runs as it did, in the test or in what it reaches (judged.go); and an
+// longer runs as it did, in the test or in what it reaches (judged.go),
+// including a call of or with something that holds a check, such as a closure
+// or a method of a value built around the testing value (holding.go); and an
 // addition that can give a check's text another meaning (hidden.go).
 //
 // These checks read source. They do not prove that a test is honest. They are
@@ -49,7 +54,10 @@
 //     renamed or moved where the go command does not look; an exit in a
 //     function that TestMain or init calls without handing it the *testing.M;
 //     a third-party function handed the *testing.M; a helper process's
-//     variable that the package sets for itself;
+//     variable that the package sets for itself; os.Args changed through
+//     another slice of the same array or by a function that is handed it; and
+//     production code, a file the test rules do not read, that exits or changes
+//     os.Args or go test's flags;
 //   - sleeps: waiting on a timer kept in a variable, on a context deadline, in
 //     a select whose other cases never happen, or in another program;
 //   - network: through a method on an interface of the test's own, through a
@@ -60,9 +68,13 @@
 //   - judged tests: changed data (a table, an expected value held in a
 //     variable, a testdata file), a changed stand-in, including which of two
 //     types BASE already has a value is of, a package variable that holds a
-//     helper and is assigned elsewhere, helpers outside tests/acceptance/,
-//     assertion libraries not handed the testing value, or a testing value
-//     this check cannot name.
+//     helper or a testing value and is assigned elsewhere, helpers outside
+//     tests/acceptance/, assertion libraries not handed the testing value, a
+//     testing value this check cannot name, a failure made by a panic or an
+//     exit, or a check held in a way holding.go does not follow: by a closure
+//     that is returned by a method or by a function whose result is not written
+//     as a function type, handed to another closure, received on a channel, or
+//     assigned in a function the judged test does not reach.
 //
 // They also report some code that breaks no rule:
 //
@@ -73,6 +85,9 @@
 //   - skips: any other shape of TestMain, such as one that runs the tests in a
 //     function literal (use a named function that takes *testing.M); a helper
 //     process opened by anything but if os.Getenv("..HELPER..") == "<value>";
+//     flag.Lookup of a test.* name only to read it, any other use of
+//     flag.CommandLine, flag.Visit or flag.VisitAll, and os.Args changed to
+//     test a command's main outside a helper process's branch;
 //     a test file for a build tag, as integration/cds/mock's cdsmock would be
 //     (test the mock from an untagged test that builds it with -tags cdsmock);
 //   - network: an in-memory server's client kept in a variable or handed to
@@ -81,8 +96,10 @@
 //   - judged tests: a test may not be reorganised, so moving a check to another
 //     function or to other conditions is reported even when it is as strict;
 //     so is a new local that has the name of a package-level declaration or an
-//     import, and a new or changed fake with its own Error or Fatal method,
-//     whether or not a check goes through it.
+//     import, a new or changed fake with its own Error or Fatal method,
+//     whether or not a check goes through it, another value given to a name a
+//     check is made through, and a changed call that only has the name of a
+//     method that holds a check.
 //
 // Each finding is one line, "<file>:<line>: <rule>: <message>", with <file>
 // relative to the repository root. The exit status is 0 when there is no
