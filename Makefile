@@ -15,6 +15,10 @@
 #   make gate-selftest                every gate self-test fixture gets its verdict
 
 REPEAT ?= 20
+# The self-test time budget: seconds one pass over the tests of changed
+# tests/acceptance packages, Test_AT_NN aside, may take with the race detector,
+# on average over verify-repeat's passes (docs/ACCEPTANCE.md section 2.8).
+SELFTEST_PASS_SECONDS := 60
 
 GOLANGCI_CONFIG := deploy/dev/golangci.yml
 VULNDB          := file:///opt/vulndb
@@ -231,13 +235,23 @@ verify-acceptance: in-image
 
 # Run the tests of the given packages many times. A test that fails once in
 # REPEAT runs is a failing test. Test_AT_NN in tests/acceptance are left to
-# verify-acceptance, which repeats the required ids.
+# verify-acceptance, which repeats the required ids. The other tests there,
+# the self-tests, get verify-acceptance's limit, 10 minutes a pass, and must
+# also finish within REPEAT times SELFTEST_PASS_SECONDS. A first run that
+# selects no test compiles the packages, so compiling them is not timed.
 verify-repeat: in-image
 	@if [ -z "$(PKGS)" ]; then echo "verify-repeat: nothing to repeat"; exit 0; fi; \
 	acc=; rest=; \
 	for d in $(PKGS); do case "$$d" in ./tests/acceptance|./tests/acceptance/*) acc="$$acc $$d";; *) rest="$$rest $$d";; esac; done; \
 	if [ -n "$$rest" ]; then go test -race -count=$(REPEAT) $$rest || exit 1; fi; \
-	if [ -n "$$acc" ]; then go test -race -count=$(REPEAT) -skip '$(ACCEPTANCE_TESTS)' $$acc; fi
+	if [ -z "$$acc" ]; then exit 0; fi; \
+	go test -race -count=1 -run '^$$' $$acc || exit 1; \
+	start=$$(date +%s) || exit 1; \
+	go test -race -count=$(REPEAT) -timeout "$$((10 * $(REPEAT)))m" -skip '$(ACCEPTANCE_TESTS)' $$acc || exit 1; \
+	end=$$(date +%s) || exit 1; \
+	took=$$((end - start)); budget=$$(($(SELFTEST_PASS_SECONDS) * $(REPEAT))); \
+	echo "verify-repeat: self-tests took $${took}s for $(REPEAT) passes; budget $${budget}s"; \
+	if [ "$$took" -gt "$$budget" ]; then echo "verify-repeat: self-tests are over their time budget ($(SELFTEST_PASS_SECONDS)s a pass)"; exit 1; fi
 
 # Fail if a judged test lost a failing check compared with BASE's copy, which
 # the host extracted and mounted read-only at BASEDIR.
