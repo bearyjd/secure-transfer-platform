@@ -299,14 +299,33 @@ func (h *holding) value(d decl, e ast.Expr) bool {
 	return h.refers(d, e)
 }
 
-// returnsFunc reports whether a call is of a function of the package whose
-// result is written as a function type.
+// returnsFunc reports whether a call is of a function, of the package or of a
+// helper package under tests/acceptance/, whose result is written as a function
+// type.
 func (h *holding) returnsFunc(d decl, fun ast.Expr) bool {
-	id, ok := ast.Unparen(fun).(*ast.Ident)
-	if !ok {
-		return false
+	fun = ast.Unparen(fun)
+	switch x := fun.(type) { // a generic function given its types
+	case *ast.IndexExpr:
+		fun = ast.Unparen(x.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(x.X)
 	}
-	return slices.ContainsFunc(h.t.funcs[d.pkg][id.Name], func(f decl) bool {
+	var callees []decl
+	imported, dots := h.t.imported(d)
+	switch x := fun.(type) {
+	case *ast.Ident:
+		callees = slices.Clone(h.t.funcs[d.pkg][x.Name])
+		for _, dir := range dots {
+			callees = append(callees, h.t.funcs[dir][x.Name]...)
+		}
+	case *ast.SelectorExpr:
+		if id, ok := x.X.(*ast.Ident); ok {
+			if dir, ok := imported[id.Name]; ok {
+				callees = h.t.funcs[dir][x.Sel.Name]
+			}
+		}
+	}
+	return slices.ContainsFunc(callees, func(f decl) bool {
 		fn, ok := f.node.(*ast.FuncDecl)
 		return ok && fn.Type.Results != nil && slices.ContainsFunc(fn.Type.Results.List, func(r *ast.Field) bool {
 			_, isFunc := r.Type.(*ast.FuncType)

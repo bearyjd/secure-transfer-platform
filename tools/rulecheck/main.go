@@ -75,7 +75,9 @@
 //     that is returned by a method or by a function whose result is not written
 //     as a function type, wrapped by another call that is only handed it as a
 //     literal, handed to another closure, received on a channel, or assigned in
-//     a function the judged test does not reach.
+//     a function the judged test does not reach. Nor do they see a testing value
+//     replaced inside a helper: written by a new function or method, or
+//     returned by a changed one.
 //
 // They also report some code that breaks no rule:
 //
@@ -91,9 +93,9 @@
 //     test a command's main outside a helper process's branch;
 //     a test file for a build tag, as integration/cds/mock's cdsmock would be
 //     (test the mock from an untagged test that builds it with -tags cdsmock);
-//   - network: an in-memory server's client kept in a variable or handed to
-//     other code, a client or transport with a stand-in of the test's own, and
-//     loopback and unix sockets;
+//   - network: a request test code makes through an in-memory server's client
+//     that it kept in a variable or was handed, a client or transport with a
+//     stand-in of the test's own, and loopback and unix sockets;
 //   - judged tests: a test may not be reorganised, so moving a check to another
 //     function or to other conditions is reported even when it is as strict;
 //     so is a new local that has the name of a package-level declaration or an

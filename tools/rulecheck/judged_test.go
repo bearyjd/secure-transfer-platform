@@ -783,6 +783,56 @@ func TestJudgedImportedUnderAnotherName(t *testing.T) {
 	}
 }
 
+// A closure that holds a check may come from a helper package, imported by name
+// or by a dot, or from a generic helper.
+func TestJudgedClosuresReturnedByHelpers(t *testing.T) {
+	const (
+		test    = "tests/acceptance/synthetic/at995_test.go"
+		harness = "tests/acceptance/synthetic/harness/harness.go"
+		path    = "example.com/m/tests/acceptance/synthetic/harness"
+		body    = "package harness\n\nimport \"testing\"\n\nfunc Checker(t *testing.T) func(string) {\n" +
+			"\treturn func(got string) {\n\t\tif got != \"high\" {\n\t\t\tt.Errorf(\"not high\")\n\t\t}\n\t}\n}\n"
+		generic = "\nfunc mk[S ~string](t *testing.T) func(S) {\n\treturn func(got S) {\n" +
+			"\t\tif got != \"high\" {\n\t\t\tt.Errorf(\"not high\")\n\t\t}\n\t}\n}\n"
+	)
+	for name, c := range map[string]struct{ imported, call, local string }{
+		"another package's":  {"\"" + path + "\"", "harness.Checker(t)", ""},
+		"a dot imported one": {". \"" + path + "\"", "Checker(t)", ""},
+		"a generic helper's": {"", "mk[string](t)", generic},
+	} {
+		t.Run(name, func(t *testing.T) {
+			imports := "import (\n\t\"testing\"\n"
+			if c.imported != "" {
+				imports += "\n\t" + c.imported + "\n"
+			}
+			base := "package synthetic\n\n" + imports + ")\n\nfunc Test_AT_995(t *testing.T) {\n\tcheck := " +
+				c.call + "\n\tcheck(route())\n}\n" + c.local
+			skipped := strings.Replace(base, "\tcheck(route())\n",
+				"\tif route() != \"\" {\n\t\treturn\n\t}\n\tcheck(route())\n", 1)
+			for label, head := range map[string]string{"unchanged": base, "return before the call": skipped} {
+				root, old := t.TempDir(), t.TempDir()
+				writeTree(t, old, map[string]string{test: base, harness: body})
+				writeTree(t, root, map[string]string{test: head, harness: body})
+				fs, err := judged(root, old, []string{"AT-995"})
+				if err != nil {
+					t.Fatalf("%s: judged: %v", label, err)
+				}
+				if head == base {
+					if len(fs) != 0 {
+						t.Errorf("%s: findings %v, want none", label, fs)
+					}
+					continue
+				}
+				if !slices.ContainsFunc(fs, func(f finding) bool {
+					return strings.Contains(f.msg, `BASE's check "check(route())"`)
+				}) {
+					t.Errorf("%s: findings %v, want the lost check", label, fs)
+				}
+			}
+		})
+	}
+}
+
 func TestJudgedRefusesALink(t *testing.T) {
 	root, old := t.TempDir(), t.TempDir()
 	writeTree(t, root, map[string]string{"elsewhere/at990_test.go": at990, "tests/acceptance/doc.go": "package a\n"})
