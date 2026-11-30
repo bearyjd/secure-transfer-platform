@@ -21,8 +21,11 @@ You work on exactly one task from `tasks/tasks.toml`. Get its brief with:
 5. **No retries, sleeps or skips to get a test to pass.** A test that passes
    sometimes is failing.
 6. **No network in tests. No real secrets anywhere.** Generate development
-   keys at test time.
+   keys at test time. Exception: tests under `tests/acceptance/` may use
+   loopback networking.
 7. **No custom cryptography.** Use the wrappers in `internal/crypto`.
+   Exception: under `tests/acceptance/`, use the standard library's `crypto/*`
+   instead; the wrappers are code under test.
 8. **Fail closed.** On any doubt about route, signature, size or identity,
    reject. A HIGH transfer is never sent by a LOW path for any reason.
 9. **Do not call anything delivered** unless a valid signed receipt says so.
