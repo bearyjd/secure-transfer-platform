@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/judge"
+	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/unnamed"
 )
 
 // hands are the directories a replayed move works in: a spool, a destination, a
@@ -256,6 +257,30 @@ func (h hands) more(f *os.File, content string) {
 	must(h.t, err)
 }
 
+// unnamedIn opens a file in dir that has no name.
+func (h hands) unnamedIn(dir string) *os.File {
+	h.t.Helper()
+	f, err := unnamed.Open(dir)
+	must(h.t, err)
+	return f
+}
+
+// give gives an open file a name.
+func (h hands) give(f *os.File, path string) {
+	h.t.Helper()
+	must(h.t, unnamed.Link(f, path))
+}
+
+// publish writes the content to a file without a name in the directory of path
+// and then gives it that name.
+func (h hands) publish(path, content string) {
+	h.t.Helper()
+	f := h.unnamedIn(filepath.Dir(path))
+	h.more(f, content)
+	h.give(f, path)
+	must(h.t, f.Close())
+}
+
 // TestNotWrittenOnceStored stores one or two entries of a spool while writing
 // to files, and asks whether any write may have gone into a stored file after
 // it had to be complete.
@@ -266,6 +291,7 @@ func TestNotWrittenOnceStored(t *testing.T) {
 		gone    = "may have been another name"
 		same    = "it is the same file as"
 		deleted = "had been deleted"
+		nameles = "opened without a name"
 	)
 	for name, c := range map[string]struct {
 		// received and refused are as in TestKeptUntilStored.
@@ -364,6 +390,68 @@ func TestNotWrittenOnceStored(t *testing.T) {
 			h.link(to, to+".tmp")
 			h.add(to+".tmp", "more")
 		}},
+		"published from unnamed files, each once complete": {received: []string{"a", "b"}, move: func(h hands, a, b string) {
+			h.publish(filepath.Join(h.dest, "a"), "a")
+			h.remove(a)
+			h.publish(filepath.Join(h.dest, "b"), "b")
+			h.remove(b)
+		}},
+		"quarantined from unnamed files, each once complete": {
+			refused: []string{"a", "b"}, move: func(h hands, a, b string) {
+				h.publish(filepath.Join(h.quarantine, "q"), "same")
+				h.remove(a)
+				h.publish(filepath.Join(h.quarantine, "r"), "same")
+				h.remove(b)
+			}},
+		"an unnamed file used afterwards and never named": {received: []string{"a"}, move: func(h hands, a, _ string) {
+			h.rename(a, filepath.Join(h.dest, "a"))
+			f := h.unnamedIn(h.dest)
+			h.more(f, "scratch")
+			must(h.t, f.Close())
+		}},
+		"published from an unnamed file half written": {
+			received: []string{"a"}, want: nameles, move: func(h hands, a, _ string) {
+				f := h.unnamedIn(h.dest)
+				h.more(f, "ha")
+				h.give(f, filepath.Join(h.dest, "a"))
+				h.more(f, "lf")
+				must(h.t, f.Close())
+				h.remove(a)
+			}},
+		"published from an unnamed file after the entry went": {
+			received: []string{"a"}, want: nameles, move: func(h hands, a, _ string) {
+				f := h.unnamedIn(h.dest)
+				h.give(f, filepath.Join(h.dest, "a"))
+				h.remove(a)
+				h.more(f, "a")
+				must(h.t, f.Close())
+			}},
+		"an unnamed file of the spool, linked half written": {
+			received: []string{"a"}, want: nameles, move: func(h hands, a, _ string) {
+				f := h.unnamedIn(h.spool)
+				h.give(f, filepath.Join(h.dest, "a"))
+				h.more(f, "a")
+				must(h.t, f.Close())
+				h.remove(a)
+			}},
+		"an unnamed file named, renamed into place, then written": {
+			received: []string{"a"}, want: nameles, move: func(h hands, a, _ string) {
+				to := filepath.Join(h.dest, "a")
+				f := h.unnamedIn(h.dest)
+				h.give(f, to+".tmp")
+				h.rename(to+".tmp", to)
+				h.more(f, "a")
+				must(h.t, f.Close())
+				h.remove(a)
+			}},
+		"quarantined from an unnamed file half written": {
+			refused: []string{"a"}, want: nameles, move: func(h hands, a, _ string) {
+				f := h.unnamedIn(h.quarantine)
+				h.give(f, filepath.Join(h.quarantine, "q"))
+				h.remove(a)
+				h.more(f, "a")
+				must(h.t, f.Close())
+			}},
 		"quarantined half written": {refused: []string{"a"}, want: gone, move: func(h hands, a, _ string) {
 			to := filepath.Join(h.quarantine, "q")
 			f := h.openFile(to + ".tmp")
