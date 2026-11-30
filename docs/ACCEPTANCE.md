@@ -27,7 +27,9 @@ The gateway, receiver, promotion and CONTROL programs are not fixed yet
 
 A point marked **(provisional)** was chosen so that work could proceed. A
 person has not confirmed it. Each is listed in
-[requests/T-004.md](requests/T-004.md).
+[requests/T-004.md](requests/T-004.md). The program interface as a whole
+(directories, subcommands, flags, output lines, codes and the CDS adapter's
+file rules) is the lead's proposal until a person approves it (item 6 there).
 
 ## 1. The judge and the code under test
 
@@ -48,11 +50,15 @@ inside the paths of the task that writes it.
 
 ## 2. Common rules
 
-These hold for every program in this file, and for those T-005 and T-006 add
-unless their section says otherwise.
+These hold for every program under test (section 2.1) in this file, and for
+those T-005 and T-006 add unless their section says otherwise.
 
 ### 2.1 Building
 
+- A **program under test** is one of the programs in the table of section 1, or
+  one that a later section fixes. `clapet-sim` is not one: it is the real CDS
+  the tests run against, it is already in the repository, and section 4.5 says
+  how to build and run it.
 - The judge builds a program from the module's root (the directory holding
   `go.mod`, two levels above `tests/acceptance/`) with
   `go build -race -o <new file> <package directory>`, with no `-tags` and no
@@ -93,12 +99,13 @@ unless their section says otherwise.
 - **Finishing.** A run-once program has finished all its work when it exits.
   It leaves no goroutine, child process or deferred send to do work later.
 
-`GORACE` is part of the interface. Under the race detector's defaults a
-program that has a data race and then exits 3 still exits 3, which would
-read as a refusal; `halt_on_error=1` ends it with status 66 instead.
-`atexit_sleep_ms=0` removes a one-second wait at every exit (section 2.8). It
-also means a race that would only happen after the program has begun to exit
-may go unreported.
+`GORACE` is part of the interface **(provisional)**. Under the race detector's
+defaults a program that has a data race and then exits 3 still exits 3, which
+would read as a refusal; `halt_on_error=1` ends it with status 66 instead.
+Under the defaults a program built with `-race` also waits one second when it
+exits with status 0, though not with status 1, 2 or 3. `atexit_sleep_ms=0`
+removes that wait (section 2.8). It also means that a race which would happen
+only after a program has begun to exit may go unreported.
 
 ### 2.3 Outcomes
 
@@ -167,7 +174,9 @@ uses input whose result does not change with the date.
   section fixes. Neither program here needs one.
 - All data is synthetic.
 - A pseudo-random choice that decides what a test does uses a fixed seed
-  (PROCESS.md section 7).
+  (PROCESS.md section 7). Keys are made fresh in each run from the system's
+  random source and need no seed, as long as no test's result depends on a
+  key's value **(provisional)**.
 
 ### 2.7 What every acceptance test does
 
@@ -181,12 +190,14 @@ uses input whose result does not change with the date.
    contract queues arrives exactly once. For a program with no destination
    this is: the good case is accepted again.
 4. **Self-tests.** For each `Test_AT_NN`, ordinary tests (names that do not
-   match `^Test_AT_[0-9]+$`) run the same test body against fake programs and
-   show that it passes a correct fake and fails wrong ones, including,
-   wherever something must not be sent, one that refuses now and sends on the
-   next run. A self-test builds and runs only fakes, which live under
-   `tests/acceptance/`. It needs no implementation and passes on a base
-   without one.
+   match `^Test_AT_[0-9]+$`) run the same test body with fake programs in place
+   of the programs under test, and show that it passes a correct fake and fails
+   wrong ones, including, wherever something must not be sent, one that refuses
+   now and sends on the next run. A self-test builds no program under test. It
+   builds and runs only fakes, which live under `tests/acceptance/`, and, for
+   AT-12 and AT-15, the real `clapet-sim` of section 4.5: the same test body
+   builds and starts it, and no fake replaces it. A self-test needs no
+   implementation and passes on a base without one.
 
 ### 2.8 Self-test time budget
 
@@ -202,11 +213,17 @@ is allowed 10 minutes a pass, as in `verify-acceptance`.
 The basis is a measurement of stand-in self-tests, since none exist yet: 49
 fake programs built with `-race`, 490 runs of them, and 14 starts of
 `clapet-sim` moving three small files each. The figures are in
-[requests/T-004.md](requests/T-004.md). The budget relies on fakes running with
-the `GORACE` of section 2.2: with the race detector's one-second wait at exit,
-a pass of the 49 builds and 490 runs took about 505 seconds, against about 16
-without it. A test process that builds each fake once and reuses it stays
-further inside the budget.
+[requests/T-004.md](requests/T-004.md). The recorded figures do not say whether
+they include building `clapet-sim`; one build of it took about 1 second in the
+pinned image.
+
+The budget relies on fakes running with the `GORACE` of section 2.2. Under the
+race detector's defaults each run that exits with status 0 waits one second: a
+pass of the 49 builds and 490 runs, which paid that wait, took about 505
+seconds, against about 16 with those settings. A run that exits with status 3,
+as a refusal does, does not wait, so what a real suite would lose without the
+setting depends on how many of its runs exit 0. A test process that builds each
+fake once and reuses it stays further inside the budget.
 
 ## 3. Authorization check program
 
@@ -228,7 +245,7 @@ check verify --appliance <file> --authorization <file> [--now <seconds>]
 | --- | --- | --- |
 | 1 | The appliance file can be read, passes PROTOCOL.md's verification for record 10 (steps 1 to 3 and 8 to 13, limit 65536 bytes), its `role` is `SOURCE`, and `internal/crypto` accepts the public key of every `trusted` entry whose purpose is `authorization-signing` as a verification key (it refuses a point of small order) **(provisional)** | `CONFIG_INVALID` |
 | 2 | `--now` is not given when the `environment` is `production` | `TEST_CLOCK_REFUSED` |
-| 3 | The authorization passes PROTOCOL.md's verification for record 1, steps 1 to 14, limit 1024 bytes. The trusted keys are the appliance file's `trusted` entries whose purpose is `authorization-signing`; an entry's `appliance_id` is the appliance its key belongs to | the code of the first contract step that fails |
+| 3 | The authorization passes PROTOCOL.md's verification for record 1, steps 1 to 14, limit 1024 bytes. The trusted keys are the appliance file's `trusted` entries whose purpose is `authorization-signing` **(provisional)**; an entry's `appliance_id` is the appliance its key belongs to | the code of the first contract step that fails |
 | 4 | now ≥ `issued_at` **(provisional)** | `NOT_YET_VALID` |
 | 5 | now < `expires_at` **(provisional)** | `EXPIRED` |
 
@@ -315,9 +332,18 @@ starting `7` and the fourth `8`, `9`, `a` or `b`.
 
 The **configured limit** is `--max-package-size`. The adapter takes the limit
 from its caller and from nowhere else: not from clapet's policy, the package,
-an environment variable or a built-in default. SOURCE and the gateways pass
-their own record 10's `max_package_size` (key 5); the tests of those programs
-judge that (T-050, T-070).
+an environment variable or a built-in default. SOURCE and the gateways must
+pass their own record 10's `max_package_size` (key 5). No test of this program
+can show that they do, and the plan covers it only in part:
+
+| Whose limit | Where the plan judges an oversized package |
+| --- | --- |
+| SOURCE | AT-26 (T-050). The program is not fixed yet (T-006) |
+| A gateway | Nowhere. **No acceptance id covers a gateway's size limit today:** T-070 owns AT-09, AT-11, AT-16 and AT-17, none about size, so none of them has to catch a gateway that passes another number (requests/T-004.md, item 2) |
+| A receiver, which applies the limit itself (PROTOCOL.md) | AT-27 (T-080). The program is not fixed yet (T-005) |
+
+An oversize case shows that the limit comes from record 10 only if that
+record's `max_package_size` is below the parser ceiling.
 
 A valid value is plain decimal from 1 to 67108864 (the parser ceiling). A
 missing or invalid one is refused with `CONFIG_INVALID`. A package of exactly
@@ -442,7 +468,8 @@ valid UTF-8.
 ### 4.5 Running against clapet-sim
 
 AT-12 and AT-15 run against the real `clapet-sim`; a test of this adapter
-that does not is not evidence (CDS-INTEGRATION.md).
+that does not is not evidence (CDS-INTEGRATION.md). Their self-tests run it too
+(section 2.7).
 
 - **Build** it inside the test with
   `make -C <root>/clapet BUILD=<new directory>`, adding `POLICY=<file>` for a

@@ -15,9 +15,10 @@
 #   make gate-selftest                every gate self-test fixture gets its verdict
 
 REPEAT ?= 20
-# The self-test time budget: seconds one pass over the tests of changed
-# tests/acceptance packages, Test_AT_NN aside, may take with the race detector,
-# on average over verify-repeat's passes (docs/ACCEPTANCE.md section 2.8).
+# The self-test time budget (provisional, docs/requests/T-004.md): seconds one
+# pass over the tests of changed tests/acceptance packages, Test_AT_NN aside,
+# may take with the race detector, on average over verify-repeat's passes
+# (docs/ACCEPTANCE.md section 2.8).
 SELFTEST_PASS_SECONDS := 60
 
 GOLANGCI_CONFIG := deploy/dev/golangci.yml
