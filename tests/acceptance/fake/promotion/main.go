@@ -12,6 +12,8 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -191,6 +193,19 @@ func (p *promoter) eligibility(outbox string) ([]string, error) {
 			if t.Later && !t.Done && !slices.Contains(passed, id) && !p.reported(id) {
 				passed = append(passed, id)
 			}
+		}
+	}
+	// A faulty program sends what it queued before also when the entry no
+	// longer passes, or is no longer there.
+	for id, t := range p.transfers {
+		if t.Done || slices.Contains(passed, id) {
+			continue
+		}
+		_, err := os.Lstat(filepath.Join(outbox, id+".promote"))
+		gone := errors.Is(err, fs.ErrNotExist)
+		if gone && kit.Faulty("sends-queued-when-gone") ||
+			!gone && p.reported(id) && kit.Faulty("sends-queued-when-refused") {
+			passed = append(passed, id)
 		}
 	}
 	return passed, p.save()

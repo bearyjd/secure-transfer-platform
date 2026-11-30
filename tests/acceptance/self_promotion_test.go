@@ -41,6 +41,8 @@ func TestSelfAT19(t *testing.T) {
 		partOf("answers", lostAnswers,
 			fails("new-promotion-each-time", "again, at a later time", "another promotion record"),
 			fails("retries-in-run", "closes the connection"),
+			fails("sends-queued-when-refused", "queued, then its package changed"),
+			fails("sends-queued-when-gone", "queued, then its entry gone"),
 			fails("follows-redirect", "a redirect"),
 			fails("acks-anything", "200 with another package_digest"),
 			fails("acks-wrong-digest", "200 with another package_digest"),

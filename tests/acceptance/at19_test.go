@@ -139,7 +139,8 @@ func (b *promotionBench) refused(label, name string, pkg, receipt []byte, code s
 }
 
 // lostAnswers: until HIGH-DROP answers exactly that it took the bundle, the
-// transfer stays queued, and the same promotion record is sent again.
+// transfer stays queued, and the same promotion record is sent again, in each
+// run in which its outbox entry passes and in no other.
 func lostAnswers(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newPromotionBench(t, prog)
@@ -155,6 +156,27 @@ func lostAnswers(t testing.TB, prog judge.Program) {
 	b.high.behave(drops)
 	waiting("HIGH-DROP reads the bundle and closes the connection", "SERVER_UNAVAILABLE")
 	waiting("again, at a later time", "SERVER_UNAVAILABLE")
+	// A run sends only a transfer whose entry passed in that run (section 8.3):
+	// a queued one is not sent from what was kept, though HIGH-DROP would take
+	// it.
+	b.high.behave(receivesBundle)
+	for _, c := range []struct {
+		label, code  string
+		pkg, receipt []byte
+	}{
+		{"queued, then its package changed", "INCONSISTENT", e.p.corrupted(2).bytes, e.receipt},
+		{"queued, then its receipt changed", "BAD_SIGNATURE", e.p.bytes, changed(e.receipt, -1)},
+	} {
+		b.remove(e.name())
+		b.put(e.name(), c.pkg, c.receipt)
+		b.run(c.label, b.high, promoted{refused: []quarantine{{e.name(), c.code}}})
+		b.sends(c.label, b.high)
+	}
+	b.remove(e.name())
+	b.nothing("queued, then its entry gone")
+	b.add(e)
+	b.high.behave(drops)
+	waiting("queued, then its entry back as it was", "SERVER_UNAVAILABLE")
 	b.runWith("nothing listens", peer(netkit.RefusedURL(t), b.ca, b.server, b.client),
 		promoted{pending: []pendingEntry{{e, "SERVER_UNAVAILABLE"}}})
 	second := b.newHigh(netkit.ServerConfig{})
