@@ -287,10 +287,8 @@ func (b *cdsBench) untouched() func(label string) {
 		b.t.Helper()
 		events := watch.Events(b.t)
 		watch.Close(b.t)
-		for _, e := range events {
-			if e.Mask&judge.Changes != 0 {
-				b.t.Fatalf("%s: nothing may change, but %s", label, e)
-			}
+		if len(events) != 0 {
+			b.t.Fatalf("%s: nothing may change, but %s", label, events[0])
 		}
 	}
 }
@@ -353,10 +351,11 @@ func temporary(name string) bool {
 	return strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".tmp")
 }
 
-// acceptWatched is accept with the device stopped, also watching everything on
+// acceptWatched is accept with the device stopped, also watching every change on
 // the bench: the package is written under a temporary name in its flow directory
 // and renamed to <id>.pkg, which is never created or written in place, and
-// afterwards nothing else is new.
+// afterwards nothing else is new. The program may close the file after it has
+// renamed it.
 //
 // A refused submit changes nothing in the spool at any moment. Of an accepted one
 // the contract says that it leaves no other entry and never touches the other
@@ -378,9 +377,6 @@ func (b *cdsBench) acceptWatched(label string, p parcel, limit uint64) {
 	there := map[string]bool{}         // the paths the program added and left
 	arrived := 0
 	for _, e := range events {
-		if e.Mask&judge.Changes == 0 && e.Dir != flow {
-			continue
-		}
 		passing := slices.Contains(aside, e.Dir) && temporary(e.Name)
 		if e.Dir != flow && !passing {
 			b.t.Fatalf("%s: submit may change only the flow directory %s, but %s", label, flowOf(p.route), e)
@@ -389,8 +385,7 @@ func (b *cdsBench) acceptWatched(label string, p parcel, limit uint64) {
 		case e.Name == "":
 			b.t.Fatalf("%s: submit may not change a directory itself, but %s", label, e)
 		case e.Dir == flow && e.Name == final:
-			if e.Mask&(syscall.IN_CREATE|syscall.IN_MODIFY|syscall.IN_CLOSE_WRITE|syscall.IN_DELETE|
-				syscall.IN_MOVED_FROM) != 0 {
+			if e.Mask&(syscall.IN_CREATE|syscall.IN_MODIFY|syscall.IN_DELETE|syscall.IN_MOVED_FROM) != 0 {
 				b.t.Fatalf("%s: %s may appear only by a rename, but %s", label, final, e)
 			}
 			if e.Mask&syscall.IN_MOVED_TO != 0 {

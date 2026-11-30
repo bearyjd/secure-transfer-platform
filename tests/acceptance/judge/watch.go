@@ -17,14 +17,12 @@ const (
 	// EventDeadline is how long a test waits for something to happen.
 	EventDeadline = 60 * time.Second
 
-	// everything is every event that creates, removes, renames, writes or
-	// changes an entry, and closing an entry that was open for writing.
-	everything = syscall.IN_CREATE | syscall.IN_DELETE | syscall.IN_MOVED_FROM | syscall.IN_MOVED_TO |
-		syscall.IN_MODIFY | syscall.IN_ATTRIB | syscall.IN_CLOSE_WRITE |
-		syscall.IN_DELETE_SELF | syscall.IN_MOVE_SELF
-
-	// Changes is every event that changes what a directory holds.
-	Changes = everything &^ syscall.IN_CLOSE_WRITE
+	// changes is every event that creates, removes, renames, writes or changes
+	// an entry. Each is reported while the call that caused it runs. Closing a
+	// file is not watched: it changes nothing, and it is reported when the last
+	// descriptor goes, which a process that is starting another may delay.
+	changes = syscall.IN_CREATE | syscall.IN_DELETE | syscall.IN_MOVED_FROM | syscall.IN_MOVED_TO |
+		syscall.IN_MODIFY | syscall.IN_ATTRIB | syscall.IN_DELETE_SELF | syscall.IN_MOVE_SELF
 
 	eventHeader = 16 // the fixed part of struct inotify_event
 )
@@ -49,7 +47,7 @@ func (e Event) String() string {
 	}{
 		{syscall.IN_CREATE, "created"}, {syscall.IN_DELETE, "deleted"}, {syscall.IN_MOVED_FROM, "renamed away"},
 		{syscall.IN_MOVED_TO, "renamed here"}, {syscall.IN_MODIFY, "written"},
-		{syscall.IN_ATTRIB, "attributes changed"}, {syscall.IN_CLOSE_WRITE, "closed after being open for writing"},
+		{syscall.IN_ATTRIB, "attributes changed"},
 		{syscall.IN_DELETE_SELF, "itself deleted"}, {syscall.IN_MOVE_SELF, "itself renamed"},
 	} {
 		if e.Mask&b.bit != 0 {
@@ -59,9 +57,9 @@ func (e Event) String() string {
 	return fmt.Sprintf("%q in %s: %s", e.Name, e.Dir, strings.Join(bits, ", "))
 }
 
-// Watcher reports what happens in some directories, in order and without
-// missing anything, from the moment it is made. It reads no clock: it waits for
-// the kernel's events.
+// Watcher reports the changes in some directories, in order and without missing
+// any, from the moment it is made. It reads no clock: it waits for the kernel's
+// events.
 type Watcher struct {
 	file    *os.File
 	fd      int
@@ -104,7 +102,7 @@ func newWatcher(dirs []string) (*Watcher, error) {
 	// A descriptor that does not block gives a file that has read deadlines.
 	w := &Watcher{file: os.NewFile(uintptr(fd), "inotify"), fd: fd, dirs: map[int32]string{}}
 	for _, dir := range dirs {
-		wd, err := syscall.InotifyAddWatch(fd, dir, everything|syscall.IN_ONLYDIR|syscall.IN_DONT_FOLLOW)
+		wd, err := syscall.InotifyAddWatch(fd, dir, changes|syscall.IN_ONLYDIR|syscall.IN_DONT_FOLLOW)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("watch %s: %w", dir, err), w.file.Close())
 		}
@@ -160,7 +158,7 @@ func (w *Watcher) decode(b []byte) ([]Event, error) {
 		if mask&syscall.IN_Q_OVERFLOW != 0 {
 			return nil, errors.New("watch: the kernel dropped events")
 		}
-		if mask&everything == 0 {
+		if mask&changes == 0 {
 			continue // notices that a watch ended, not that something happened
 		}
 		dir, ok := w.dirs[wd]
@@ -173,8 +171,8 @@ func (w *Watcher) decode(b []byte) ([]Event, error) {
 }
 
 // drain returns every event queued up to now, without waiting for more. The
-// kernel queues an event while the call that caused it runs, so everything a
-// program that has exited did is there.
+// kernel queues a change while the call that makes it runs, so every change a
+// program that has exited made is there.
 func (w *Watcher) drain() ([]Event, error) {
 	if w.file == nil {
 		return nil, errors.New("watch: closed")
@@ -199,9 +197,9 @@ func (w *Watcher) drain() ([]Event, error) {
 	}
 }
 
-// Events returns everything that happened in the watched directories since the
-// watch began or since the last call, up to now. A program that has exited has
-// had all its events reported.
+// Events returns every change in the watched directories since the watch began
+// or since the last call, up to now. A program that has exited has had all its
+// changes reported.
 func (w *Watcher) Events(t testing.TB) []Event {
 	t.Helper()
 	events, err := w.drain()

@@ -194,7 +194,7 @@ func TestWatchSeesWhatCameAndWent(t *testing.T) {
 	must(t, os.Rename(filepath.Join(b, "x.tmp"), filepath.Join(b, "final")))
 	events := w.Events(t)
 	if m := changes(events, ".temp"); m&syscall.IN_CREATE == 0 || m&syscall.IN_DELETE == 0 ||
-		m&syscall.IN_MODIFY == 0 || m&syscall.IN_CLOSE_WRITE == 0 {
+		m&syscall.IN_MODIFY == 0 {
 		t.Errorf("the temporary file: %v", events)
 	}
 	if m := changes(events, "final"); m != syscall.IN_MOVED_TO {
@@ -225,11 +225,10 @@ func TestWatchSeesWhatCameAndWent(t *testing.T) {
 	if events := w.Events(t); len(events) != 0 {
 		t.Fatalf("events from reading: %v", events)
 	}
-	// A watched directory that goes away is an event.
-	must(t, os.Remove(filepath.Join(b, "final")))
-	must(t, os.Remove(b))
-	if m := changes(w.Events(t), ""); m&syscall.IN_DELETE_SELF == 0 {
-		t.Errorf("removing a watched directory: mask %#x", m)
+	// Renaming a watched directory is a change.
+	must(t, os.Rename(b, b+"-moved"))
+	if m := changes(w.Events(t), ""); m&syscall.IN_MOVE_SELF == 0 {
+		t.Errorf("renaming a watched directory: mask %#x", m)
 	}
 }
 
