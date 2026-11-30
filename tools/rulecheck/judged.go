@@ -4,8 +4,11 @@ package main
 // copy together with everything under tests/acceptance/ it reaches: helper
 // functions, methods and package variables, found by name. A check is a call
 // that fails the test (t.Error and the like) or a call that is handed the
-// test's *testing.T, together with the conditions it runs under and the
-// number of ways out of its function written before it.
+// test's *testing.T. It belongs to the declaration it is written in (a method,
+// to its receiver's type), and carries the conditions it runs under and the
+// ways out that can keep it from running, each with its own conditions.
+// Names are not resolved by type, so hidden.go also reports a change that can
+// make a call mean something else.
 
 import (
 	"bytes"
@@ -34,6 +37,8 @@ type decl struct {
 	file    string // relative to the tree's root
 	node    ast.Node
 	imports map[string]string // the file's import names, to import paths
+	owner   string            // the directory and name, a method's with its type
+	testing string            // the name the file imports testing under
 }
 
 // testTree is everything declared under one tree's tests/acceptance/.
@@ -43,6 +48,17 @@ type testTree struct {
 	methods map[string]map[string][]decl // directory, name
 	tests   map[string][]decl            // functions in _test.go files, by name
 	testing map[string]bool              // names that hold a testing value
+	structs map[string]bool              // types that embed one of testing's
+	files   []source
+	// names holds, by directory, what is declared at package level or
+	// imported: the names a check can call.
+	names map[string]map[string]bool
+}
+
+// source is one parsed file under tests/acceptance/.
+type source struct {
+	dir, rel string
+	file     *ast.File
 }
 
 // judged compares, for each acceptance id, its test (Test_AT_NN) under
@@ -105,6 +121,8 @@ func readTree(root string) (*testTree, error) {
 		methods: map[string]map[string][]decl{},
 		tests:   map[string][]decl{},
 		testing: map[string]bool{},
+		structs: map[string]bool{},
+		names:   map[string]map[string]bool{},
 	}
 	dir := filepath.Join(root, acceptanceDir)
 	for _, p := range []string{filepath.Join(root, "tests"), dir} {
@@ -169,6 +187,14 @@ func (t *testTree) add(rel string, f *ast.File) error {
 		imports[name] = p
 	}
 	dir := path.Dir(rel)
+	t.files = append(t.files, source{dir: dir, rel: rel, file: f})
+	if t.names[dir] == nil {
+		t.names[dir] = map[string]bool{}
+	}
+	for name := range imports {
+		t.names[dir][name] = true
+	}
+	pkg := testingName(f)
 	put := func(m map[string]map[string][]decl, name string, d decl) {
 		if m[dir] == nil {
 			m[dir] = map[string][]decl{}
@@ -181,20 +207,31 @@ func (t *testTree) add(rel string, f *ast.File) error {
 			if x.Body == nil {
 				continue
 			}
-			d := decl{dir: dir, file: rel, node: x, imports: imports}
+			d := decl{dir: dir, file: rel, node: x, imports: imports, owner: dir + ": " + x.Name.Name, testing: pkg}
 			if x.Recv != nil {
+				d.owner = dir + ": " + receiverType(x) + "." + x.Name.Name
 				put(t.methods, x.Name.Name, d)
 				continue
 			}
+			t.names[dir][x.Name.Name] = true
 			put(t.funcs, x.Name.Name, d)
 			if strings.HasSuffix(rel, "_test.go") {
 				t.tests[x.Name.Name] = append(t.tests[x.Name.Name], d)
 			}
 		case *ast.GenDecl:
 			for _, spec := range x.Specs {
-				if v, ok := spec.(*ast.ValueSpec); ok {
+				switch v := spec.(type) {
+				case *ast.TypeSpec:
+					t.names[dir][v.Name.Name] = true
+				case *ast.ValueSpec:
+					var all []string
 					for _, name := range v.Names {
-						put(t.funcs, name.Name, decl{dir: dir, file: rel, node: v, imports: imports})
+						all = append(all, name.Name)
+					}
+					for _, name := range v.Names {
+						t.names[dir][name.Name] = true
+						put(t.funcs, name.Name, decl{dir: dir, file: rel, node: v, imports: imports,
+							owner: dir + ": " + strings.Join(all, ", "), testing: pkg})
 					}
 				}
 			}
@@ -203,34 +240,65 @@ func (t *testTree) add(rel string, f *ast.File) error {
 	return nil
 }
 
+// receiverType names the type a method is declared on, without * or type
+// parameters.
+func receiverType(fn *ast.FuncDecl) string {
+	if len(fn.Recv.List) != 1 {
+		return ""
+	}
+	e := fn.Recv.List[0].Type
+	for {
+		switch x := e.(type) {
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.Ident:
+			return x.Name
+		default:
+			return ""
+		}
+	}
+}
+
+// testingName returns the name a file imports testing under.
+func testingName(f *ast.File) string {
+	for _, s := range f.Imports {
+		if s.Path.Value == `"testing"` && s.Name != nil {
+			return s.Name.Name
+		}
+	}
+	return "testing"
+}
+
+// isTestingType reports whether a type is one of testing's, in a file that
+// imports testing as pkg, or a struct under tests/acceptance/ that embeds one.
+func (t *testTree) isTestingType(e ast.Expr, pkg string) bool {
+	if s, ok := e.(*ast.StarExpr); ok {
+		e = s.X
+	}
+	named := func(name string) bool { return slices.Contains([]string{"T", "B", "F", "TB"}, name) }
+	switch x := e.(type) {
+	case *ast.SelectorExpr:
+		id, ok := x.X.(*ast.Ident)
+		return ok && id.Name == pkg && named(x.Sel.Name)
+	case *ast.Ident:
+		return t.structs[x.Name] || (pkg == "." && named(x.Name))
+	}
+	return false
+}
+
 // findTestingNames records every name declared with one of testing's types, or
 // with a struct that embeds one, and every name assigned from such a name.
 func (t *testTree) findTestingNames(files []*ast.File) {
-	structs := map[string]bool{}
 	// pkg is the name the file at hand imports testing under.
 	pkg := "testing"
-	enter := func(f *ast.File) {
-		pkg = "testing"
-		for _, s := range f.Imports {
-			if s.Path.Value == `"testing"` && s.Name != nil {
-				pkg = s.Name.Name
-			}
-		}
-	}
-	named := func(name string) bool { return slices.Contains([]string{"T", "B", "F", "TB"}, name) }
-	isTesting := func(e ast.Expr) bool {
-		if s, ok := e.(*ast.StarExpr); ok {
-			e = s.X
-		}
-		switch x := e.(type) {
-		case *ast.SelectorExpr:
-			id, ok := x.X.(*ast.Ident)
-			return ok && id.Name == pkg && named(x.Sel.Name)
-		case *ast.Ident:
-			return structs[x.Name] || (pkg == "." && named(x.Name))
-		}
-		return false
-	}
+	enter := func(f *ast.File) { pkg = testingName(f) }
+	isTesting := func(e ast.Expr) bool { return t.isTestingType(e, pkg) }
 	for _, f := range files {
 		enter(f)
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -249,7 +317,7 @@ func (t *testTree) findTestingNames(files []*ast.File) {
 			}
 			for _, field := range fields.List {
 				if len(field.Names) == 0 && isTesting(field.Type) {
-					structs[spec.Name.Name] = true
+					t.structs[spec.Name.Name] = true
 				}
 			}
 			return true
@@ -358,13 +426,14 @@ func failing(method string) bool {
 
 // check is one call in a judged test or in something it reaches.
 type check struct {
-	failing      bool   // fails the test itself
-	delegated    bool   // is handed a testing value
-	recv, method string // for a method call
-	args         string // recv and arguments, without the method
-	text         string // the whole call, as written
-	guard        string // the conditions it runs under
-	exits        int    // ways out of its functions written before it
+	failing      bool     // fails the test itself
+	delegated    bool     // is handed a testing value
+	recv, method string   // for a method call
+	args         string   // recv and arguments, without the method
+	text         string   // the whole call, as written
+	guard        string   // the conditions it runs under
+	exits        []string // the ways out that can keep it from running
+	owner        string   // the declaration it is written in
 	file         string
 	line         int
 }
@@ -395,7 +464,7 @@ func (t *testTree) calls(decls []decl) ([]check, error) {
 			if !ok {
 				return true
 			}
-			c := check{file: d.file, line: t.fset.Position(call.Pos()).Line}
+			c := check{owner: d.owner, file: d.file, line: t.fset.Position(call.Pos()).Line}
 			var args []string
 			for _, a := range call.Args {
 				args = append(args, show(a))
@@ -416,7 +485,7 @@ func (t *testTree) calls(decls []decl) ([]check, error) {
 			if c.method == "" && !c.delegated {
 				return true
 			}
-			c.guard, c.exits = guardOf(stack, show)
+			c.guard, c.exits = guardOf(stack, show), exitsOf(stack, show)
 			found = append(found, c)
 			return true
 		})
@@ -424,12 +493,9 @@ func (t *testTree) calls(decls []decl) ([]check, error) {
 	return found, perr
 }
 
-// guardOf describes the conditions the last node of the stack runs under, and
-// counts the ways out written before it in each function around it.
-func guardOf(stack []ast.Node, show func(ast.Node) string) (string, int) {
-	target := stack[len(stack)-1]
+// guardOf describes the conditions the last node of the stack runs under.
+func guardOf(stack []ast.Node, show func(ast.Node) string) string {
 	var guards []string
-	exits := 0
 	// header joins the parts of a statement's header that are there.
 	header := func(parts ...ast.Node) string {
 		var s []string
@@ -450,10 +516,7 @@ func guardOf(stack []ast.Node, show func(ast.Node) string) (string, int) {
 	for i := 0; i < len(stack)-1; i++ {
 		child := stack[i+1]
 		switch x := stack[i].(type) {
-		case *ast.FuncDecl:
-			exits += exitsBefore(x.Body, target.Pos())
 		case *ast.FuncLit:
-			exits += exitsBefore(x.Body, target.Pos())
 			g := "func"
 			if i > 0 {
 				switch p := stack[i-1].(type) {
@@ -507,7 +570,7 @@ func guardOf(stack []ast.Node, show func(ast.Node) string) (string, int) {
 			}
 		}
 	}
-	return strings.Join(guards, " / "), exits
+	return strings.Join(guards, " / ")
 }
 
 // otherCases names the cases of a switch that has a default, which is taken
@@ -545,51 +608,136 @@ func exprNode(e ast.Expr) ast.Node {
 	return e
 }
 
-// exitsBefore counts the returns and jumps of one function, its function
-// literals apart, that end before pos.
-func exitsBefore(body *ast.BlockStmt, pos token.Pos) int {
-	n := 0
-	ast.Inspect(body, func(x ast.Node) bool {
-		switch x.(type) {
+// exitsOf describes, for each function around the last node of the stack, the
+// returns and jumps that can keep that node from running: those written before
+// it, and those written after it in a loop around it that leave that loop, so
+// that a later round never comes. Each is named with the conditions it runs
+// under.
+func exitsOf(stack []ast.Node, show func(ast.Node) string) []string {
+	target := stack[len(stack)-1]
+	var found []string
+	for i, n := range stack[:len(stack)-1] {
+		var body *ast.BlockStmt
+		switch x := n.(type) {
+		case *ast.FuncDecl:
+			body = x.Body
 		case *ast.FuncLit:
-			return false
-		case *ast.ReturnStmt, *ast.BranchStmt:
-			if x.End() <= pos {
-				n++
-			}
+			body = x.Body
+		default:
+			continue
 		}
-		return true
-	})
-	return n
+		around := map[ast.Node]bool{}
+		for _, a := range stack[i+1 : len(stack)-1] {
+			around[a] = true
+		}
+		var path []ast.Node
+		ast.Inspect(body, func(x ast.Node) bool {
+			if x == nil {
+				path = path[:len(path)-1]
+				return true
+			}
+			if _, ok := x.(*ast.FuncLit); ok {
+				return false
+			}
+			path = append(path, x)
+			var what string
+			switch s := x.(type) {
+			case *ast.ReturnStmt:
+				what = "return"
+			case *ast.BranchStmt:
+				what = s.Tok.String()
+				if s.Label != nil {
+					what += " " + s.Label.Name
+				}
+			default:
+				return true
+			}
+			if x.End() <= target.Pos() || (x.Pos() >= target.End() && leavesLoop(path, around)) {
+				found = append(found, what+" under "+strconv.Quote(guardOf(path, show)))
+			}
+			return true
+		})
+	}
+	return found
 }
 
-// compareTest reports, for one judged test and what it reaches: a failing
-// check of BASE's that became a call which does not fail the test, such as
-// t.Fatalf turned into t.Logf; failing that, fewer failing checks than at
-// BASE; and failing that, a check that no longer runs as it did: under the
-// same conditions, with no further way out before it.
+// leavesLoop reports whether the last node of the path, a return or a jump,
+// leaves a loop that is among around, the statements around a check.
+func leavesLoop(path []ast.Node, around map[ast.Node]bool) bool {
+	isLoop := func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return true
+		}
+		return false
+	}
+	// inLoop reports whether a loop around both starts after path[from].
+	inLoop := func(from int) bool {
+		return slices.ContainsFunc(path[from:], func(n ast.Node) bool { return around[n] && isLoop(n) })
+	}
+	branch, ok := path[len(path)-1].(*ast.BranchStmt)
+	if !ok || branch.Tok == token.GOTO {
+		return inLoop(0)
+	}
+	if branch.Label != nil {
+		for i, n := range path {
+			if l, ok := n.(*ast.LabeledStmt); ok && l.Label.Name == branch.Label.Name {
+				if branch.Tok == token.CONTINUE {
+					return inLoop(i + 2) // a loop inside the labelled one
+				}
+				return inLoop(i)
+			}
+		}
+		return inLoop(0)
+	}
+	if branch.Tok != token.BREAK {
+		return false
+	}
+	for i := len(path) - 2; i >= 0; i-- {
+		switch path[i].(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return around[path[i]]
+		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			return false
+		}
+	}
+	return false
+}
+
+// compareTest reports, for one judged test and what it reaches, what can make
+// a call mean something else (hidden.go); and a failing check of BASE's that
+// became a call which does not fail the test, such as t.Fatalf turned into
+// t.Logf, or failing that, fewer failing checks than at BASE, or failing that,
+// a check that no longer runs as it did: in the same declaration, under the
+// same conditions, with no other way out that can keep it from running.
 func compareTest(name, id string, old *testTree, base decl, head *testTree, now decl) ([]finding, error) {
 	at := func(file string, line int, format string, a ...any) finding {
 		return finding{file: file, line: line, rule: "weakened-assertion",
 			msg: fmt.Sprintf("%s is judged by %s and ", name, id) + fmt.Sprintf(format, a...)}
 	}
-	bcalls, err := old.calls(old.reached(base))
+	bdecls, hdecls := old.reached(base), head.reached(now)
+	bcalls, err := old.calls(bdecls)
 	if err != nil {
 		return nil, fmt.Errorf("compare %s with BASE: %w", name, err)
 	}
-	hcalls, err := head.calls(head.reached(now))
+	hcalls, err := head.calls(hdecls)
 	if err != nil {
 		return nil, fmt.Errorf("compare %s: %w", name, err)
+	}
+	var found []finding
+	for _, h := range hiddenChanges(old, bdecls, bcalls, head, hdecls) {
+		found = append(found, at(h.file, h.line, "%s", h.msg))
 	}
 	baseFail := map[string][]check{}
 	var keys []string
 	nbase := 0
 	for _, c := range bcalls {
 		if c.failing {
-			if _, seen := baseFail[c.args]; !seen {
-				keys = append(keys, c.args)
+			k := c.owner + "\x00" + c.args
+			if _, seen := baseFail[k]; !seen {
+				keys = append(keys, k)
 			}
-			baseFail[c.args] = append(baseFail[c.args], c)
+			baseFail[k] = append(baseFail[k], c)
 			nbase++
 		}
 	}
@@ -599,13 +747,13 @@ func compareTest(name, id string, old *testTree, base decl, head *testTree, now 
 	for _, c := range hcalls {
 		switch {
 		case c.failing:
-			headFail[c.args]++
+			headFail[c.owner+"\x00"+c.args]++
 			nhead++
 		case c.method != "":
-			headOther[c.args] = append(headOther[c.args], c)
+			headOther[c.owner+"\x00"+c.args] = append(headOther[c.owner+"\x00"+c.args], c)
 		}
 	}
-	var found []finding
+	weakened := len(found)
 	for _, k := range keys {
 		lost := baseFail[k][min(headFail[k], len(baseFail[k])):]
 		for i, was := range lost {
@@ -618,12 +766,12 @@ func compareTest(name, id string, old *testTree, base decl, head *testTree, now 
 				was.recv, was.method, is.recv, is.method))
 		}
 	}
-	if len(found) > 0 {
+	if len(found) > weakened {
 		return found, nil
 	}
 	if nhead < nbase {
-		return []finding{at(now.file, head.line(now.node),
-			"has %d failing check(s) where BASE had %d; a judged test must not lose one", nhead, nbase)}, nil
+		return append(found, at(now.file, head.line(now.node),
+			"has %d failing check(s) where BASE had %d; a judged test must not lose one", nhead, nbase)), nil
 	}
 	for _, c := range unmatched(bcalls, hcalls) {
 		where := "outside any condition"
@@ -631,63 +779,88 @@ func compareTest(name, id string, old *testTree, base decl, head *testTree, now 
 			where = "under " + strconv.Quote(c.guard)
 		}
 		found = append(found, at(now.file, head.line(now.node),
-			"BASE's check %s, %s, no longer runs as it did (a condition changed, a way out was added before it, "+
+			"BASE's check %s, %s, no longer runs as it did (a condition changed, a way out was added or changed, "+
 				"or it was dropped); a judged test must not lose one", strconv.Quote(c.text), where))
 	}
 	return found, nil
 }
 
 // unmatched returns the checks of BASE's that none of the change's stands for.
-// A check needs one of the same kind, under the same conditions, with no more
-// ways out before it: a failing check may have another message, a delegated
-// one must be the same call. Checks written as before are matched first, so
-// that the one reported is one that changed.
+// A check needs one of its own: of the same kind, in the same declaration,
+// under the same conditions, and kept from running by no way out that BASE's
+// was not. A failing check may have another message, a delegated one must be
+// the same call. As many are matched as can be, those still written as before
+// first, so that the one reported is one that changed.
 func unmatched(base, head []check) []check {
-	var want, have []check
-	for _, c := range base {
-		if c.failing || c.delegated {
-			want = append(want, c)
-		}
-	}
-	for _, c := range head {
-		if c.failing || c.delegated {
-			have = append(have, c)
-		}
-	}
-	// Matching those with the fewest ways out first finds a match whenever
-	// there is one.
-	byExits := func(a, b check) int { return a.exits - b.exits }
-	slices.SortStableFunc(want, byExits)
-	slices.SortStableFunc(have, byExits)
-	match := func(key func(check) string) {
-		free := map[string][]int{}
-		for i, c := range have {
-			free[key(c)] = append(free[key(c)], i)
-		}
-		used := map[int]bool{}
-		want = slices.DeleteFunc(want, func(c check) bool {
-			k := key(c)
-			if len(free[k]) == 0 || have[free[k][0]].exits > c.exits {
-				return false
-			}
-			used[free[k][0]] = true
-			free[k] = free[k][1:]
-			return true
-		})
-		var left []check
-		for i, c := range have {
-			if !used[i] {
-				left = append(left, c)
+	keep := func(all []check) []check {
+		var out []check
+		for _, c := range all {
+			if c.failing || c.delegated {
+				out = append(out, c)
 			}
 		}
-		have = left
+		return out
 	}
-	match(func(c check) string { return fmt.Sprint(c.failing, "\x00", c.guard, "\x00", c.text) })
-	match(func(c check) string {
-		if c.failing {
-			return "fail\x00" + c.guard
+	want, have := keep(base), keep(head)
+	same := func(w, h check) bool {
+		return w.failing == h.failing && w.owner == h.owner && w.guard == h.guard && subset(h.exits, w.exits)
+	}
+	// fits[i] lists what can stand for want[i], as written first.
+	fits := make([][]int, len(want))
+	var first, rest []int
+	for i, w := range want {
+		var loose []int
+		for j, h := range have {
+			switch {
+			case !same(w, h):
+			case w.text == h.text:
+				fits[i] = append(fits[i], j)
+			case w.failing:
+				loose = append(loose, j)
+			}
 		}
-		return "call\x00" + c.guard + "\x00" + c.text
-	})
-	return want
+		if len(fits[i]) > 0 {
+			first = append(first, i)
+		} else {
+			rest = append(rest, i)
+		}
+		fits[i] = append(fits[i], loose...)
+	}
+	takenBy := map[int]int{}
+	var take func(i int, seen map[int]bool) bool
+	take = func(i int, seen map[int]bool) bool {
+		for _, j := range fits[i] {
+			if seen[j] {
+				continue
+			}
+			seen[j] = true
+			if other, ok := takenBy[j]; !ok || take(other, seen) {
+				takenBy[j] = i
+				return true
+			}
+		}
+		return false
+	}
+	var left []check
+	for _, i := range append(first, rest...) {
+		if !take(i, map[int]bool{}) {
+			left = append(left, want[i])
+		}
+	}
+	return left
+}
+
+// subset reports whether every item of a is in b, as many times as in a.
+func subset(a, b []string) bool {
+	count := map[string]int{}
+	for _, x := range b {
+		count[x]++
+	}
+	for _, x := range a {
+		if count[x] == 0 {
+			return false
+		}
+		count[x]--
+	}
+	return true
 }

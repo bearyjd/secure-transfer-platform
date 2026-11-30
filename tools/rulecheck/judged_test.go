@@ -160,6 +160,10 @@ func TestRunExitStatus(t *testing.T) {
 func FuzzJudged(f *testing.F) {
 	f.Add(at990, strings.Replace(at990, "t.Fatalf(", "t.Logf(", 1))
 	f.Add("package p\n", "package p\nfunc Test_AT_990(t *testing.T) {}\n")
+	// A check in a method, with ways out around it, and names hidden at head.
+	loop := "package p\ntype g struct{}\nfunc (g) c(t *testing.T) {\nL:\nfor range 2 {\nswitch {\ncase a():\ncontinue L\n}\n" +
+		"t.Error(1)\nif b() {\nbreak\n}\n}\n}\nfunc Test_AT_990(t *testing.T) { var v g; v.c(t) }\n"
+	f.Add(loop, loop+"type q struct {\n*testing.T\nFatal func()\n}\nfunc (q) c(*testing.T) { for g, t := range v {} }\n")
 	f.Fuzz(func(t *testing.T, base, head string) {
 		root, old := t.TempDir(), t.TempDir()
 		writeTree(t, old, map[string]string{"tests/acceptance/a_test.go": base})
@@ -220,7 +224,7 @@ func TestJudgedAcrossHelpers(t *testing.T) {
 		file    = "tests/acceptance/synthetic/at991_test.go"
 		harness = "tests/acceptance/synthetic/harness/harness.go"
 		prefix  = ": weakened-assertion: Test_AT_991 is judged by AT-991 and "
-		dropped = ", no longer runs as it did (a condition changed, a way out was added before it, " +
+		dropped = ", no longer runs as it did (a condition changed, a way out was added or changed, " +
 			"or it was dropped); a judged test must not lose one"
 	)
 	replace := func(s, old, new string) string {
@@ -286,6 +290,143 @@ func TestJudgedAcrossHelpers(t *testing.T) {
 			slices.Sort(got)
 			if !slices.Equal(got, want) {
 				t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
+// at992 is a judged test whose checks can be made dead or silent without a
+// change to their text.
+const at992 = `package synthetic
+
+import "testing"
+
+type gate struct{}
+
+func (gate) mustBeHigh(t *testing.T, name string) {
+	if route(name) != "high" {
+		t.Errorf("%s did not go high", name)
+	}
+}
+
+type spare struct{}
+
+func (spare) unrelated() {}
+
+type loud struct{ testing.TB }
+
+type counter struct {
+	testing.TB
+	Failed func() bool
+}
+
+func (l loud) Errorf(format string, args ...any) { l.TB.Errorf("loud: "+format, args...) }
+
+func requireHigh(t *testing.T, name string) {
+	if route(name) != "high" {
+		t.Fatalf("%s did not go high", name)
+	}
+}
+
+func Test_AT_992(t *testing.T) {
+	requireHigh(t, "first")
+	var g gate
+	g.mustBeHigh(t, "second")
+	loud{t}.Errorf("%s", "third")
+	ready := true
+	for _, name := range names {
+		if !ready {
+			continue
+		}
+		if got := route(name); got != "high" {
+			t.Errorf("%s went %s", name, got)
+		}
+	}
+}
+`
+
+func TestJudgedHiddenChecks(t *testing.T) {
+	const quiet = "\ntype quiet struct{ *testing.T }\n\nfunc (quiet) Errorf(string, ...any) {}\n"
+	for name, c := range map[string]struct {
+		edits [][2]string // replacements in at992, in order
+		add   string      // declarations appended
+		want  string      // a part of a finding, or "" for no finding
+	}{
+		"unchanged": {},
+		"function field changed": {edits: [][2]string{{"Failed func() bool", "Failed func() int"}},
+			want: "its own Failed on counter"},
+		"ordinary additions": {edits: [][2]string{
+			{"\tready := true\n", "\tready := true\n\textra := route(\"x\")\n\tif extra != \"high\" {\n\t\tt.Error(extra)\n\t}\n"},
+		}, add: "\nfunc (spare) helper(name string) string { return name }\n"},
+		"local variable hides a helper": {edits: [][2]string{
+			{"\trequireHigh(t, \"first\")\n", "\trequireHigh := func(*testing.T, string) {}\n\trequireHigh(t, \"first\")\n"},
+		}, add: "\nvar _ = requireHigh\n", want: "declares requireHigh, which hides"},
+		"parameter hides a helper": {edits: [][2]string{
+			{"\trequireHigh(t, \"first\")\n",
+				"\tfunc(requireHigh func(*testing.T, string)) {\n\t\trequireHigh(t, \"first\")\n\t}(func(*testing.T, string) {})\n"},
+		}, want: "declares requireHigh, which hides"},
+		"constant hides true": {add: "\nconst true = false\n", want: "declares true, which hides"},
+		"testing value shadowed by a silent wrapper": {edits: [][2]string{
+			{"func Test_AT_992(t *testing.T) {\n", "func Test_AT_992(tt *testing.T) {\n\tt := quiet{tt}\n"},
+		}, add: quiet, want: "Errorf"},
+		"silent wrapper declared": {add: quiet, want: "its own Errorf on quiet"},
+		"silent function field": {add: "\ntype mute struct {\n\t*testing.T\n\tFatalf func(string, ...any)\n}\n",
+			want: "its own Fatalf on mute"},
+		"silent subtests": {add: "\ntype once struct{ *testing.T }\n\nfunc (once) Run(string, func(*testing.T)) bool { return true }\n",
+			want: "its own Run on once"},
+		"override emptied": {edits: [][2]string{{`{ l.TB.Errorf("loud: "+format, args...) }`, "{}"}},
+			want: "its own Errorf on loud"},
+		"testing value replaced": {edits: [][2]string{
+			{"\trequireHigh(t, \"first\")\n", "\tt = new(testing.T)\n\trequireHigh(t, \"first\")\n"},
+		}, want: "gives the testing value t"},
+		"method emptied, a copy kept elsewhere": {edits: [][2]string{
+			{"func (gate) mustBeHigh(", "func (gate) mustBeHigh(*testing.T, string) {}\n\nfunc (spare) mustBeHigh("},
+		}, add: "\nvar _ = spare.mustBeHigh\n", want: "no longer runs as it did"},
+		"helper emptied, a copy kept elsewhere": {edits: [][2]string{
+			{"func requireHigh(", "func requireHigh(*testing.T, string) {}\n\nfunc oldRequireHigh("},
+			{"\trequireHigh(t, \"first\")\n", "\t_ = oldRequireHigh\n\trequireHigh(t, \"first\")\n"},
+		}, want: "no longer runs as it did"},
+		"second testing value for a name": {edits: [][2]string{
+			{"\tloud{t}.Errorf(\"%s\", \"third\")\n", "\tt := loud{t}\n\tt.Errorf(\"%s\", \"third\")\n"},
+		}, want: "gives the testing value t"},
+		"package hides a predeclared name by a function": {add: "\nfunc recover() any { return nil }\n",
+			want: "declares recover"},
+		"dot import": {edits: [][2]string{{`import "testing"`, "import (\n\t. \"strings\"\n\t\"testing\"\n)"}},
+			want: "adds a dot import"},
+		"loop left by a labelled continue": {edits: [][2]string{
+			{"\tfor _, name := range names {\n", "outer:\n\tfor range 1 {\n\tfor _, name := range names {\n"},
+			{"\t\t\tt.Errorf(\"%s went %s\", name, got)\n\t\t}\n\t}\n",
+				"\t\t\tt.Errorf(\"%s went %s\", name, got)\n\t\t}\n\t\tcontinue outer\n\t}\n\t}\n"},
+		}, want: "no longer runs as it did"},
+		"another type receives the call": {edits: [][2]string{{"var g gate", "var g spare"}},
+			add: "\nfunc (spare) mustBeHigh(*testing.T, string) {}\n", want: "a second method mustBeHigh"},
+		"earlier exit inverted": {edits: [][2]string{{"if !ready {", "if ready {"}},
+			want: "no longer runs as it did"},
+		"loop left after the check": {edits: [][2]string{
+			{"\t\t\tt.Errorf(\"%s went %s\", name, got)\n\t\t}\n", "\t\t\tt.Errorf(\"%s went %s\", name, got)\n\t\t}\n\t\tbreak\n"},
+		}, want: "no longer runs as it did"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			head := at992
+			for _, e := range c.edits {
+				next := strings.Replace(head, e[0], e[1], 1)
+				if next == head {
+					t.Fatalf("fixture edit %q did not apply", e[0])
+				}
+				head = next
+			}
+			got := judgedLines(t, at992, head+c.add, "AT-992")
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("findings %q, want none", got)
+				}
+				return
+			}
+			if !slices.ContainsFunc(got, func(l string) bool {
+				return strings.Contains(l, ": weakened-assertion: Test_AT_992 is judged by AT-992 and ") &&
+					strings.Contains(l, c.want)
+			}) {
+				t.Fatalf("findings %q, want one that says %q", got, c.want)
 			}
 		})
 	}

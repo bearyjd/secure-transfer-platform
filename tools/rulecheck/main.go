@@ -7,16 +7,22 @@
 // help tests (everything under tests/, and a file that takes a testing value):
 //
 //   - test-skip (rule 5): t.Skip, Skipf and SkipNow, also through an
-//     interface; runtime.Goexit; setting a test.* flag; a TestMain that does
-//     not run the tests or loses their result; a test file with a build
+//     interface; runtime.Goexit; setting a test.* flag; a TestMain, or a
+//     function handed its *testing.M, that is not written in one of the few
+//     shapes that always run the tests and keep their result (testmain.go);
+//     an exit in init or in a package variable; a test file with a build
 //     constraint, or a name that limits what builds it;
-//   - test-sleep (rule 5): time.Sleep and syscall.Nanosleep, and a receive
-//     from a timer or ticker that waits for nothing else;
+//   - test-sleep (rule 5): time.Sleep, time.AfterFunc and syscall.Nanosleep,
+//     and a receive from a timer or ticker that waits for nothing else;
 //   - test-retry (rule 5): a loop that repeats the same operation until its
 //     error says it worked (retry.go);
 //   - test-network (rule 6): dialling, listening and name lookup in net,
 //     net/http, httptest's loopback servers and the other standard clients,
-//     http.DefaultClient and DefaultTransport, and raw sockets.
+//     http.DefaultClient and DefaultTransport, a request through an
+//     http.RoundTripper, and raw sockets. A server made by
+//     httptest.NewTestServer is in memory: write <server>.Client().Get (or Do,
+//     Head, Post, PostForm) and <server>.Client().Transport.RoundTrip where
+//     the request is made.
 //
 // And, in every Go file outside internal/crypto/, crypto-outside-internal-crypto
 // (rule 7): an import of crypto/..., golang.org/x/crypto or a known library of
@@ -25,7 +31,8 @@
 // judged reports a test the change is judged by, under tests/acceptance/,
 // which compared with the copy of tests/acceptance/ under DIR lost a failing
 // check (rule 3): one became a call that does not fail, was dropped, or no
-// longer runs as it did, in the test or in what it reaches (judged.go).
+// longer runs as it did, in the test or in what it reaches (judged.go); and an
+// addition that can give a check's text another meaning (hidden.go).
 //
 // These checks read source. They do not prove that a test is honest. They are
 // known not to see:
@@ -33,27 +40,49 @@
 //   - retries: by recursion or goto; in a helper, a library (an "eventually"
 //     function) or a closure that sets the error it checks; of an operation
 //     that reports success by a boolean or a status, not an error; ended by a
-//     flag set inside a branch; of an operation that is given the attempt
+//     flag set inside a branch; run a fixed number of times and passed if the
+//     successes counted are enough; of an operation that is given the attempt
 //     number (or a value computed from it) or its own previous result, or is
 //     a method named like a stream's next item (Next, Read, Recv, Scan,
 //     Decode, ...);
 //   - skips: a test that returns early on a condition, or that was deleted,
-//     renamed or moved where the go command does not look;
-//   - sleeps: waiting on a timer kept in a variable, on a context deadline, or
-//     in another program;
-//   - network: through a method on an interface of the test's own, through
+//     renamed or moved where the go command does not look; an exit in a
+//     function that TestMain or init calls without handing it the *testing.M;
+//     a third-party function handed the *testing.M; a helper process's
+//     variable that the package sets for itself;
+//   - sleeps: waiting on a timer kept in a variable, on a context deadline, in
+//     a select whose other cases never happen, or in another program;
+//   - network: through a method on an interface of the test's own, through a
+//     real transport wrapped in the test's own RoundTripper, through an
+//     in-memory server's client whose Transport the test replaced, through
 //     production code or a third-party library, or through another program;
 //   - crypto: an unlisted library, cgo, or go:linkname;
 //   - judged tests: changed data (a table, an expected value held in a
-//     variable, a testdata file), a changed stand-in, helpers outside
-//     tests/acceptance/, assertion libraries not handed the testing value, or
-//     a testing value this check cannot name.
+//     variable, a testdata file), a changed stand-in, including which of two
+//     types BASE already has a value is of, a package variable that holds a
+//     helper and is assigned elsewhere, helpers outside tests/acceptance/,
+//     assertion libraries not handed the testing value, or a testing value
+//     this check cannot name.
 //
-// The retry rule also reports some loops that are not retries: one that reads
-// a stream through a function or a method with another name, and goes past a
-// bad item or stops at the end of it, looks the same as one that tries again.
-// A judged test may not be reorganised: moving a check to other conditions is
-// reported even when it is as strict.
+// They also report some code that breaks no rule:
+//
+//   - retries: a loop that reads a stream through a function or a method with
+//     another name, and goes past a bad item or stops at the end of it, looks
+//     the same as one that tries again; so does waiting in a loop, on a ticker
+//     and a deadline, for another program's file to appear;
+//   - skips: any other shape of TestMain, such as one that runs the tests in a
+//     function literal (use a named function that takes *testing.M); a helper
+//     process opened by anything but if os.Getenv("..HELPER..") == "<value>";
+//     a test file for a build tag, as integration/cds/mock's cdsmock would be
+//     (test the mock from an untagged test that builds it with -tags cdsmock);
+//   - network: an in-memory server's client kept in a variable or handed to
+//     other code, a client or transport with a stand-in of the test's own, and
+//     loopback and unix sockets;
+//   - judged tests: a test may not be reorganised, so moving a check to another
+//     function or to other conditions is reported even when it is as strict;
+//     so is a new local that has the name of a package-level declaration or an
+//     import, and a new or changed fake with its own Error or Fatal method,
+//     whether or not a check goes through it.
 //
 // Each finding is one line, "<file>:<line>: <rule>: <message>", with <file>
 // relative to the repository root. The exit status is 0 when there is no
