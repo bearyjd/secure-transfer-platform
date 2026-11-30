@@ -464,3 +464,144 @@ func TestObjectNameNamesOnlyPackageLevelThings(t *testing.T) {
 		}
 	}
 }
+
+// onceSources declares functions that a fuzz target reaches, if at all, through
+// what makes the function it fuzzes with. Those named Hit... are run for the
+// inputs; those named Miss... are called once, to make something.
+const onceSources = `package o
+
+func MissConfig(raw []byte) func(byte) bool           { return nil }
+func MissPackageConfig(raw []byte) func(byte) bool    { return nil }
+func MissParseSeed(raw []byte) (int, error)           { return 0, nil }
+func MissSeedConfig(raw []byte) func(byte) bool       { return nil }
+func MissInMaker(raw []byte)                          {}
+func MissInInvoked(raw []byte)                        {}
+func MissInBuilder(raw []byte)                        {}
+func MissInMethodMaker(raw []byte)                    {}
+func MissCounted(raw []byte)                          {}
+func MissUnreturned(raw []byte)                       {}
+func MissNestedReturn(raw []byte)                     {}
+
+func HitFromMaker(raw []byte)       {}
+func HitFromInvoked(raw []byte)     {}
+func HitFromBuilder(raw []byte)     {}
+func HitFromBuilt(raw []byte)       {}
+func HitFromMethodMaker(raw []byte) {}
+func HitNamedResult(raw []byte)     {}
+func HitReturnedVariable(raw []byte) {}
+func HitAdapted(raw []byte)         {}
+func HitAdaptedTwice(raw []byte)    {}
+func HitConverted(raw []byte)       {}
+func HitInAList(raw []byte)         {}
+func HitMadeInCallback(raw []byte) func(byte) bool { return nil }
+`
+
+const onceTests = `package o
+
+import "testing"
+
+type callback = func(*testing.T, []byte)
+
+type named func(*testing.T, []byte)
+
+type harness struct{}
+
+func (harness) callback() callback {
+	MissInMethodMaker(nil)
+	return func(t *testing.T, b []byte) { HitFromMethodMaker(b) }
+}
+
+func wrap(int, error) callback { return func(*testing.T, []byte) {} }
+
+func sized(int) callback { return func(*testing.T, []byte) {} }
+
+func count(f func([]byte)) int { return 0 }
+
+func adapt(f func([]byte)) func([]byte) { return func(b []byte) { f(b) } }
+
+func maker() callback {
+	MissInMaker(nil)
+	unused := func() { MissUnreturned(nil) }
+	_ = unused
+	sort := func() int {
+		return func() int { MissNestedReturn(nil); return 0 }()
+	}
+	_ = sort
+	return func(t *testing.T, b []byte) { HitFromMaker(b) }
+}
+
+func namedResult() (c callback) {
+	c = func(t *testing.T, b []byte) { HitNamedResult(b) }
+	return
+}
+
+func returnedVariable() callback {
+	c := func(t *testing.T, b []byte) { HitReturnedVariable(b) }
+	return c
+}
+
+var packageMatch = MissPackageConfig(nil)
+
+func FuzzConfig(f *testing.F) {
+	match := MissConfig([]byte("a"))
+	f.Fuzz(func(t *testing.T, b []byte) { match(0); packageMatch(0) })
+}
+
+func FuzzSeed(f *testing.F)       { f.Fuzz(wrap(MissParseSeed([]byte("constant")))) }
+func FuzzCounted(f *testing.F)    { f.Fuzz(sized(count(MissCounted))) }
+func FuzzMaker(f *testing.F)      { f.Fuzz(maker()) }
+func FuzzMethod(f *testing.F)     { f.Fuzz(harness{}.callback()) }
+func FuzzNamedOne(f *testing.F)   { f.Fuzz(namedResult()) }
+func FuzzReturned(f *testing.F)   { f.Fuzz(returnedVariable()) }
+func FuzzConverted(f *testing.F)  { f.Fuzz(named(func(t *testing.T, b []byte) { HitConverted(b) })) }
+
+func FuzzSetup(f *testing.F) {
+	seeded := adapt(MissSeedConfigAdapter())
+	invoked := func() func([]byte) {
+		MissInInvoked(nil)
+		return func(b []byte) { HitFromInvoked(b) }
+	}()
+	build := func() func([]byte) {
+		MissInBuilder(nil)
+		return func(b []byte) { HitFromBuilder(b) }
+	}
+	built := build()
+	again := func() func([]byte) { return HitFromBuiltBody }
+	other := again()
+	adapted := adapt(HitAdapted)
+	twice := adapt(adapt(HitAdaptedTwice))
+	list := []func([]byte){adapt(HitInAList)}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		seeded(b)
+		invoked(b)
+		built(b)
+		other(b)
+		adapted(b)
+		twice(b)
+		list[0](b)
+		check := HitMadeInCallback(b)
+		check(0)
+	})
+}
+
+func MissSeedConfigAdapter() func([]byte) {
+	MissSeedConfig(nil)
+	return func([]byte) {}
+}
+
+func HitFromBuiltBody(b []byte) { HitFromBuilt(b) }
+`
+
+// The call that made what the fuzzing runs happened once. It is not a call the
+// fuzzing makes, even when what it made is a function.
+func TestACallThatOnlyMadeTheFuzzedFunctionDoesNotCount(t *testing.T) {
+	head := module(t, map[string]string{"o/o.go": onceSources, "o/o_test.go": onceTests})
+	out, passed := judged(t, module(t, nil), head)
+	want := []string{
+		"MissConfig", "MissCounted", "MissInBuilder", "MissInInvoked", "MissInMaker", "MissInMethodMaker",
+		"MissNestedReturn", "MissPackageConfig", "MissParseSeed", "MissSeedConfig", "MissUnreturned",
+	}
+	if got := findings(out); passed || !slices.Equal(got, want) {
+		t.Fatalf("passed %v, without a target: %q, want %q\n%s", passed, got, want, out)
+	}
+}

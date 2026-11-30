@@ -11,21 +11,27 @@
 // coverage: at least coverageFloor percent of the changed lines of Go that
 // hold statements must be run by the tests of their own package, built with
 // the race detector (decision D-28, provisional, ADR 0012). The figure is one
-// for the whole change. Test files are not measured. A changed line that
-// cannot be measured counts as not run: one in a file this platform does not
-// build, in a directory the go command passes over, in another module, or in a
-// file with a line directive. The Test_AT_NN functions under tests/acceptance/
-// are not run: make verify-acceptance runs the required ones.
+// for the whole change. Test files are not measured. A line of a case, in a
+// switch or a select, is run if the body of that case is entered; the profile
+// has nothing over the line itself, nor over some other code, and coverage.go
+// says how each is judged. A changed line that cannot be measured counts as not
+// run: one in a file this platform does not build, in a directory the go
+// command passes over, in another module, in a file with a line directive or in
+// a function named _, and a label at the end of a block. The Test_AT_NN
+// functions under tests/acceptance/ are not run: make verify-acceptance runs
+// the required ones.
 //
 // fuzz: every exported function that the change adds or changes, and that
 // takes input that can come from outside, must be called by a fuzz target of
 // its package: inside the function given to (*testing.F).Fuzz, or in a
 // function of the package's test files that it uses, or in what a variable
-// there that holds functions is given (fuzz.go, signature.go). So must a
-// function whose fuzz target the change took away. Every exported name counts,
-// in package main and on unexported types too, and so does a package variable
-// of a function type. This check reads source and types; it runs none of the
-// change's tests.
+// there that holds functions is given (fuzz.go, signature.go). A call that
+// only makes the fuzzed function, or a function or a value that it uses, does
+// not count: it happens once. A function handed to such a call does count, when
+// what the call returns holds functions. A function whose fuzz target the
+// change took away needs one too. Every exported name counts, in package main
+// and on unexported types too, and so does a package variable of a function
+// type. This check reads source and types; it runs none of the change's tests.
 //
 // The checks read source and run tests. They do not prove that a test is
 // honest. They are known not to see:
@@ -33,11 +39,17 @@
 //   - coverage: that a line ran says nothing about whether a test checked
 //     what it did (D-29 is about that); the profile is written by a process
 //     that runs the change's code, which can forge it (D-32, open); lines
-//     the change did not touch that its removals leave untested; code that is
-//     not Go, C in a cgo preamble and assembly included; the figure being one
-//     for the whole change, tested lines can make up for untested ones;
+//     the change did not touch that its removals leave untested; a change of
+//     braces or of the word else alone, which holds no statement and can
+//     still move statements into another branch; a value of a case that no
+//     test uses, when another value or a fallthrough enters its body; code
+//     that is not Go, C in a cgo preamble and assembly included; the figure
+//     being one for the whole change, tested lines can make up for untested
+//     ones;
 //   - fuzz: whether the fuzzed values reach the call; a call that never
-//     happens, behind a condition; input that arrives other than as a
+//     happens, behind a condition; a call that happens once, in a function
+//     literal handed to a call that makes what is fuzzed; a function handed to
+//     such a call that does not keep it; input that arrives other than as a
 //     parameter or a receiver of text or bytes: in a field of a struct, from a
 //     function, in a value of type any, or read from something the value
 //     holds; a function that takes text, returns only text or bytes and is not
@@ -50,8 +62,9 @@
 //   - coverage: lines run only by the tests of another package, or by a
 //     program that a test starts;
 //   - fuzz: a function a fuzz target reaches only through other code of its
-//     package, through an interface, or through a function it was not handed
-//     to directly; an exported function that no outside input ever reaches.
+//     package, through an interface, through a function it was not handed to
+//     directly, or through a value that is not a function and that a call made
+//     from it; an exported function that no outside input ever reaches.
 //
 // A finding is one line, "<file>:<line>: <rule>: <message>", with <file>
 // relative to the repository root. The exit status is 0 when the check passes,

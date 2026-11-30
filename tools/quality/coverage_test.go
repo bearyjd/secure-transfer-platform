@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -504,7 +505,370 @@ func TestSign(t *testing.T) {
 	if !strings.Contains(out, "untested/u.go:4: coverage-not-run: changed line(s) 4 are not run:") {
 		t.Errorf("the package with no test is not reported:\n%s", out)
 	}
-	if !strings.Contains(out, "4 of 7 changed line(s) that hold statements are run (57.1%)") {
+	// The two case lines of Sign are among the nine, and ran.
+	if !strings.Contains(out, "6 of 9 changed line(s) that hold statements are run (66.6%)") {
 		t.Errorf("wrong figure:\n%s", out)
 	}
+}
+
+// clauses holds switch and select clauses. A coverage profile has no block over
+// the expressions of a clause, only over its body.
+const clauses = `package a
+
+func Limit(size, max int) int {
+	switch {
+	case size > max && size < 0:
+		return max
+	}
+	return size
+}
+
+func Role(name string) int {
+	switch name {
+	case "admin",
+		"guest",
+		"":
+		return 1
+	case "nobody":
+	case "taken":
+	case "same": return 2
+	default:
+		return 3
+	}
+	return 4
+}
+
+func Kind(v any) {
+	switch v.(type) {
+	case int,
+		bool:
+	default:
+	}
+}
+
+func Wait(done, quit <-chan struct{}) {
+	select {
+	case <-done:
+	case _, open := <-quit:
+		_ = open
+	}
+}
+
+func Never(n int) {
+	switch n {
+	case 1:
+	default:
+	}
+}
+`
+
+const clausesTest = `package a
+
+import "testing"
+
+func TestClauses(t *testing.T) {
+	Limit(1, 2)
+	Role("root")
+	Role("taken")
+	Kind(1)
+	closed := make(chan struct{})
+	close(closed)
+	Wait(closed, nil)
+}
+`
+
+// lineOf is the number of the one line of src that is text, indented or not.
+func lineOf(t testing.TB, src, text string) int {
+	t.Helper()
+	var found []int
+	for i, line := range strings.Split(src, "\n") {
+		if strings.TrimSpace(line) == text {
+			found = append(found, i+1)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%q is on lines %v", text, found)
+	}
+	return found[0]
+}
+
+// changedTexts is a change of the lines of a/a.go that read as given.
+func changedTexts(t testing.TB, src string, texts ...string) request {
+	t.Helper()
+	var ranges [][]int
+	for _, text := range texts {
+		line := lineOf(t, src, text)
+		ranges = append(ranges, []int{line, line})
+	}
+	return request{Changed: map[string][][]int{"a/a.go": ranges}}
+}
+
+// Each of these changes touches nothing but the words and expressions of
+// clauses, and each is judged by whether a test entered the clause.
+func TestCoverageJudgesTheLinesOfAClauseByItsBody(t *testing.T) {
+	head := module(t, map[string]string{"a/a.go": clauses, "a/a_test.go": clausesTest})
+	for _, c := range []struct {
+		name  string
+		lines []string
+		ran   int
+	}{
+		{"a condition that can no longer hold", []string{"case size > max && size < 0:"}, 0},
+		{"a value list that no test matches", []string{`case "admin",`, `"guest",`, `"":`}, 0},
+		{"an empty clause that no test enters", []string{`case "nobody":`}, 0},
+		{"an empty clause that a test enters", []string{`case "taken":`}, 1},
+		{"a body on the line of its case, not run", []string{`case "same": return 2`}, 0},
+		{"a type list that a test matches", []string{"case int,", "bool:"}, 2},
+		{"a receive that a test takes", []string{"case <-done:"}, 1},
+		{"a receive that no test takes", []string{"case _, open := <-quit:"}, 0},
+	} {
+		out, passed, err := said(t, func(r *report) (bool, error) {
+			return coverage(context.Background(), r, head, changedTexts(t, clauses, c.lines...), goCommand)
+		})
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", c.name, err, out)
+		}
+		want := fmt.Sprintf("verify-quality: coverage: %d of %d changed line(s) that hold statements are run",
+			c.ran, len(c.lines))
+		if passed != (c.ran == len(c.lines)) || !strings.Contains(out, want) {
+			t.Errorf("%s: passed %v, want %q:\n%s", c.name, passed, want, out)
+		}
+	}
+}
+
+// The default clauses read alike, so they are judged together: the one a test
+// takes runs, and the one no test takes does not.
+func TestCoverageJudgesDefaultClauses(t *testing.T) {
+	head := module(t, map[string]string{"a/a.go": clauses, "a/a_test.go": clausesTest})
+	req := request{Changed: map[string][][]int{}}
+	for i, line := range strings.Split(clauses, "\n") {
+		if strings.TrimSpace(line) == "default:" {
+			req.Changed["a/a.go"] = append(req.Changed["a/a.go"], []int{i + 1, i + 1})
+		}
+	}
+	out, passed, err := said(t, func(r *report) (bool, error) {
+		return coverage(context.Background(), r, head, req, goCommand)
+	})
+	if err != nil || passed {
+		t.Fatalf("passed %v, %v:\n%s", passed, err, out)
+	}
+	// Role's runs; Kind's and Never's do not.
+	if !strings.Contains(out, "1 of 3 changed line(s) that hold statements are run") {
+		t.Errorf("wrong figure:\n%s", out)
+	}
+}
+
+// unblocked holds code that no block of a profile is over, besides clauses: the
+// rest of a statement after a function literal, a label, the word else and the
+// body of a function named _.
+const unblocked = `package a
+
+import "slices"
+
+func Tail(xs []int, y int) int {
+	if slices.ContainsFunc(xs, func(x int) bool { return x > 0 }) &&
+		y > 2 {
+		y++
+	}
+	for i := 0; slices.ContainsFunc(xs, func(x int) bool { return x > i }); i +=
+		2 {
+	}
+	return func() int {
+		return 1
+	}() +
+		y
+}
+
+func Else(n int) int {
+	if n > 0 {
+		n++
+	} else {
+		n--
+	}
+	return n
+}
+
+func Label(n int) int {
+again:
+	n++
+	if n < 3 {
+		goto again
+	}
+	return n
+}
+
+func Last(n int) {
+	if n > 0 {
+		goto done
+	}
+	println()
+done:
+}
+
+func _() {
+	println("never")
+}
+
+func Chain(n int) {
+	if n > 0 {
+		return
+	} else if func() bool { return true }() &&
+		n < -5 {
+		return
+	}
+}
+
+// Named is a label on a block: the statements start inside it.
+func Named(n int) int {
+	if n > 0 {
+		goto body
+	}
+body:
+	{
+		n++
+	}
+	return n
+}
+`
+
+func TestCoverageJudgesCodeThatNoBlockIsOver(t *testing.T) {
+	// The lines, and whether the test below runs each. "else {" holds no
+	// statement, so it is not counted at all.
+	lines := []struct {
+		text       string
+		ran, total int
+	}{
+		{"y > 2 {", 1, 1},
+		{"2 {", 1, 1},
+		{"y", 1, 1},
+		{"} else {", 0, 0},
+		{"again:", 1, 1},
+		// Nothing records that the end of a function was reached.
+		{"done:", 0, 1},
+		{`println("never")`, 0, 1},
+		// The if before the else ran; the one after it did not.
+		{"n < -5 {", 0, 1},
+		{"body:", 1, 1},
+	}
+	run := module(t, map[string]string{"a/a.go": unblocked, "a/a_test.go": "package a\n\nimport \"testing\"\n\n" +
+		"func TestAll(t *testing.T) {\n\tTail([]int{1}, 3)\n\tElse(1)\n\tElse(0)\n\tLabel(0)\n\tLast(1)\n\tChain(1)\n\tNamed(0)\n}\n"})
+	notRun := module(t, map[string]string{"a/a.go": unblocked, "a/a_test.go": "package a\n\nimport \"testing\"\n\n" +
+		"func TestNone(t *testing.T) {}\n"})
+	for _, c := range lines {
+		for _, h := range []struct {
+			name string
+			head tree
+			ran  int
+		}{{"run", run, c.ran}, {"not run", notRun, 0}} {
+			out, _, err := said(t, func(r *report) (bool, error) {
+				return coverage(context.Background(), r, h.head, changedTexts(t, unblocked, c.text), goCommand)
+			})
+			want := fmt.Sprintf("verify-quality: coverage: %d of %d changed line(s) that hold statements are run",
+				h.ran, c.total)
+			if c.total == 0 {
+				want = "verify-quality: coverage: no changed line of Go outside test files holds a statement"
+			}
+			if err != nil || !strings.Contains(out, want) {
+				t.Errorf("%q, %s: %v, want %q:\n%s", c.text, h.name, err, want, out)
+			}
+		}
+	}
+}
+
+// linesOfElse is the lines whose only code inside a function body is the word
+// else.
+func linesOfElse(src string) []int {
+	var lines []int
+	for i, line := range strings.Split(src, "\n") {
+		switch strings.TrimSpace(line) {
+		case "} else {", "} else", "else {":
+			lines = append(lines, i+1)
+		}
+	}
+	return lines
+}
+
+// No line that holds code in a function body is left out of the count, whatever
+// a profile says nothing about.
+func TestMeasureJudgesEveryLineOfCode(t *testing.T) {
+	for name, src := range map[string]string{"bodies": bodies, "clauses": clauses, "unblocked": unblocked} {
+		got := measure([]byte(src), nil)
+		want := bodyLines([]byte(src))
+		for _, line := range linesOfElse(src) {
+			delete(want, line)
+		}
+		if !slices.Equal(slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want))) {
+			t.Errorf("%s: measured lines %v, want %v", name, slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
+		}
+		for line, ran := range got {
+			if ran {
+				t.Errorf("%s: line %d ran with no profile", name, line)
+			}
+		}
+	}
+}
+
+func TestMeasureAClauseByTheFirstBlockOfItsBody(t *testing.T) {
+	src := []byte(`package a
+
+func f(a int) {
+	switch a {
+	case 1:
+		if a > 0 {
+		}
+	case 2:
+	case 3:
+		a++
+	}
+}
+`)
+	// The clause of 1 ran and the if in it did not run its body; the clause
+	// of 2 has no block at all; the clause of 3 was not entered.
+	got := measure(src, []block{
+		{3, 16, 4, 11, 1, 1},
+		{6, 3, 6, 13, 1, 4},
+		{6, 13, 6, 13, 0, 0},
+		{10, 3, 10, 6, 1, 0},
+	})
+	want := map[int]bool{4: true, 5: true, 6: true, 8: false, 9: false, 10: false}
+	if !maps.Equal(got, want) {
+		t.Fatalf("measure = %v, want %v", got, want)
+	}
+}
+
+func FuzzMeasure(f *testing.F) {
+	for _, src := range []string{bodies, clauses, unblocked, covered, "package a\nfunc f() { /* ",
+		"package a\nfunc f() { switch { case func() bool { return true }(): L: } }\n"} {
+		f.Add([]byte(src), "mode: set\na.go:3.1,9.9 1 1\na.go:5.1,5.1 0 1\n")
+		f.Add([]byte(src), "mode: set\n")
+	}
+	f.Fuzz(func(t *testing.T, src []byte, profile string) {
+		files, err := parseProfile([]byte(profile))
+		if err != nil {
+			return
+		}
+		got := measure(src, files["a.go"])
+		count := 1 + strings.Count(string(src), "\n")
+		for line, ran := range got {
+			if line < 1 || line > count {
+				t.Errorf("line %d of a file of %d", line, count)
+			}
+			if ran && len(files["a.go"]) == 0 {
+				t.Errorf("line %d ran with no profile", line)
+			}
+		}
+		// With no block to say otherwise, the lines measured are those that
+		// hold code in a function body, the word else apart.
+		inBody, none := bodyLines(src), measure(src, nil)
+		for line := range none {
+			if !inBody[line] {
+				t.Errorf("line %d is measured and holds no code of a body", line)
+			}
+		}
+		lines := strings.Split(string(src), "\n")
+		for line := range inBody {
+			if _, ok := none[line]; !ok && !strings.Contains(lines[line-1], "else") {
+				t.Errorf("line %d holds code of a body and is left out: %q", line, lines[line-1])
+			}
+		}
+	})
 }

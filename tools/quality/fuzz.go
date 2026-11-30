@@ -232,7 +232,8 @@ type reached struct {
 }
 
 // testCode is what the test files of one directory declare: the functions and
-// the values given to variables, by what they are known as.
+// the values given to variables, by what they are known as. A function is held
+// as its *ast.FuncDecl, a value as its expression.
 type testCode struct {
 	// named holds package-level functions, methods and variables by
 	// objectName; local holds the other variables.
@@ -274,7 +275,7 @@ func (t *testCode) collect(c *checked) {
 				if n.Body == nil || obj == nil {
 					return true
 				}
-				t.add(obj, reached{n.Body, c.info})
+				t.add(obj, reached{n, c.info})
 				if isFuzzTarget(obj) {
 					t.targets = append(t.targets, reached{n.Body, c.info})
 				}
@@ -329,11 +330,34 @@ func isFunction(t types.Type) bool {
 	return ok
 }
 
+// declared is the test code that says what a function or a variable that holds
+// functions is: the declaration of the first, what the second is given.
+// function reports whether obj is a function. A variable that holds anything
+// else has none.
+func (t *testCode) declared(obj types.Object) (found []reached, function bool) {
+	if v, ok := obj.(*types.Var); ok && !holdsFunctions(v.Type()) {
+		return nil, false
+	}
+	_, function = obj.(*types.Func)
+	if name := objectName(obj); name != "" {
+		return t.named[name], function
+	}
+	return t.local[obj], function
+}
+
+// bodyOf is the code of a node of testCode: the body of a declared function, or
+// the node.
+func bodyOf(n ast.Node) ast.Node {
+	if d, ok := n.(*ast.FuncDecl); ok {
+		return d.Body
+	}
+	return n
+}
+
 // follow visits every piece of test code that roots reach: each root, what the
 // functions named in it declare, and what the variables named in it that hold
-// functions are given. A variable that holds anything else is not followed: the
-// call that made a value, once, outside the fuzzed function, is not a call the
-// fuzzing makes.
+// functions are given. It is how the calls of (*testing.F).Fuzz are found; what
+// the fuzzing then runs is narrower (fuzzing).
 func (t *testCode) follow(roots []reached, visit func(ast.Node, *types.Info)) {
 	seen := map[ast.Node]bool{}
 	for len(roots) > 0 {
@@ -343,21 +367,14 @@ func (t *testCode) follow(roots []reached, visit func(ast.Node, *types.Info)) {
 			continue
 		}
 		seen[r.node] = true
-		ast.Inspect(r.node, func(n ast.Node) bool {
+		ast.Inspect(bodyOf(r.node), func(n ast.Node) bool {
 			if n == nil {
 				return false
 			}
 			visit(n, r.info)
 			if id, ok := n.(*ast.Ident); ok {
-				obj := r.info.Uses[id]
-				if v, ok := obj.(*types.Var); ok && !holdsFunctions(v.Type()) {
-					return true
-				}
-				if name := objectName(obj); name != "" {
-					roots = append(roots, t.named[name]...)
-				} else if obj != nil {
-					roots = append(roots, t.local[obj]...)
-				}
+				named, _ := t.declared(r.info.Uses[id])
+				roots = append(roots, named...)
 			}
 			return true
 		})
@@ -386,38 +403,245 @@ func called(info *types.Info, e ast.Expr) types.Object {
 	return nil
 }
 
+// use is what a fuzz target does with a piece of test code that it reaches
+// through the argument of (*testing.F).Fuzz.
+type use int
+
+const (
+	// runs: the code is run for the inputs, so every call in it counts.
+	runs use = iota
+	// gives: an expression evaluated to the function that is run for the
+	// inputs. Evaluating it happens once, so no call in it counts.
+	gives
+	// makes: a function, declared or literal, that is called once for what it
+	// returns.
+	makes
+	// maker: an expression naming such a function.
+	maker
+)
+
+type work struct {
+	reached
+	use use
+}
+
+// fuzzing collects the names of what the fuzzed functions call.
+type fuzzing struct {
+	code  *testCode
+	names map[string]bool
+	queue []work
+}
+
+func (f *fuzzing) add(u use, info *types.Info, nodes ...ast.Node) {
+	for _, n := range nodes {
+		f.queue = append(f.queue, work{reached{n, info}, u})
+	}
+}
+
+// credit counts the function an expression names, if it names one: it is
+// called, or handed to a call.
+func (f *fuzzing) credit(info *types.Info, e ast.Expr) {
+	if name := objectName(called(info, e)); name != "" {
+		f.names[name] = true
+	}
+}
+
+// named queues what a name stands for: a function of the test files, used as
+// function says, or what a variable that holds functions is given, used as
+// value says.
+func (f *fuzzing) named(obj types.Object, function, value use) {
+	found, isFunc := f.code.declared(obj)
+	u := value
+	if isFunc {
+		u = function
+	}
+	for _, r := range found {
+		f.add(u, r.info, r.node)
+	}
+}
+
+// run counts every call in code that is run for the inputs, and follows what it
+// names.
+func (f *fuzzing) run(n ast.Node, info *types.Info) {
+	ast.Inspect(bodyOf(n), func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			f.credit(info, n.Fun)
+			for _, arg := range n.Args {
+				f.credit(info, arg)
+			}
+		case *ast.Ident:
+			f.named(info.Uses[n], runs, gives)
+		}
+		return true
+	})
+}
+
+// give follows an expression to the functions it gives, which are what is run
+// for the inputs. A function that is only named is not counted by its name, as
+// an alias of it is not. A call made on the way happens once and is not counted
+// either. When it returns functions, what is followed is what its callee
+// returns, if that is test code, and what it is handed; a function it is handed
+// is counted, as the call may keep it to run for each input.
+func (f *fuzzing) give(e ast.Expr, info *types.Info) {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.FuncLit:
+		f.add(runs, info, e.Body)
+	case *ast.Ident:
+		f.named(info.Uses[e], runs, gives)
+	case *ast.SelectorExpr:
+		f.named(called(info, e), runs, gives)
+	case *ast.IndexExpr:
+		// An element of a list or map, or a generic function.
+		f.add(gives, info, e.X)
+	case *ast.IndexListExpr:
+		f.add(gives, info, e.X)
+	case *ast.SliceExpr:
+		f.add(gives, info, e.X)
+	case *ast.StarExpr:
+		f.add(gives, info, e.X)
+	case *ast.UnaryExpr:
+		f.add(gives, info, e.X)
+	case *ast.TypeAssertExpr:
+		f.add(gives, info, e.X)
+	case *ast.CompositeLit:
+		for _, element := range e.Elts {
+			if pair, ok := element.(*ast.KeyValueExpr); ok {
+				element = pair.Value
+			}
+			f.add(gives, info, element)
+		}
+	case *ast.CallExpr:
+		if info.Types[e.Fun].IsType() {
+			// A conversion.
+			for _, arg := range e.Args {
+				f.add(gives, info, arg)
+			}
+			return
+		}
+		if !returnsFunctions(info.Types[e].Type) {
+			return
+		}
+		f.add(maker, info, e.Fun)
+		for _, arg := range e.Args {
+			f.credit(info, arg)
+			f.add(gives, info, arg)
+		}
+	}
+}
+
+// returnsFunctions reports whether a call's result, or one of its results,
+// holds functions.
+func returnsFunctions(t types.Type) bool {
+	if results, ok := t.(*types.Tuple); ok {
+		for v := range results.Variables() {
+			if holdsFunctions(v.Type()) {
+				return true
+			}
+		}
+		return false
+	}
+	return t != nil && holdsFunctions(t)
+}
+
+// callee follows an expression to the functions it names, which are called once
+// for what they return.
+func (f *fuzzing) callee(e ast.Expr, info *types.Info) {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.FuncLit:
+		f.add(makes, info, e)
+	case *ast.Ident:
+		f.named(info.Uses[e], makes, maker)
+	case *ast.SelectorExpr:
+		f.named(called(info, e), makes, maker)
+	case *ast.IndexExpr:
+		f.add(maker, info, e.X)
+	case *ast.IndexListExpr:
+		f.add(maker, info, e.X)
+	}
+}
+
+// returned follows what a function called once returns: the results of its
+// return statements, and what its named results are given. The rest of its body
+// runs once.
+func (f *fuzzing) returned(fn ast.Node, info *types.Info) {
+	var body *ast.BlockStmt
+	var results *ast.FieldList
+	switch fn := fn.(type) {
+	case *ast.FuncLit:
+		body, results = fn.Body, fn.Type.Results
+	case *ast.FuncDecl:
+		body, results = fn.Body, fn.Type.Results
+	}
+	if body == nil {
+		return
+	}
+	if results != nil {
+		for _, field := range results.List {
+			for _, name := range field.Names {
+				f.named(info.Defs[name], makes, gives)
+			}
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			// Its return statements are its own.
+			return false
+		case *ast.ReturnStmt:
+			for _, result := range n.Results {
+				f.add(gives, info, result)
+			}
+		}
+		return true
+	})
+}
+
 // fuzzed is the names (objectName) of everything the fuzz targets among the
-// checked packages call, or hand to a call, inside the function given to
-// (*testing.F).Fuzz or in what it reaches in the test files.
+// checked packages call, or hand to a call, in what is run for the inputs: the
+// function given to (*testing.F).Fuzz, and what it reaches in the test files.
 func fuzzed(packages ...*checked) map[string]bool {
 	t := &testCode{named: map[string][]reached{}, local: map[types.Object][]reached{}}
 	for _, c := range packages {
 		t.collect(c)
 	}
-	var callbacks []reached
+	f := &fuzzing{code: t, names: map[string]bool{}}
 	t.follow(t.targets, func(n ast.Node, info *types.Info) {
 		call, ok := n.(*ast.CallExpr)
 		if !ok || len(call.Args) != 1 {
 			return
 		}
-		f, ok := called(info, call.Fun).(*types.Func)
-		if ok && f.FullName() == "(*testing.F).Fuzz" {
-			callbacks = append(callbacks, reached{call.Args[0], info})
+		fn, ok := called(info, call.Fun).(*types.Func)
+		if ok && fn.FullName() == "(*testing.F).Fuzz" {
+			f.add(gives, info, call.Args[0])
 		}
 	})
-	names := map[string]bool{}
-	t.follow(callbacks, func(n ast.Node, info *types.Info) {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return
+	seen := map[work]bool{}
+	for len(f.queue) > 0 {
+		w := f.queue[0]
+		f.queue = f.queue[1:]
+		// The same code may be reached to different ends.
+		key := work{reached{node: w.node}, w.use}
+		if seen[key] {
+			continue
 		}
-		for _, e := range append([]ast.Expr{call.Fun}, call.Args...) {
-			if name := objectName(called(info, e)); name != "" {
-				names[name] = true
+		seen[key] = true
+		switch w.use {
+		case runs:
+			f.run(w.node, w.info)
+		case gives:
+			if e, ok := w.node.(ast.Expr); ok {
+				f.give(e, w.info)
+			}
+		case makes:
+			f.returned(w.node, w.info)
+		case maker:
+			if e, ok := w.node.(ast.Expr); ok {
+				f.callee(e, w.info)
 			}
 		}
-	})
-	return names
+	}
+	return f.names
 }
 
 // judgeDir judges the declarations of one directory that have to be checked:

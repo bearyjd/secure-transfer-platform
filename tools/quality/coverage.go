@@ -120,6 +120,7 @@ func parseProfile(data []byte) (map[string][]block, error) {
 // codeToken is one token of a file that is part of a statement's or a
 // declaration's text: brackets, separators and comments alone are left out.
 type codeToken struct {
+	kind token.Token
 	// line and col are the position in the file itself, whatever a line
 	// directive says; last is the line the token ends on.
 	line, col, last int
@@ -148,7 +149,7 @@ func scanCode(src []byte) (tokens []codeToken, directive bool) {
 		default:
 			// A raw string is on every line it spans.
 			tokens = append(tokens, codeToken{
-				line: at.Line, col: at.Column, last: at.Line + strings.Count(text, "\n"), offset: at.Offset,
+				kind: tok, line: at.Line, col: at.Column, last: at.Line + strings.Count(text, "\n"), offset: at.Offset,
 			})
 		}
 	}
@@ -199,30 +200,159 @@ func bodyLines(src []byte) map[int]bool {
 	return lines
 }
 
-// measure says, for each line of a file that can run, whether it did. A line
-// can run if part of a statement on it is in a block of the profile, and it
-// ran only if every such part's block did: a line partly run is not run. The
-// innermost block that holds a position is the one that counts for it.
-func measure(src []byte, blocks []block) map[int]bool {
-	tokens, _ := scanCode(src)
-	ran := map[int]bool{}
-	for _, t := range tokens {
-		var inner *block
-		for _, b := range blocks {
-			if b.statements == 0 || !b.holds(t.line, t.col) {
-				continue
+// profiled is a file with the blocks a coverage profile of its package gives
+// it. f is nil for a file that does not parse.
+type profiled struct {
+	fset   *token.FileSet
+	f      *ast.File
+	blocks []block
+}
+
+// at is how often the innermost block with statements that holds a position
+// ran, and whether any holds it.
+func (p profiled) at(line, col int) (count int, held bool) {
+	var inner *block
+	for _, b := range p.blocks {
+		if b.statements == 0 || !b.holds(line, col) {
+			continue
+		}
+		if inner == nil || b.startLine > inner.startLine ||
+			(b.startLine == inner.startLine && b.startCol > inner.startCol) {
+			inner = &b
+		}
+	}
+	if inner == nil {
+		return 0, false
+	}
+	return inner.count, true
+}
+
+// start reports whether the block that holds the start of a statement ran, and
+// whether any holds it.
+func (p profiled) start(s ast.Stmt) (ran, held bool) {
+	at := p.fset.PositionFor(s.Pos(), false)
+	count, held := p.at(at.Line, at.Column)
+	return held && count > 0, held
+}
+
+// entered reports whether what follows a colon was reached, going by the first
+// block that starts after the colon and not past end: the body of a clause of a
+// switch or select, or the statement a label names. The go command puts a block
+// there, for an empty body too, and none over the words and expressions before
+// the colon of a clause. With no such block, it was not reached.
+func (p profiled) entered(colon, end token.Pos) bool {
+	from, to := p.fset.PositionFor(colon, false), p.fset.PositionFor(end, false)
+	var first *block
+	for _, b := range p.blocks {
+		after := b.startLine > from.Line || (b.startLine == from.Line && b.startCol > from.Column)
+		within := b.startLine < to.Line || (b.startLine == to.Line && b.startCol <= to.Column)
+		if !after || !within {
+			continue
+		}
+		// Of two that start together, the one that ran less.
+		if first == nil || b.startLine < first.startLine ||
+			(b.startLine == first.startLine && (b.startCol < first.startCol ||
+				(b.startCol == first.startCol && b.count < first.count))) {
+			first = &b
+		}
+	}
+	return first != nil && first.count > 0
+}
+
+// outsideBlocks judges a token of a function body that no block with statements
+// holds, and reports whether the offset is in a body at all. Going out from the
+// token, the first of these that applies decides:
+//
+//   - the words and expressions of a clause, up to its colon, ran if the
+//     clause was entered;
+//   - a label ran if the statement it names was reached; one at the end of a
+//     block names none that a profile records;
+//   - the rest of a statement after a function literal in it, where the block
+//     before the literal ends, ran if the statement's start did; the nearest
+//     statement whose start a block holds decides, since one around it may
+//     have run when it did not.
+//
+// Anything else did not run: what no rule explains cannot be measured.
+func (p profiled) outsideBlocks(offset int) (ran, inBody bool) {
+	pos := p.fset.File(p.f.FileStart).Pos(offset)
+	var path []ast.Node
+	ast.Inspect(p.f, func(n ast.Node) bool {
+		if n == nil || pos < n.Pos() || pos >= n.End() {
+			return false
+		}
+		path = append(path, n)
+		return true
+	})
+	holds := func(body *ast.BlockStmt) bool { return body != nil && body.Lbrace <= pos && pos <= body.Rbrace }
+	// The first node that decides is kept; going further out only finds out
+	// whether a function body holds the token.
+	decided := false
+	decide := func(v bool) {
+		if !decided {
+			ran, decided = v, true
+		}
+	}
+	for _, n := range slices.Backward(path) {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			if holds(n.Body) {
+				return ran, true
 			}
-			if inner == nil || b.startLine > inner.startLine ||
-				(b.startLine == inner.startLine && b.startCol > inner.startCol) {
-				inner = &b
+		case *ast.FuncLit:
+			if holds(n.Body) {
+				return ran, true
+			}
+		case *ast.CaseClause:
+			decide(pos <= n.Colon && p.entered(n.Colon, n.End()))
+		case *ast.CommClause:
+			decide(pos <= n.Colon && p.entered(n.Colon, n.End()))
+		case *ast.LabeledStmt:
+			decide(pos <= n.Colon && p.entered(n.Colon, n.End()))
+		case *ast.BlockStmt:
+			// A statement of a block that no block of the profile holds.
+			decide(false)
+		case ast.Stmt:
+			if ran, held := p.start(n); held {
+				decide(ran)
 			}
 		}
-		if inner == nil {
+	}
+	return false, false
+}
+
+// measure says, for each line of a file that holds code in a function body,
+// whether it ran. A line ran only if every part of a statement on it did: a
+// line partly run is not run. A part is judged by the innermost block that holds
+// it, and one that no block holds by outsideBlocks. The word else alone is not
+// a part: it holds no statement. A line of a file that does not parse did not
+// run.
+func measure(src []byte, blocks []block) map[int]bool {
+	ran := map[int]bool{}
+	p := profiled{fset: token.NewFileSet(), blocks: blocks}
+	f, err := parser.ParseFile(p.fset, "", src, parser.SkipObjectResolution)
+	if err != nil {
+		for line := range bodyLines(src) {
+			ran[line] = false
+		}
+		return ran
+	}
+	p.f = f
+	tokens, _ := scanCode(src)
+	for _, t := range tokens {
+		if t.kind == token.ELSE {
 			continue
+		}
+		count, held := p.at(t.line, t.col)
+		run := count > 0
+		if !held {
+			var inBody bool
+			if run, inBody = p.outsideBlocks(t.offset); !inBody {
+				continue
+			}
 		}
 		for line := t.line; line <= t.last; line++ {
 			before, seen := ran[line]
-			ran[line] = inner.count > 0 && (before || !seen)
+			ran[line] = run && (before || !seen)
 		}
 	}
 	return ran
