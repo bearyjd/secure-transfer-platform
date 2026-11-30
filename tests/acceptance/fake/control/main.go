@@ -11,6 +11,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -455,6 +456,9 @@ func stateOf(id string, have issued, receipts []recorded) string {
 	var high []recorded
 	quarantined, low, seen, again := false, false, false, false
 	latest := ""
+	// The syncs that recorded the first quarantine, the first LOW quarantine, and
+	// the first and the last LOW collection; 0 where there is none.
+	firstQuarantine, lowQuarantine, firstLow, lastLow := 0, 0, 0, 0
 	for _, r := range receipts {
 		if r.ID != id {
 			continue
@@ -464,10 +468,15 @@ func stateOf(id string, have issued, receipts []recorded) string {
 		switch {
 		case r.Outcome == records.Quarantined:
 			latest = "QUARANTINED"
+			firstQuarantine = cmp.Or(firstQuarantine, r.Sync)
+			if r.Collection == records.Low {
+				lowQuarantine = cmp.Or(lowQuarantine, r.Sync)
+			}
 		case r.Outcome == records.Collected && r.Collection == records.High:
 			latest = "RECONCILED"
 		case r.Outcome == records.Collected:
 			latest = "LOW_COLLECTED"
+			firstLow, lastLow = cmp.Or(firstLow, r.Sync), r.Sync
 		}
 		collected := r.Outcome == records.Collected ||
 			(r.Outcome == records.Duplicate && kit.Faulty("duplicate-reconciles"))
@@ -503,6 +512,13 @@ func stateOf(id string, have issued, receipts []recorded) string {
 		return "CONFLICT"
 	case kit.Faulty("latest-wins") && latest != "":
 		return latest
+	case kit.Faulty("quarantine-is-final") && len(high) > 0 && firstQuarantine > 0 && firstQuarantine < high[0].Sync:
+		return "QUARANTINED"
+	case kit.Faulty("low-collection-clears-quarantine") && len(high) == 0 && lowQuarantine > 0 &&
+		lastLow > lowQuarantine:
+		return "LOW_COLLECTED"
+	case kit.Faulty("low-collection-is-final") && len(high) == 0 && firstLow > 0 && lowQuarantine > firstLow:
+		return "LOW_COLLECTED"
 	case len(high) > 0:
 		return "RECONCILED"
 	case kit.Faulty("time-reconciles") && time.Now().Unix()-int64(have.IssuedAt) > 86400:
