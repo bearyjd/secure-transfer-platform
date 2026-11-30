@@ -110,11 +110,12 @@ func (a ca) issueFor(t testing.TB, key *ecdsa.PrivateKey, tmpl *x509.Certificate
 }
 
 // server issues a certificate as ACCEPTANCE.md section 5.2 describes a
-// server's, then applies the changes.
+// server's, naming HIGH-DROP as well, then applies the changes.
 func (a ca) server(t testing.TB, changes ...func(*x509.Certificate)) identity {
 	t.Helper()
 	tmpl := template(t, "test server")
 	tmpl.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1)}
+	tmpl.DNSNames = []string{string(HighDropName)}
 	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 	for _, change := range changes {
 		change(tmpl)
@@ -143,6 +144,16 @@ func notYetValid(c *x509.Certificate) {
 
 func usage(u ...x509.ExtKeyUsage) func(*x509.Certificate) {
 	return func(c *x509.Certificate) { c.ExtKeyUsage = u }
+}
+
+// named replaces a certificate's DNS names.
+func named[S ~string](names ...S) func(*x509.Certificate) {
+	return func(c *x509.Certificate) {
+		c.DNSNames = nil
+		for _, name := range names {
+			c.DNSNames = append(c.DNSNames, string(name))
+		}
+	}
 }
 
 func addresses(a ...string) func(*x509.Certificate) {
@@ -326,7 +337,7 @@ func serve(t *testing.T, files ServerFiles, handler http.Handler) *memory {
 func newTestClient(t *testing.T, url string, files ClientFiles,
 	dial func(context.Context, string, string) (net.Conn, error)) (*Client, *atomic.Int32) {
 	t.Helper()
-	c, err := NewClient(url, files)
+	c, err := NewClient(url, HighDropName, files)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}

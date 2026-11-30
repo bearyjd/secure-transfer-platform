@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -27,6 +28,57 @@ type ClientFiles struct {
 	ClientKey  []byte // --client-key: the key of ClientCert
 }
 
+// DropName is the name a drop's server certificate must carry, as a DNS
+// subject alternative name, on top of being the pinned one. A program gives the
+// name of the drop its own route leads to, never one read from the URL, a file
+// of the server's or an answer. So a client whose URL and certificate files are
+// all the other drop's sends it nothing.
+//
+// The two names are PROVISIONAL (docs/requests/T-011.md) and for synthetic
+// certificates only: .invalid names no real host (RFC 2606). How production
+// certificates name a drop is D-19, which is open.
+type DropName string
+
+// The names of the two drops, one for each route. A Client is made for one of
+// them.
+const (
+	HighDropName DropName = "high-drop.synthetic.invalid"
+	LowDropName  DropName = "low-drop.synthetic.invalid"
+)
+
+// other returns the name of the other drop. It reports false for a name that is
+// no drop's.
+func (d DropName) other() (DropName, bool) {
+	switch d {
+	case HighDropName:
+		return LowDropName, true
+	case LowDropName:
+		return HighDropName, true
+	default:
+		return "", false
+	}
+}
+
+// namedBy reports whether a certificate names this drop and not the other one.
+// The drop's own name counts only as written here: no wildcard, other case,
+// final dot or common name stands for it. The other drop's name counts in any
+// capitals and with a final dot too, since a certificate for both drops tells
+// neither apart.
+func (d DropName) namedBy(certificate *x509.Certificate) bool {
+	other, ok := d.other()
+	if !ok {
+		return false
+	}
+	named := false
+	for _, name := range certificate.DNSNames {
+		if strings.EqualFold(strings.TrimSuffix(name, "."), string(other)) {
+			return false
+		}
+		named = named || name == string(d)
+	}
+	return named
+}
+
 // Client sends requests to one server, over mutual TLS. The zero value sends
 // nothing.
 //
@@ -44,18 +96,22 @@ type Client struct {
 	dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// NewClient returns a client of the server at serverURL, which is
+// NewClient returns a client of the drop at serverURL, which is
 // https://<host>:<port> with at most a "/" after the port. The host is an IP
-// address, an IPv6 one in brackets, or an ASCII DNS name. Anything else, or a
+// address, an IPv6 one in brackets, or an ASCII DNS name. drop is HighDropName
+// or LowDropName: the drop the caller's own route leads to. Anything else, or a
 // file that is not in its form, is ErrConfig.
 //
 // The files are copied or parsed; the caller may overwrite them afterwards.
-// Whether the server's certificate is trusted is judged at each connection, not
-// here.
-func NewClient(serverURL string, files ClientFiles) (*Client, error) {
+// Whether the server's certificate is trusted, and names the drop, is judged at
+// each connection, not here.
+func NewClient(serverURL string, drop DropName, files ClientFiles) (*Client, error) {
 	host, port, authority, err := parseServerURL(serverURL)
 	if err != nil {
 		return nil, fmt.Errorf("mtls: server URL: %w", err)
+	}
+	if _, ok := drop.other(); !ok {
+		return nil, fmt.Errorf("mtls: drop name: not the name of a drop: %w", ErrConfig)
 	}
 	authorityCert, err := loadCertificate(files.ServerCA)
 	if err != nil {
@@ -84,7 +140,7 @@ func NewClient(serverURL string, files ClientFiles) (*Client, error) {
 		SessionTicketsDisabled: true,
 		// The library has verified the chain, the host and the time before it
 		// calls this. No ClientSessionCache is set, so nothing is resumed.
-		VerifyConnection: pinned(server.Raw),
+		VerifyConnection: pinned(server.Raw, drop),
 	}
 
 	c := &Client{
@@ -115,15 +171,18 @@ func NewClient(serverURL string, files ClientFiles) (*Client, error) {
 	return c, nil
 }
 
-// pinned returns the check that a server's certificate is the configured one,
-// on top of the library's verification of it.
-func pinned(certificate []byte) func(tls.ConnectionState) error {
+// pinned returns the check that a server's certificate is the configured one
+// and names the drop, on top of the library's verification of it.
+func pinned(certificate []byte, drop DropName) func(tls.ConnectionState) error {
 	return func(state tls.ConnectionState) error {
 		if !checked(state) {
 			return fmt.Errorf("connection was not verified in this handshake: %w", ErrPeerUntrusted)
 		}
 		if !bytes.Equal(state.PeerCertificates[0].Raw, certificate) {
 			return fmt.Errorf("server certificate is not the pinned one: %w", ErrPeerUntrusted)
+		}
+		if !drop.namedBy(state.PeerCertificates[0]) {
+			return fmt.Errorf("server certificate does not name the drop %s alone: %w", drop, ErrPeerUntrusted)
 		}
 		return nil
 	}
@@ -147,7 +206,7 @@ func (c *Client) connect(ctx context.Context, network, address string, config *t
 }
 
 // handshakeError says whether a failed handshake failed on the server's
-// certificate: the library's verification of it, or the pin.
+// certificate: the library's verification of it, the pin, or the drop name.
 func handshakeError(err error) error {
 	var verification *tls.CertificateVerificationError
 	if errors.As(err, &verification) {

@@ -67,13 +67,15 @@ func TestClientReachesThePinnedServer(t *testing.T) {
 func TestClientAcceptsOtherForms(t *testing.T) {
 	a := newCA(t)
 	gateway := a.client(t)
-	selfSigned := newCA(t, addresses("127.0.0.1"), usage(x509.ExtKeyUsageServerAuth))
+	selfSigned := newCA(t, addresses("127.0.0.1"), named(HighDropName), usage(x509.ExtKeyUsageServerAuth))
 	cases := []struct {
 		name, url, address string
 		authority, server  identity
 	}{
 		{"a DNS name", "https://Receiver.test:8443", "Receiver.test:8443", a.identity,
-			a.server(t, func(c *x509.Certificate) { c.IPAddresses, c.DNSNames = nil, []string{"receiver.test"} })},
+			a.server(t, func(c *x509.Certificate) {
+				c.IPAddresses, c.DNSNames = nil, []string{"receiver.test", string(HighDropName)}
+			})},
 		{"an IPv6 address", "https://[::1]:9/", "[::1]:9", a.identity, a.server(t, addresses("::1"))},
 		{"a certificate that names no usage", testURL, testAuthority, a.identity, a.server(t, usage())},
 		{"a certificate that is its own authority", testURL, testAuthority, selfSigned.identity, selfSigned.identity},
@@ -312,7 +314,7 @@ func TestPinRefusesWhatWasNotVerified(t *testing.T) {
 		PeerCertificates: []*x509.Certificate{leaf},
 		VerifiedChains:   [][]*x509.Certificate{{leaf, p.ca.parsed}},
 	}
-	check := pinned(leaf.Raw)
+	check := pinned(leaf.Raw, HighDropName)
 	if err := check(good); err != nil {
 		t.Fatalf("the pinned certificate: %v", err)
 	}
@@ -321,6 +323,16 @@ func TestPinRefusesWhatWasNotVerified(t *testing.T) {
 		"TLS 1.2":        func(s *tls.ConnectionState) { s.Version = tls.VersionTLS12 },
 		"no certificate": func(s *tls.ConnectionState) { s.PeerCertificates = nil },
 		"not verified":   func(s *tls.ConnectionState) { s.VerifiedChains = nil },
+		"resumed, and the other drop's": func(s *tls.ConnectionState) {
+			other := *leaf
+			other.DNSNames = []string{string(LowDropName)}
+			s.DidResume, s.PeerCertificates = true, []*x509.Certificate{&other}
+		},
+		"the pinned bytes, naming the other drop": func(s *tls.ConnectionState) {
+			other := *leaf
+			other.DNSNames = []string{string(LowDropName)}
+			s.PeerCertificates = []*x509.Certificate{&other}
+		},
 		"another certificate first": func(s *tls.ConnectionState) {
 			s.PeerCertificates = []*x509.Certificate{p.ca.parsed, leaf}
 		},
@@ -329,6 +341,117 @@ func TestPinRefusesWhatWasNotVerified(t *testing.T) {
 		change(&state)
 		if err := check(state); !errors.Is(err, ErrPeerUntrusted) {
 			t.Errorf("%s: %v, want ErrPeerUntrusted", name, err)
+		}
+	}
+}
+
+// A server certificate names its drop (the owner's answer 3). A client whose
+// URL and certificate files are all another drop's sends it nothing.
+func TestClientReachesItsOwnDropAlone(t *testing.T) {
+	a := newCA(t)
+	gateway := a.client(t)
+	for _, tc := range []struct{ drop, other DropName }{
+		{HighDropName, LowDropName},
+		{LowDropName, HighDropName},
+	} {
+		own, other := string(tc.drop), string(tc.other)
+		cases := []struct {
+			name    string
+			names   []string // of the pinned certificate the server shows
+			trusted bool
+		}{
+			{"its drop", []string{own}, true},
+			{"its drop among other names", []string{"receiver.test", own, "*.synthetic.invalid"}, true},
+			{"the other drop", []string{other}, false},
+			{"no name", nil, false},
+			{"another name", []string{"receiver.test"}, false},
+			{"a wildcard", []string{"*.synthetic.invalid"}, false},
+			{"both drops", []string{own, other}, false},
+			{"both drops, the other first", []string{other, own}, false},
+			{"both drops, the other in capitals", []string{own, strings.ToUpper(other)}, false},
+			{"both drops, the other with a final dot", []string{own, other + "."}, false},
+			{"its drop in capitals", []string{strings.ToUpper(own)}, false},
+			{"its drop with a final dot", []string{own + "."}, false},
+			{"a name under its drop", []string{"x." + own}, false},
+			{"a name that begins as its drop", []string{own + ".test"}, false},
+		}
+		for _, c := range cases {
+			t.Run(own+"/"+c.name, func(t *testing.T) {
+				// The subject's common name is never read as a name.
+				server := a.server(t, named(c.names...), func(t *x509.Certificate) { t.Subject.CommonName = own })
+				dial, results := rawServer(rawConfig(server.tls), okReply)
+				client, err := NewClient(testURL, tc.drop, ClientFiles{
+					ServerCA: a.cert, ServerCert: server.cert,
+					ClientCert: gateway.cert, ClientKey: gateway.key,
+				})
+				if err != nil {
+					t.Fatalf("NewClient: %v", err)
+				}
+				client.dial = dial
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+					client.URL()+"/v1/ingest/direct", strings.NewReader("synthetic package"))
+				if err != nil {
+					t.Fatalf("request: %v", err)
+				}
+				body, _, err := send(t, client, request)
+				got := <-results
+				if c.trusted {
+					if err != nil || body != "ok" || !bytes.HasPrefix(got.request, []byte("POST /v1/ingest/direct ")) {
+						t.Fatalf("got %q, %v; server saw %q", body, err, got.request)
+					}
+					return
+				}
+				if !errors.Is(err, ErrPeerUntrusted) {
+					t.Errorf("error %v, want ErrPeerUntrusted", err)
+				}
+				if len(got.request) != 0 || len(got.peer) != 0 || got.handshake == nil {
+					t.Errorf("server received %q and %d certificates, handshake %v; want nothing",
+						got.request, len(got.peer), got.handshake)
+				}
+			})
+		}
+	}
+}
+
+// A resumed connection is refused by the library's own state as well, whatever
+// the certificate names.
+func TestPinRefusesAResumedSession(t *testing.T) {
+	p := newPKI(t)
+	leaf, err := loadCertificate(p.server.cert)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	config := p.peer(p.gateway.tls)
+	config.ClientSessionCache = tls.NewLRUClientSessionCache(1)
+	var states []tls.ConnectionState
+	config.VerifyConnection = func(state tls.ConnectionState) error {
+		states = append(states, state)
+		return pinned(leaf.Raw, HighDropName)(state)
+	}
+	dial, results := rawServer(rawConfig(p.server.tls), okReply) // session tickets are on
+	for i, resumed := range []bool{false, true} {
+		raw, err := dial(t.Context(), "tcp", testAuthority)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		conn := tls.Client(raw, config)
+		err = conn.HandshakeContext(t.Context())
+		if err == nil {
+			// Reading the answer takes the session ticket as well.
+			if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\n\r\n"); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if _, err := io.ReadAll(conn); err != nil {
+				t.Fatalf("read: %v", err)
+			}
+		}
+		_ = conn.Close()
+		<-results
+		if len(states) != i+1 || states[i].DidResume != resumed {
+			t.Fatalf("connection %d: %d states", i, len(states))
+		}
+		if resumed != errors.Is(err, ErrPeerUntrusted) {
+			t.Errorf("connection %d, resumed %t: %v", i, resumed, err)
 		}
 	}
 }
