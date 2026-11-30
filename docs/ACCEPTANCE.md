@@ -1645,7 +1645,11 @@ show values, not defaults: no member has a default.
 
 An issuer that the appliance file does not trust releases nothing and is not an
 error. SOURCE reads the file at every `send` and `retry` and never changes it.
-How it is installed and protected is not part of this interface.
+A run judges a transfer by what the file holds in that run, not by what it held
+in an earlier one. Once the whole file has passed step 4 of section 10.2, only
+the entry of the transfer's own route says whether and how often the transfer is
+released. How the file is installed and protected is not part of this
+interface.
 
 ### 10.4 The ingest directory
 
@@ -1921,6 +1925,15 @@ In every case the judge also checks these:
 Unless a row says otherwise, the policy has both routes, with `max_attempts` 3
 and a `max_validity_seconds` that covers the authorization.
 
+Three AT-08 rows begin **two routes differ**. Each runs twice, with `HIGH` as
+the **strict** route and `LOW` as the **other** one, then the reverse, each time
+with new transfers. First a transfer of each route is sent under a policy that
+releases it and is moved to `sent/`. Then one member of that policy is given one
+value in the strict route's entry and another in the other's, the strict one
+named first, and nothing else is changed. Under that policy come a `send` of a
+further authorization of each route and a `retry` of each of the two first
+transfers.
+
 | Id | Case | Expected |
 | --- | --- | --- |
 | AT-06 | The same authorization and file again, while the package is pending; after the judge moved it to `sent/`; and after the judge removed it | `REPLAYED`; the spool is unchanged |
@@ -1931,6 +1944,7 @@ and a `max_validity_seconds` that covers the authorization.
 | AT-06 | `retry` of an authorization never sent | `NOT_SENT`; the spool is unchanged |
 | AT-06 | `max_attempts` 2: the first copy moved to `sent/`, `retry`, moved again, `retry` | the first `retry` accepted, the second `ATTEMPTS_EXHAUSTED` |
 | AT-06 | `retry` at now = `expires_at` | `EXPIRED` |
+| AT-06 | A transfer sent under `max_attempts` 3 and moved to `sent/`: `retry` under a policy with `max_attempts` 1, then under 2. Another, sent under 1 and moved to `sent/`: `retry` under 1, then under 2 | for each, `ATTEMPTS_EXHAUSTED`, nothing written and `attempts` still 1; then accepted as attempt 2 |
 | AT-06 | `retry` under a policy that no longer has the route or the issuer, or with a shorter `max_validity_seconds` | `ROUTE_NOT_PERMITTED`, `ISSUER_NOT_PERMITTED`, `VALIDITY_TOO_LONG` |
 | AT-06 | `retry` after a recipient key of the route was replaced or added, `promotable` was switched, the signing key in the appliance file was replaced, its `appliance_id` was changed, or the limit was lowered below the package | `PACKAGE_STALE`; nothing written |
 | AT-06 | A HIGH, a LOW `promotable` `false` and a LOW `promotable` `true` transfer, each sent with two recipient keys of every level its package needs and moved to `sent/`: `retry` with one of those keys removed from the appliance file and none added. Each route, policy and level a key is removed from has a transfer of its own | `PACKAGE_STALE`; nothing written; with the key restored, accepted with the first bytes |
@@ -1951,12 +1965,15 @@ and a `max_validity_seconds` that covers the authorization.
 | AT-07 | Through `clapet-sim`: a lost copy retried; and a released copy taken away, `clapet-sim` started again, then `retry` | the egress spool receives the same bytes |
 | AT-08 | A validly signed authorization whose route is neither `HIGH` nor `LOW`; a route changed after signing | `BAD_VALUE`, `BAD_SIGNATURE`; nothing in either flow |
 | AT-08 | A policy with only `LOW` given a HIGH authorization, and the reverse; a route released for another issuer only | `ROUTE_NOT_PERMITTED`, `ISSUER_NOT_PERMITTED` |
+| AT-08 | Two routes differ: `issuers` holds only an issuer that is not the authorizations'; only theirs | strict: `send` and `retry` `ISSUER_NOT_PERMITTED`, nothing written; other: both accepted |
+| AT-08 | Two routes differ: `max_validity_seconds` one second shorter than the authorizations' `expires_at` − `issued_at`; exactly as long | strict: `send` and `retry` `VALIDITY_TOO_LONG`, nothing written; other: both accepted |
+| AT-08 | Two routes differ: `max_attempts` 1; 16 | both `send` runs accepted; `retry`: strict `ATTEMPTS_EXHAUSTED`, nothing written; other accepted as attempt 2 |
 | AT-08 | HIGH accepted; LOW accepted with `promotable` `true` and `false` | each only in its own flow, with the `recipients` and stanza count of section 10.5 |
 | AT-08 | No `recipient-high` key: a HIGH authorization, and a LOW one with `promotable` `true` | `NO_RECIPIENT`; a LOW one with `promotable` `false` is accepted |
 | AT-08 | One public key as both a `recipient-high` and a `recipient-low` entry | `CONFIG_INVALID` |
-| AT-08 | A policy with `promotable` under `HIGH`, a third route, an unknown member, a repeated member, or a member missing | `POLICY_INVALID`; nothing in either flow |
+| AT-08 | A policy with `promotable` under `HIGH`, a third route, an unknown member, a repeated member, or a member missing. `send`, and `retry` of a transfer already sent and moved to `sent/` | `POLICY_INVALID`; nothing written |
 | AT-08 | No `recipient-low` key: a LOW authorization, with `promotable` `true` and `false` | `NO_RECIPIENT`; a HIGH one is accepted |
-| AT-08 | A policy wrong in one value: `policy_version` 2, `"1"` or `1.0`; another `purpose`; `max_attempts` 0 or 17; `max_validity_seconds` 0 or 253402300800; `null` as `routes`, as a route and as a member of a route; `issuers` empty, of 65 strings, with one string twice, or with a string that is not an `appliance-id`; `promotable` `"true"` | `send`: `POLICY_INVALID`; nothing in either flow |
+| AT-08 | A policy wrong in one value: `policy_version` 2, `"1"` or `1.0`; another `purpose`; `max_attempts` 0 or 17; `max_validity_seconds` 0 or 253402300800; `null` as `routes`, as a route and as a member of a route; `issuers` empty, of 65 strings, with one string twice, or with a string that is not an `appliance-id`; `promotable` `"true"`. `send`, and `retry` of a transfer already sent and moved to `sent/` | `POLICY_INVALID`; nothing written |
 | AT-08 | A policy that is not there; with a byte order mark; with a second object after the first; of 65537 bytes; with `Routes` written in place of `routes`; or with a member twice, one name written with an escape. `send`, and `retry` of a transfer already sent | `POLICY_INVALID`; nothing written |
 | AT-08 | A policy padded with white space to 65536 bytes, one name and one string written with escapes, `max_attempts` 16, `max_validity_seconds` 253402300799 and 64 issuers, of which the appliance file trusts only the authorization's | accepted |
 | AT-08 | A policy whose `routes` is `{}`: a HIGH and a LOW authorization | `ROUTE_NOT_PERMITTED` |
