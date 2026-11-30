@@ -174,7 +174,7 @@ UNIT_PREPARE = id=$$(bash scripts/dev-image-id.sh check '$(ENGINE)' '$(DEV_IID)'
 # The request, and for next-unit the tree, come in on standard input and are
 # held on the container's own tmpfs: no other file is written on the host.
 UNIT_RUN = $(ENGINE) run --rm -i --network=none $(DEV_USER) $(DEV_SRC) \
-	-v "$(DEV_CACHE)/mod:/go/pkg/mod:ro,z" -v "$$cache:/cache:z" --tmpfs /judge:rw,mode=1777 \
+	-v "$(DEV_CACHE)/mod:/go/pkg/mod:ro,z" -v "$$cache:/cache:z" --tmpfs /judge:rw,exec,mode=1777 \
 	-e GOPROXY=off -e GOTOOLCHAIN=local
 
 # Judges the working tree, committed or not.

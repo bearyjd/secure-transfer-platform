@@ -124,7 +124,7 @@ func files(list ...string) pkgSources {
 	return src
 }
 
-func TestPlanTestsLeavesOutOnlyFilesOfLaterUnits(t *testing.T) {
+func TestPlanTestsLeavesOutFilesOfLaterUnitsOnly(t *testing.T) {
 	units := []unit{
 		oneUnit("p", "A", "TestA", "FuzzA"),
 		oneUnit("q", "Q", "TestC"),
@@ -132,8 +132,8 @@ func TestPlanTestsLeavesOutOnlyFilesOfLaterUnits(t *testing.T) {
 		oneUnit("p", "C", "TestC", "TestC2"),
 	}
 	src := files(
-		"a_test.go: TestA TestOld", "fuzz_test.go: FuzzA", "b_test.go: TestB",
-		"c_test.go: TestC TestNew", "c2_test.go: TestC2", "helpers_test.go:", "old_test.go: TestOlder",
+		"a_test.go: TestA", "fuzz_test.go: FuzzA", "b_test.go: TestB",
+		"c_test.go: TestC", "c2_test.go: TestC2", "helpers_test.go:", "old_test.go: TestOld TestMain ExampleA",
 	)
 	for k, want := range map[int]plan{
 		0: {due: []string{"TestA", "FuzzA"}, excluded: []string{"b_test.go", "c_test.go", "c2_test.go"}},
@@ -176,10 +176,14 @@ func TestPlanTestsRefusesFilesItCannotSort(t *testing.T) {
 		src  pkgSources
 		want string
 	}{
-		"mixed":          {files("x_test.go: TestA TestB"), "a test of a later unit"},
-		"mixed reversed": {files("x_test.go: TestB TestOld TestA"), "a test of a later unit"},
-		"declared twice": {files("x_test.go: TestA", "y_test.go: TestA"), "declared in both"},
-		"later twice":    {files("a_test.go: TestA", "x_test.go: TestB", "y_test.go: TestB"), "declared in both"},
+		"mixed": {files("x_test.go: TestA TestB"),
+			"p/x_test.go holds TestB, a test of a later unit, and TestA, which is not"},
+		"mixed reversed":   {files("x_test.go: TestB TestOld TestA"), "and TestA, which is not"},
+		"with an old test": {files("a_test.go: TestA", "x_test.go: TestOld TestB"), "and TestOld, which is not"},
+		"with TestMain":    {files("a_test.go: TestA", "x_test.go: TestB TestMain"), "and TestMain, which is not"},
+		"with an example":  {files("a_test.go: TestA", "x_test.go: ExampleA TestB"), "and ExampleA, which is not"},
+		"declared twice":   {files("x_test.go: TestA", "y_test.go: TestA"), "declared in both"},
+		"later twice":      {files("a_test.go: TestA", "x_test.go: TestB", "y_test.go: TestB"), "declared in both"},
 	} {
 		if _, err := planTests(units, 0, c.src); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %v, want %q", name, err, c.want)

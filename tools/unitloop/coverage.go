@@ -217,20 +217,21 @@ func lineTotal(ranges [][]int) int {
 // reportCoverage says which changed lines of the package the run reached, and
 // which changed lines it says nothing about.
 func reportCoverage(r *report, root, pkg, base string, changed map[string][][]int, v verdict) error {
-	var here, elsewhere []string
+	var here []string
+	elsewhere := map[string]bool{}
 	outside := 0
 	for _, name := range slices.Sorted(maps.Keys(changed)) {
 		if path.Dir(name) == pkg {
 			here = append(here, name)
 		} else {
-			elsewhere = append(elsewhere, name)
+			elsewhere[path.Dir(name)] = true
 			outside += lineTotal(changed[name])
 		}
 	}
 	defer func() {
 		if outside > 0 {
-			r.say("unit-check: not measured here: %d changed line(s) of Go outside %s: %s",
-				outside, pkg, strings.Join(elsewhere, " "))
+			r.say("unit-check: not measured here: %d changed line(s) of Go outside %s, in: %s",
+				outside, pkg, strings.Join(slices.Sorted(maps.Keys(elsewhere)), " "))
 		}
 	}()
 	switch {
