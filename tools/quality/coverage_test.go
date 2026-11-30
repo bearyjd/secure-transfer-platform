@@ -607,6 +607,7 @@ func changedTexts(t testing.TB, src string, texts ...string) request {
 // clauses, and each is judged by whether a test entered the clause.
 func TestCoverageJudgesTheLinesOfAClauseByItsBody(t *testing.T) {
 	head := module(t, map[string]string{"a/a.go": clauses, "a/a_test.go": clausesTest})
+	tool := onceGo(t)
 	for _, c := range []struct {
 		name  string
 		lines []string
@@ -622,7 +623,7 @@ func TestCoverageJudgesTheLinesOfAClauseByItsBody(t *testing.T) {
 		{"a receive that no test takes", []string{"case _, open := <-quit:"}, 0},
 	} {
 		out, passed, err := said(t, func(r *report) (bool, error) {
-			return coverage(context.Background(), r, head, changedTexts(t, clauses, c.lines...), goCommand)
+			return coverage(context.Background(), r, head, changedTexts(t, clauses, c.lines...), tool)
 		})
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", c.name, err, out)
@@ -753,6 +754,7 @@ func TestCoverageJudgesCodeThatNoBlockIsOver(t *testing.T) {
 		"func TestAll(t *testing.T) {\n\tTail([]int{1}, 3)\n\tElse(1)\n\tElse(0)\n\tLabel(0)\n\tLast(1)\n\tChain(1)\n\tNamed(0)\n}\n"})
 	notRun := module(t, map[string]string{"a/a.go": unblocked, "a/a_test.go": "package a\n\nimport \"testing\"\n\n" +
 		"func TestNone(t *testing.T) {}\n"})
+	tool := onceGo(t)
 	for _, c := range lines {
 		for _, h := range []struct {
 			name string
@@ -760,7 +762,7 @@ func TestCoverageJudgesCodeThatNoBlockIsOver(t *testing.T) {
 			ran  int
 		}{{"run", run, c.ran}, {"not run", notRun, 0}} {
 			out, _, err := said(t, func(r *report) (bool, error) {
-				return coverage(context.Background(), r, h.head, changedTexts(t, unblocked, c.text), goCommand)
+				return coverage(context.Background(), r, h.head, changedTexts(t, unblocked, c.text), tool)
 			})
 			want := fmt.Sprintf("verify-quality: coverage: %d of %d changed line(s) that hold statements are run",
 				h.ran, c.total)

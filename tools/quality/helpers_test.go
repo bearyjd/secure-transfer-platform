@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,6 +66,46 @@ func (f *fakeGo) run(_ context.Context, _ string, args ...string) ([]byte, []byt
 		}
 	}
 	return []byte(f.stdout), []byte(f.stderr), f.status, f.err
+}
+
+// onceGo runs the go command once for each tree and package asked for, and
+// answers the same question again with what that run printed and recorded: the
+// cases of a test judge different changes of the same trees.
+func onceGo(t testing.TB) goRunner {
+	t.Helper()
+	type answer struct {
+		stdout, stderr, profile []byte
+		status                  int
+	}
+	answers := map[string]answer{}
+	return func(ctx context.Context, dir string, args ...string) ([]byte, []byte, int, error) {
+		question := []string{dir}
+		profile := ""
+		for _, a := range args {
+			if name, ok := strings.CutPrefix(a, "-coverprofile="); ok {
+				profile = name
+			} else {
+				question = append(question, a)
+			}
+		}
+		if profile == "" {
+			return nil, nil, 0, errors.New("onceGo answers only for a coverage run")
+		}
+		key := strings.Join(question, "\x00")
+		if a, ok := answers[key]; ok {
+			return a.stdout, a.stderr, a.status, os.WriteFile(profile, a.profile, 0o600)
+		}
+		stdout, stderr, status, err := goCommand(ctx, dir, args...)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		recorded, err := os.ReadFile(profile)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		answers[key] = answer{stdout: stdout, stderr: stderr, status: status, profile: recorded}
+		return stdout, stderr, status, nil
+	}
 }
 
 // said runs check with a report and returns what it printed.
