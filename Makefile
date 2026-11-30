@@ -16,8 +16,8 @@
 
 REPEAT ?= 20
 # The self-test time budget (provisional, docs/requests/T-004.md): seconds one
-# pass over the tests of changed tests/acceptance packages, Test_AT_NN aside,
-# may take with the race detector, on average over verify-repeat's passes
+# pass over all tests under tests/acceptance, Test_AT_NN aside, may take with
+# the race detector, on average over verify-repeat's passes
 # (docs/ACCEPTANCE.md section 2.8).
 SELFTEST_PASS_SECONDS := 60
 
@@ -238,14 +238,17 @@ verify-acceptance: in-image
 # REPEAT runs is a failing test. Test_AT_NN in tests/acceptance are left to
 # verify-acceptance, which repeats the required ids. The other tests there,
 # the self-tests, get verify-acceptance's limit, 10 minutes a pass, and must
-# also finish within REPEAT times SELFTEST_PASS_SECONDS. A first run that
-# selects no test compiles the packages, so compiling them is not timed.
+# also finish within REPEAT times SELFTEST_PASS_SECONDS. If any given package
+# is under tests/acceptance, all of tests/acceptance/... is run and timed: a
+# changed helper or fake can slow the tests of an unchanged package. A first
+# run that selects no test compiles the packages, so compiling them is not timed.
 verify-repeat: in-image
 	@if [ -z "$(PKGS)" ]; then echo "verify-repeat: nothing to repeat"; exit 0; fi; \
 	acc=; rest=; \
 	for d in $(PKGS); do case "$$d" in ./tests/acceptance|./tests/acceptance/*) acc="$$acc $$d";; *) rest="$$rest $$d";; esac; done; \
 	if [ -n "$$rest" ]; then go test -race -count=$(REPEAT) $$rest || exit 1; fi; \
 	if [ -z "$$acc" ]; then exit 0; fi; \
+	acc="./tests/acceptance/... $$acc"; \
 	go test -race -count=1 -run '^$$' $$acc || exit 1; \
 	start=$$(date +%s) || exit 1; \
 	go test -race -count=$(REPEAT) -timeout "$$((10 * $(REPEAT)))m" -skip '$(ACCEPTANCE_TESTS)' $$acc || exit 1; \
