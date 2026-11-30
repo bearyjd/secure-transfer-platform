@@ -73,8 +73,9 @@
 //     testing value this check cannot name, a failure made by a panic or an
 //     exit, or a check held in a way holding.go does not follow: by a closure
 //     that is returned by a method or by a function whose result is not written
-//     as a function type, handed to another closure, received on a channel, or
-//     assigned in a function the judged test does not reach.
+//     as a function type, wrapped by another call that is only handed it as a
+//     literal, handed to another closure, received on a channel, or assigned in
+//     a function the judged test does not reach.
 //
 // They also report some code that breaks no rule:
 //

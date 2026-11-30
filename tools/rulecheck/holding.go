@@ -271,7 +271,11 @@ func (h *holding) refers(d decl, e ast.Expr) bool {
 }
 
 // value reports whether a value holds a check: it names something that does,
-// is a function literal with one, or is built from such a value.
+// is a function literal with one, or is built from such a value. The result of
+// a call does when the call is handed the name of something that does, or when
+// it appends to a slice, or is written as returning a function, and is given or
+// holds one. Another result of a call that is only handed a literal, such as an
+// error, does not.
 func (h *holding) value(d decl, e ast.Expr) bool {
 	switch x := ast.Unparen(e).(type) {
 	case *ast.FuncLit:
@@ -283,8 +287,14 @@ func (h *holding) value(d decl, e ast.Expr) bool {
 	case *ast.UnaryExpr:
 		return x.Op == token.AND && h.value(d, x.X)
 	case *ast.CallExpr:
-		return slices.ContainsFunc(x.Args, func(a ast.Expr) bool { return h.value(d, a) }) ||
-			(h.callee(d, x.Fun) && h.returnsFunc(d, x.Fun))
+		if slices.ContainsFunc(x.Args, func(a ast.Expr) bool { return h.passes(d, a) }) {
+			return true
+		}
+		literal := slices.ContainsFunc(x.Args, func(a ast.Expr) bool { return h.value(d, a) })
+		if id, ok := ast.Unparen(x.Fun).(*ast.Ident); ok && id.Name == "append" {
+			return literal
+		}
+		return h.returnsFunc(d, x.Fun) && (literal || h.callee(d, x.Fun))
 	}
 	return h.refers(d, e)
 }

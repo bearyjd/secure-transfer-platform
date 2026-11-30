@@ -605,6 +605,19 @@ func Test_AT_994(t *testing.T) {
 	}
 	expect := expecter(t)
 	expect(route("returned"))
+	err := visit(func() {
+		if route("visited") != "high" {
+			t.Error("visited")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var later []func()
+	later = append(later, func() { t.Error("later") })
+	for _, run := range later {
+		run()
+	}
 }
 `
 
@@ -630,6 +643,12 @@ func TestJudgedTablesAndReturnedClosures(t *testing.T) {
 		"table emptied, a copy kept elsewhere": {edits: [][2]string{
 			{"\tsteps := []step{\n", "\tsteps := []step{{name: \"first\", run: func(*testing.T) {}}}\n\t_ = []step{\n"},
 		}, want: "no longer runs as it did"},
+		"a call's result given again": {edits: [][2]string{
+			{"\tvar later []func()\n", "\terr = load()\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tvar later []func()\n"},
+		}},
+		"return before an appended closure's call": {edits: [][2]string{
+			{"\t\trun()\n", "\t\tif route(\"\") != \"\" {\n\t\t\treturn\n\t\t}\n\t\trun()\n"},
+		}, want: `BASE's check "run()"`},
 		"table replaced": {edits: [][2]string{{"\tfor _, s := range steps {\n", "\tsteps = nil\n\tfor _, s := range steps {\n"}},
 			want: "gives steps"},
 	} {
