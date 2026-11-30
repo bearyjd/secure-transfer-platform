@@ -20,10 +20,7 @@ func TestSubmit(t *testing.T) {
 	for _, route := range []cds.Route{cds.RouteHigh, cds.RouteLow} {
 		t.Run(string(route), func(t *testing.T) {
 			in := newIngress(t)
-			other := cds.RouteHigh
-			if route == cds.RouteHigh {
-				other = cds.RouteLow
-			}
+			other := otherRoute(route)
 			data := content(1, 3000)
 			s := in.submission(t, route, 1, data)
 			untouched := snapshot(t, in.flow(other))
@@ -58,6 +55,62 @@ func TestSubmit(t *testing.T) {
 				t.Error("the package file changed")
 			}
 		})
+	}
+}
+
+// What the other route's name holds does not stop a submission, as long as it
+// leads to no directory the device would take the package from. It is left as it
+// is.
+func TestSubmitBesideAnyOtherFlow(t *testing.T) {
+	for name, plant := range map[string]func(t *testing.T, in ingress, other string){
+		"nothing":         func(*testing.T, ingress, string) {},
+		"a file":          func(t *testing.T, _ ingress, other string) { write(t, other, []byte("file")) },
+		"a named pipe":    func(t *testing.T, _ ingress, other string) { must(t, syscall.Mkfifo(other, 0o600)) },
+		"a dangling link": func(t *testing.T, _ ingress, other string) { must(t, os.Symlink(other+".gone", other)) },
+		"a link through a file": func(t *testing.T, in ingress, other string) {
+			write(t, filepath.Join(in.root, "file"), nil)
+			must(t, os.Symlink("../file/below", other))
+		},
+		"a link to a directory elsewhere": func(t *testing.T, in ingress, other string) {
+			must(t, os.Symlink(in.packages, other))
+		},
+		"a link to its own directory moved aside": func(t *testing.T, in ingress, other string) {
+			must(t, os.Symlink(filepath.Join(in.root, "aside"), other))
+		},
+	} {
+		for _, route := range []cds.Route{cds.RouteHigh, cds.RouteLow} {
+			t.Run(string(route)+" "+name, func(t *testing.T) {
+				in := newIngress(t)
+				other := in.flow(otherRoute(route))
+				must(t, os.Rename(other, filepath.Join(in.root, "aside")))
+				plant(t, in, other)
+				data := content(1, 50)
+				s := in.submission(t, route, 1, data)
+				beside := snapshot(t, filepath.Join(in.root, "aside"))
+				before, lookErr := os.Lstat(other)
+
+				if _, err := cds.Submit(s); err != nil {
+					t.Fatal(err)
+				}
+				holds(t, in.flow(route, transferID(1)+".pkg"), data)
+				got, err := cds.TransferStatus(in.spool, route, transferID(1))
+				if err != nil || got != cds.StatusPending {
+					t.Errorf("status: %q, %v", got, err)
+				}
+				after, err := os.Lstat(other)
+				switch {
+				case lookErr != nil:
+					if err == nil {
+						t.Error("the other flow's name was made")
+					}
+				case err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()):
+					t.Errorf("the other flow's name changed: %v", err)
+				}
+				if snapshot(t, filepath.Join(in.root, "aside")) != beside {
+					t.Error("the other flow's directory changed")
+				}
+			})
+		}
 	}
 }
 
@@ -133,6 +186,23 @@ func refusedSubmissions() []refusedSubmission {
 			plant(t, in, flow)
 		}
 	}
+	// shared puts a link where the other route's flow directory is. target says
+	// where it leads, given this route's flow directory.
+	shared := func(target func(flow string) string) func(*testing.T, ingress, *cds.Submission) {
+		return func(t *testing.T, in ingress, s *cds.Submission) {
+			other := in.flow(otherRoute(s.Route))
+			must(t, os.Rename(other, filepath.Join(in.root, "aside")))
+			must(t, os.Symlink(target(in.flow(s.Route)), other))
+		}
+	}
+	// into makes this flow's sent/ or rejected/ a link to the other flow.
+	into := func(where string) func(*testing.T, ingress, *cds.Submission) {
+		return func(t *testing.T, in ingress, s *cds.Submission) {
+			path := in.flow(s.Route, where)
+			must(t, os.Remove(path))
+			must(t, os.Symlink("../"+filepath.Base(in.flow(otherRoute(s.Route))), path))
+		}
+	}
 	all := []refusedSubmission{
 		{"no limit", cds.CodeConfigInvalid, field(func(s *cds.Submission) { s.MaxPackageSize = 0 })},
 		{"a limit over the ceiling", cds.CodeConfigInvalid, field(func(s *cds.Submission) { s.MaxPackageSize = cds.MaxPackageSizeCeiling + 1 })},
@@ -170,6 +240,24 @@ func refusedSubmissions() []refusedSubmission {
 			}
 			must(t, os.Symlink(filepath.Base(other), flow))
 		})},
+
+		{"the other flow a link to this one", cds.CodeFlowUnavailable, shared(filepath.Base)},
+		{"the other flow an absolute link to this one", cds.CodeFlowUnavailable, shared(func(flow string) string { return flow })},
+		{"the other flow a link to this one's sent/", cds.CodeFlowUnavailable, shared(func(flow string) string {
+			return filepath.Join(filepath.Base(flow), "sent")
+		})},
+		{"the other flow a link to this one's rejected/", cds.CodeFlowUnavailable, shared(func(flow string) string {
+			return filepath.Join(filepath.Base(flow), "rejected")
+		})},
+		{"the other flow a link in a circle", cds.CodeFlowUnavailable, func(t *testing.T, in ingress, s *cds.Submission) {
+			shared(func(string) string { return filepath.Base(in.flow(otherRoute(s.Route))) })(t, in, s)
+		}},
+		{"sent/ a link to the other flow", cds.CodeFlowUnavailable, into("sent")},
+		{"rejected/ a link to the other flow", cds.CodeFlowUnavailable, into("rejected")},
+		{"one directory for both flows and a pending id", cds.CodeFlowUnavailable, func(t *testing.T, in ingress, s *cds.Submission) {
+			shared(filepath.Base)(t, in, s)
+			taken("", file)(t, in, s)
+		}},
 
 		{"pending", cds.CodeAlreadyPending, taken("", file)},
 		{"pending as a directory", cds.CodeAlreadyPending, taken("", directory)},

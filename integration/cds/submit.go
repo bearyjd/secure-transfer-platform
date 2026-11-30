@@ -67,7 +67,7 @@ func Submit(s Submission) (Submitted, error) {
 	if err != nil {
 		return Submitted{}, err
 	}
-	flow, flowName, err := openFlow(s.Spool, s.Route)
+	flow, flowName, err := openSubmissionFlow(s.Spool, s.Route)
 	if err != nil {
 		return Submitted{}, err
 	}
@@ -115,7 +115,7 @@ func publish(flow *directory, s Submission, name string, n uint64) error {
 		return err
 	}
 	// The directory opened must still be the route's, and the name still free.
-	now, _, err := openFlow(s.Spool, s.Route)
+	now, _, err := openSubmissionFlow(s.Spool, s.Route)
 	if err != nil {
 		return err
 	}
@@ -177,6 +177,67 @@ func openFlow(spool string, route Route) (*directory, string, error) {
 		return unavailable(errors.Join(errChanged, flow.close()))
 	}
 	return flow, name, nil
+}
+
+// openSubmissionFlow opens the flow directory a package may be put into: the one
+// openFlow opens, if the other route's name leads neither to it nor to its sent/
+// or rejected/ (apart). If it does, that too is FLOW_UNAVAILABLE.
+func openSubmissionFlow(spool string, route Route) (*directory, string, error) {
+	flow, name, err := openFlow(spool, route)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := apart(spool, route, flow.info); err != nil {
+		return nil, "", refuse(CodeFlowUnavailable, "%s: %v", name, errors.Join(err, flow.close()))
+	}
+	return flow, name, nil
+}
+
+// apart returns nil only if the other route's name in the spool is seen not to
+// lead to the route's flow directory, nor to that directory's sent/ or
+// rejected/, by a link or a mount. The device takes what lies in a flow
+// directory by that flow, and moves what it took, or would not take, into sent/
+// or rejected/: one directory under both names would let a package leave by the
+// route that was not asked for.
+//
+// Only what the names lead to is looked at. Nothing of the other flow is opened,
+// listed or changed. A name that leads nowhere shares nothing; one that cannot
+// be followed for another reason is not known to be apart. This is the caller's
+// view of the file system, not the device's.
+func apart(spool string, route Route, flow fs.FileInfo) error {
+	name, _ := route.flow()
+	otherName, _ := route.other().flow()
+	other, err := target(spool + "/" + otherName)
+	if err != nil || other == nil {
+		return err
+	}
+	if os.SameFile(other, flow) {
+		return fmt.Errorf("%s leads to the same directory", otherName)
+	}
+	for _, sub := range []string{sentDir, rejectedDir} {
+		own, err := target(spool + "/" + name + "/" + sub)
+		if err != nil {
+			return err
+		}
+		if own != nil && os.SameFile(other, own) {
+			return fmt.Errorf("%s leads to the same directory as %s/%s", otherName, name, sub)
+		}
+	}
+	return nil
+}
+
+// target returns what the path leads to, links followed, or nil if it leads
+// nowhere: there is no such entry, or what the path goes through is not a
+// directory.
+func target(path string) (fs.FileInfo, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("follow %q: %w", path, err)
+	}
+	return info, nil
 }
 
 // vacant refuses a transfer whose name the flow already knows. The flow

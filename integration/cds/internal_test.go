@@ -305,6 +305,11 @@ func TestPublishChecksAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"the other flow became this one", CodeFlowUnavailable, func(t *testing.T, flow string) {
+			if err := os.Symlink("route-high", filepath.Join(filepath.Dir(flow), "route-low")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"the flow has gone", CodeFlowUnavailable, func(t *testing.T, flow string) {
 			if err := os.Rename(flow, flow+"-aside"); err != nil {
 				t.Fatal(err)
