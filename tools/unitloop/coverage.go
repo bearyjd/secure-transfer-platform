@@ -249,6 +249,10 @@ func reportCoverage(r *report, root, pkg, base string, changed map[string][][]in
 	if err != nil {
 		return err
 	}
+	if len(profile) == 0 && !v.finished() {
+		r.say("unit-check: coverage: not measured, the failed run recorded none (a build that failed, or a panic)")
+		return nil
+	}
 	ctx := buildContext()
 	dir := filepath.Join(root, filepath.FromSlash(pkg))
 	measured, ran, skippedLines := 0, 0, 0
@@ -283,11 +287,14 @@ func reportCoverage(r *report, root, pkg, base string, changed map[string][][]in
 			detail = append(detail, fmt.Sprintf("  %s: not run: line(s) %s", name, lineList(c.notRun)))
 		}
 	}
-	if measured == 0 {
-		r.say("unit-check: coverage of changed lines in %s since %s: no measured line holds a statement", pkg, base)
-	} else {
+	switch {
+	case measured > 0:
 		r.say("unit-check: coverage of changed lines in %s since %s: %d of %d run by this package's tests (%s)",
 			pkg, base, ran, measured, percent(ran, measured))
+	case skippedLines == 0:
+		r.say("unit-check: coverage of changed lines in %s since %s: none of them holds a statement", pkg, base)
+	default:
+		r.say("unit-check: coverage of changed lines in %s since %s: no figure", pkg, base)
 	}
 	if skippedLines > 0 {
 		r.say("unit-check: coverage: %d changed line(s) of %s are not measured", skippedLines, pkg)
