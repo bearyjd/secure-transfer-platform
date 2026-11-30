@@ -180,6 +180,9 @@ type submittedLine struct {
 	Size       uint64     `json:"size"`
 }
 
+// submit allows a transfer that sent/ or rejected/ already holds: such an entry
+// neither refuses a submit nor is changed by it (docs/ACCEPTANCE.md section
+// 4.2). This program keeps no memory of transfers and judges no retry.
 func submit(f map[string]string, size uint64) (answer, error) {
 	done, err := cds.Submit(cds.Submission{
 		Spool:          f["--spool"],
@@ -188,6 +191,8 @@ func submit(f map[string]string, size uint64) (answer, error) {
 		Package:        f["--package"],
 		Size:           size,
 		MaxPackageSize: limit(f),
+		AllowSent:      true,
+		AllowRejected:  true,
 	})
 	if err != nil {
 		return answer{}, err
