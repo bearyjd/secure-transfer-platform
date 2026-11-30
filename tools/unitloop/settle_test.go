@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -22,6 +23,10 @@ type ladder struct {
 	fails map[string]bool
 	// needs names, for a test, another that must be built with it to pass.
 	needs map[string]string
+	// odd holds, for a run counted from 1, what it says of a test in place of
+	// the above; "" is no result at all. A name that is not a built test, such
+	// as a subtest, is said as well.
+	odd map[int]map[string]string
 	// runs holds, for each run, the package and the tests that were built.
 	runs []string
 	// broken is the run, counted from 1, at which go cannot be run.
@@ -92,12 +97,29 @@ func (l *ladder) run(_ context.Context, _ string, args ...string) (string, int, 
 	}
 	var out strings.Builder
 	status := 0
+	odd := l.odd[len(l.runs)]
+	say := func(action, name string) {
+		if action == "fail" || action == "" {
+			status = 1
+		}
+		if action != "" {
+			fmt.Fprintf(&out, "{\"Action\":%q,\"Test\":%q}\n", action, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(odd)) {
+		if !slices.Contains(built, name) {
+			say(odd[name], name)
+		}
+	}
 	for _, name := range built {
 		action := "pass"
 		if need := l.needs[name]; l.fails[name] || (need != "" && !slices.Contains(built, need)) {
-			action, status = "fail", 1
+			action = "fail"
 		}
-		fmt.Fprintf(&out, "{\"Action\":%q,\"Test\":%q}\n", action, name)
+		if other, ok := odd[name]; ok {
+			action = other
+		}
+		say(action, name)
 	}
 	return out.String(), status, nil
 }
@@ -224,6 +246,66 @@ func TestNextCountsALaterRunThatPasses(t *testing.T) {
 	status, out, _ := l.next(t)
 	if status != 0 || lastReport(t, out).Outcome != "empty" || len(l.runs) != 1 {
 		t.Fatalf("status %d, runs %q:\n%s", status, l.runs, out)
+	}
+}
+
+// A test that passes in one run and fails in another is failing (AGENTS.md rule
+// 5): no run's pass may finish its unit, or drop the failure seen.
+func TestNextCannotJudgeATestThatPassesInOnlySomeRuns(t *testing.T) {
+	for name, c := range map[string]struct {
+		units int
+		// fails is a test that fails in every run.
+		fails string
+		odd   map[int]map[string]string
+		test  string
+	}{
+		"fails in the first run only": {
+			units: 2, odd: map[int]map[string]string{1: {"TestF01": "fail"}}, test: "TestF01",
+		},
+		"skipped in the first run only": {
+			units: 2, odd: map[int]map[string]string{1: {"TestF01": "skip"}}, test: "TestF01",
+		},
+		"a subtest fails in the first run only": {
+			units: 2, odd: map[int]map[string]string{1: {"TestF01": "fail", "TestF01/x": "fail"}}, test: "TestF01",
+		},
+		"a subtest is skipped in the first run only": {
+			units: 2, odd: map[int]map[string]string{1: {"TestF01/x": "skip"}}, test: "TestF01",
+		},
+		"fails after passing": {
+			units: 3, fails: "TestF03", odd: map[int]map[string]string{2: {"TestF01": "fail"}}, test: "TestF01",
+		},
+		"a test no unit lists": {
+			units: 2, odd: map[int]map[string]string{1: {"TestOther": "fail"}, 2: {"TestOther": "pass"}}, test: "TestOther",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := ladderOf(t, c.units)
+			l.fails[c.fails], l.odd = true, c.odd
+			status, out, errs := l.next(t)
+			if status != 2 || !strings.Contains(errs, c.test+" passed in one run") || strings.Contains(out, "outcome") ||
+				strings.Contains(out, "finished") {
+				t.Errorf("status %d, runs %q, stderr %q:\n%s", status, l.runs, errs, out)
+			}
+		})
+	}
+}
+
+// A run that gives no result of a test says nothing against it, and a test that
+// no unit lists may be skipped.
+func TestNextJudgesWhenNoRunSaysATestFails(t *testing.T) {
+	for name, odd := range map[string]map[int]map[string]string{
+		"no result in the first run":    {1: {"TestF01": ""}},
+		"an unlisted test skipped once": {1: {"TestF02": "fail", "TestOther": "skip"}, 2: {"TestOther": "pass"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := ladderOf(t, 2)
+			l.odd = odd
+			status, out, errs := l.next(t)
+			if errs != "" {
+				t.Errorf("stderr %q", errs)
+			}
+			l.wantItem(t, status, out, 1)
+		})
 	}
 }
 
