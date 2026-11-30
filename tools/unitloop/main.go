@@ -28,7 +28,9 @@
 //     its package too, so next judges a package's units together: it runs the
 //     furthest one that can be run, and a pass finishes every unit up to it,
 //     with the test files of all of those units built. Only when that run fails
-//     are earlier units run. The last line of output is a playbook script
+//     are earlier units run. A test that passes in one of these runs and fails
+//     in another leaves next with no judgement (a skip of a unit's test counts
+//     as a failure). The last line of output is a playbook script
 //     report, with the outcome "item" or "empty", and the exit status is 0 for
 //     both.
 //
