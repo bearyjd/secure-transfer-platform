@@ -22,6 +22,8 @@ func Test_AT_25(t *testing.T) { at25(t, judge.Build(t, controlPackage)) }
 func at25(t testing.TB, prog judge.Program) {
 	nothingButReceipts(t, prog)
 	statesFromReceipts(t, prog)
+	laterReceipts(t, prog)
+	receiptsServedAgain(t, prog)
 }
 
 // nothingButReceipts: with no receipt, a transfer waits, whatever else happens.
@@ -146,4 +148,154 @@ func statesFromReceipts(t testing.TB, prog judge.Program) {
 	b.becomes(old, reconciled)
 	b.becomes(a, reconciled)
 	b.status("at the end")
+}
+
+// later is one receipt served after others about its transfer.
+type later struct{ collection, outcome string }
+
+// laterReceipts: the state is the first row that holds over every recorded
+// receipt (section 9.3), whatever arrived last. A receipt of a lower row, served
+// by a later sync, changes nothing: a conflicting upload that is quarantined
+// after a transfer is reconciled leaves it reconciled.
+func laterReceipts(t testing.TB, prog judge.Program) {
+	t.Helper()
+	b := newControlBench(t, prog)
+	// then serves each receipt by a sync of its own, after which the transfer is
+	// still in the state.
+	then := func(a issued, state string, receipts ...later) {
+		t.Helper()
+		for i, r := range receipts {
+			label := "after " + state + ", a " + a.route + " transfer served a " + r.collection + " receipt " +
+				r.outcome
+			ingest := records.Direct
+			if r.collection == high && a.route == low {
+				ingest = records.Promoted
+			}
+			envelope := b.receipt(a, r.collection, ingest, r.outcome, func(x *records.Receipt) {
+				x.ReceivedAt += uint64(i) + 1 //nolint:gosec // A small index.
+				if r.outcome == records.Quarantined {
+					x.CiphertextDigest = records.Digest([]byte("the other upload"))
+				}
+			})
+			b.sync(label, [][]byte{envelope}, takes(a, r.collection, r.outcome))
+			b.becomes(a, state)
+			b.status(label)
+		}
+	}
+	first := func(a issued, state, collection, outcome string, change ...func(*records.Receipt)) {
+		t.Helper()
+		ingest := records.Direct
+		if collection == high && a.route == low {
+			ingest = records.Promoted
+		}
+		label := "a " + a.route + " transfer first shown " + state
+		b.sync(label, [][]byte{b.receipt(a, collection, ingest, outcome, change...)}, takes(a, collection, outcome))
+		b.becomes(a, state)
+		b.status(label)
+	}
+	anotherCiphertext := func(r *records.Receipt) {
+		r.CiphertextDigest = records.Digest([]byte("another ciphertext"))
+	}
+	atHigh := []later{{high, records.Quarantined}, {high, records.Duplicate}}
+	atBoth := append([]later{
+		{low, records.Quarantined}, {low, records.Duplicate}, {low, records.Collected},
+	}, atHigh...)
+
+	direct := b.issue("reconciled at HIGH", high, testTime)
+	first(direct, reconciled, high, records.Collected)
+	then(direct, reconciled, atHigh...)
+
+	promoted := b.issue("reconciled after promotion", low, testTime)
+	first(promoted, reconciled, high, records.Collected)
+	then(promoted, reconciled, atBoth...)
+
+	held := b.issue("quarantined", low, testTime)
+	first(held, quarantined, high, records.Quarantined)
+	then(held, quarantined, later{low, records.Collected}, later{low, records.Duplicate},
+		later{high, records.Duplicate})
+
+	atLow := b.issue("collected at LOW", low, testTime)
+	first(atLow, lowCollected, low, records.Collected)
+	then(atLow, lowCollected, later{low, records.Duplicate}, later{high, records.Duplicate})
+
+	// Two HIGH collections that disagree show CONFLICT for good, also when one
+	// that agrees with the first follows.
+	for _, route := range []string{high, low} {
+		torn := b.issue("two collections that disagree, "+route, route, testTime)
+		first(torn, reconciled, high, records.Collected)
+		first(torn, conflicted, high, records.Collected, anotherCiphertext)
+		after := append([]later{{high, records.Collected}}, atHigh...)
+		if route == low {
+			after = append([]later{{high, records.Collected}}, atBoth...)
+		}
+		then(torn, conflicted, after...)
+	}
+	b.reconciles("after the later receipts")
+}
+
+// receiptsServedAgain: the one answer holds every receipt HIGH-DROP has signed
+// (section 9.2), so every sync after the first is served receipts that are
+// recorded already. They are not refused, do not fault the program and change no
+// state, and the new ones among them are taken, in their positions.
+func receiptsServedAgain(t testing.TB, prog judge.Program) {
+	t.Helper()
+	b := newControlBench(t, prog)
+	collected := b.issue("collected", high, testTime)
+	promoted := b.issue("promoted", low, testTime)
+	held := b.issue("held", high, testTime)
+	waiting := b.issue("waiting", high, testTime)
+
+	var list [][]byte
+	var verdicts []verdict
+	// grows serves the list with one more receipt at its end, and the transfer is
+	// then in the state.
+	grows := func(label string, a issued, envelope []byte, v verdict, state string) {
+		t.Helper()
+		list, verdicts = append(list, envelope), append(verdicts, v)
+		b.sync(label, list, verdicts...)
+		b.becomes(a, state)
+		b.status(label)
+	}
+	// again serves the list as it is: nothing changes.
+	again := func(label string) {
+		t.Helper()
+		b.sync(label, list, verdicts...)
+		b.status(label)
+	}
+	grows("the first receipt", collected, b.highCollected(collected),
+		takes(collected, high, records.Collected), reconciled)
+	again("the first receipt served again")
+	grows("a LOW receipt after a recorded one", promoted,
+		b.receipt(promoted, low, records.Direct, records.Collected),
+		takes(promoted, low, records.Collected), lowCollected)
+	grows("a quarantine receipt after recorded ones", held,
+		b.receipt(held, high, records.Direct, records.Quarantined),
+		takes(held, high, records.Quarantined), quarantined)
+	grows("a duplicate receipt after recorded ones", collected,
+		b.receipt(collected, high, records.Direct, records.Duplicate),
+		takes(collected, high, records.Duplicate), reconciled)
+	grows("a HIGH receipt after recorded ones", promoted, b.highCollected(promoted),
+		takes(promoted, high, records.Collected), reconciled)
+	again("every recorded receipt served again")
+	again("every recorded receipt served a third time")
+
+	// A drop may list receipts that are the same bytes each time it signed them.
+	twice := b.highCollected(waiting)
+	list, verdicts = append(list, twice), append(verdicts, takes(waiting, high, records.Collected))
+	grows("a new receipt twice in one answer", waiting, twice, takes(waiting, high, records.Collected), reconciled)
+	again("with a receipt twice in the answer, again")
+
+	grows("a collection that disagrees, after recorded ones", collected,
+		b.highCollected(collected, func(r *records.Receipt) {
+			r.ManifestDigest = records.Digest([]byte("another manifest"))
+		}), takes(collected, high, records.Collected), conflicted)
+	again("with a conflict recorded, everything served again")
+
+	// A refused receipt among the recorded ones is still refused, in its place.
+	stranger := receiptOf(held, high, records.Direct, records.Collected).Signed(records.NewSigningKey(t))
+	list, verdicts = append(list, stranger), append(verdicts, refusesWith("UNTRUSTED_KEY"))
+	again("a refused receipt after recorded ones")
+	last := b.issue("issued after the others were recorded", high, testTime)
+	grows("a new receipt after a refused one and recorded ones", last, b.highCollected(last),
+		takes(last, high, records.Collected), reconciled)
 }

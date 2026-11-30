@@ -54,6 +54,8 @@ type controlBench struct {
 	// states is what status must say of each transfer issued, by id.
 	states map[string]string
 	routes map[string]string
+	// recorded are the receipts a sync has accepted, by their bytes.
+	recorded map[string]bool
 }
 
 // issued is one authorization CONTROL made.
@@ -79,7 +81,7 @@ type judgeList struct {
 func newControlBench(t testing.TB, prog judge.Program) *controlBench {
 	t.Helper()
 	b := &controlBench{netBench: newNetBench(t, prog), world: newWorld(t), states: map[string]string{},
-		routes: map[string]string{}}
+		routes: map[string]string{}, recorded: map[string]bool{}}
 	b.appliance = b.file("appliance", b.world.appliance(records.Control, records.ParserCeiling).Bytes())
 	b.signingKey = b.file("authorization.key", b.controlKey.Seed())
 	b.state = b.directory("state")
@@ -178,11 +180,9 @@ func (b *controlBench) issue(label, route string, now uint64) issued {
 	return issued{id: a.TransferID, route: route, envelope: envelope}
 }
 
-// receipt is a collection receipt for an issued authorization, as the drop of
-// the collection signs it: a package arriving directly, or with ingest
-// PROMOTED at HIGH.
-func (b *controlBench) receipt(a issued, collection, ingest, outcome string,
-	change ...func(*records.Receipt)) []byte {
+// receiptOf is what a collection receipt for an issued authorization says: a
+// package arriving directly, or with ingest PROMOTED at HIGH.
+func receiptOf(a issued, collection, ingest, outcome string) records.Receipt {
 	r := records.Receipt{
 		TransferID: a.id, Receiver: highDropID, Collection: collection, Ingest: ingest, OriginalRoute: collection,
 		AuthorizationDigest: records.Digest(a.envelope),
@@ -190,15 +190,26 @@ func (b *controlBench) receipt(a issued, collection, ingest, outcome string,
 		CiphertextDigest:    records.Digest(append([]byte("ciphertext of "), a.id[:]...)),
 		ReceivedAt:          testTime, Outcome: outcome,
 	}
-	key := b.highReceiptKey
 	if collection == low {
-		r.Receiver, key = lowDropID, b.lowReceiptKey
+		r.Receiver = lowDropID
 	}
 	if ingest == records.Promoted {
 		r.OriginalRoute, r.PromotionDigest = low, records.Digest(append([]byte("promotion of "), a.id[:]...))
 	}
 	if outcome == records.Quarantined {
 		r.Reason = "CONFLICT"
+	}
+	return r
+}
+
+// receipt is that receipt, changed as said, signed by the drop of the
+// collection.
+func (b *controlBench) receipt(a issued, collection, ingest, outcome string,
+	change ...func(*records.Receipt)) []byte {
+	r := receiptOf(a, collection, ingest, outcome)
+	key := b.highReceiptKey
+	if collection == low {
+		key = b.lowReceiptKey
 	}
 	for _, c := range change {
 		c(&r)
@@ -264,29 +275,58 @@ func refusesWith(code string) verdict { return verdict{code: code} }
 
 // sync has CONTROL ask the server for the receipts and holds it to its verdict
 // on each, in the order served.
+//
+// A receipt an earlier sync accepted, or one that is earlier in the same answer,
+// passes the checks again and is never refused. Whether accepted lists it again
+// section 9.2 does not say, so it may or may not; a listed one is judged as any
+// other. This is provisional (docs/requests/T-041.md).
 func (b *controlBench) sync(label string, envelopes [][]byte, want ...verdict) {
 	t := b.t
 	t.Helper()
+	if len(envelopes) != len(want) {
+		t.Fatalf("preparing the test: %s: %d receipt(s) and %d verdict(s)", label, len(envelopes), len(want))
+	}
 	b.high.say(listOf(envelopes...))
+	result := b.invoke(label, "sync", b.syncFlags(b.to(b.high)))
+	listed, _ := result.Line["accepted"].([]any)
 	accepted, refused := []any{}, []any{}
+	here := map[string]bool{}
 	for position, v := range want {
 		if v.code != "" {
 			refused = append(refused, element{"position": position, "code": v.code})
 			continue
 		}
-		accepted = append(accepted, element{
+		e := element{
 			"position": position, "transfer_id": v.a.id.String(), "collection": v.collection, "outcome": v.outcome,
-		})
+		}
+		served := string(envelopes[position])
+		again := b.recorded[served] || here[served]
+		here[served] = true
+		if again && !listsNext(listed, len(accepted), e) {
+			continue
+		}
+		accepted = append(accepted, e)
 	}
 	status := judge.Accepted
 	if len(refused) > 0 {
 		status = judge.Refused
 	}
-	result := b.invoke(label, "sync", b.syncFlags(b.to(b.high)))
 	if err := result.Expect(status, map[string]any{"accepted": accepted, "refused": refused}); err != nil {
 		t.Fatalf("%s: sync: %v", label, err)
 	}
 	b.asked(label, b.high, 1)
+	for served := range here {
+		b.recorded[served] = true
+	}
+}
+
+// listsNext reports whether the i-th element of a printed array is this one.
+func listsNext(listed []any, i int, want element) bool {
+	if i >= len(listed) {
+		return false
+	}
+	got, ok := listed[i].(map[string]any)
+	return ok && judge.Match(got, want) == nil
 }
 
 // refusedSync is a sync refused as a whole, with the code.

@@ -496,6 +496,29 @@ func (b *dropBench) arrives(name string) func(label string) {
 	}
 }
 
+// killedAfter uploads a package, reads the answer it must get and kills the
+// receiver with no request in between: what an answer reports is stored before
+// the answer is sent (section 7.2). Started again with the same flags, the
+// receiver serves the receipt. At LOW-DROP the entry of a collected package was
+// renamed into place before the kill.
+//
+// A receipt of a duplicate or a quarantine that repeats an earlier one byte for
+// byte would show nothing, so want must be the first of its kind for the package
+// at the receiver's --now.
+func (b *dropBench) killedAfter(label string, want signed) {
+	b.t.Helper()
+	arrived := func(string) {}
+	if !b.high && want.outcome == records.Collected {
+		arrived = b.arrives(want.p.id() + ".promote")
+	}
+	response, err := b.asGateway(want.p.bytes)
+	b.answered(label, response, err, want.outcome, want.p, want.reason)
+	b.kill(label + ": killed after the answer")
+	arrived(label)
+	b.start(label + ": started again after the kill")
+	b.signs(label+": the receipt is served after a kill", want)
+}
+
 // duplicate uploads a collected package again.
 func (b *dropBench) duplicate(label string, p pack) {
 	b.t.Helper()

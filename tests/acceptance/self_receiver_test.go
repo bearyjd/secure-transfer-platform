@@ -33,12 +33,16 @@ func TestSelfAT13(t *testing.T) {
 			fails("no-duplicate-receipt", "the same package again", "no DUPLICATE receipt"),
 			fails("forgets-on-restart", "after the restart"),
 			fails("stores-after-answer", "the receipt is served after a kill"),
+			fails("collected-stored-late", "collected before a kill: the receipt is served after a kill",
+				"no COLLECTED receipt"),
+			fails("duplicate-stored-late", "a duplicate answered before a kill", "no DUPLICATE receipt"),
 			fails("races", "twice at once")),
 		partOf("low", ofDrop(duplicates, false),
 			fails("rewrites-outbox", "LOW-DROP: the same package again", "changed an outbox entry"),
 			fails("no-outbox", "LOW-DROP: the accepted case", "renamed into place 0 times"),
 			fails("leaves-temporary", "LOW-DROP: the accepted case", "the outbox holds"),
-			fails("writes-outbox-in-place", "LOW-DROP: the accepted case", "only by one rename")),
+			fails("writes-outbox-in-place", "LOW-DROP: the accepted case", "only by one rename"),
+			fails("collected-stored-late", "LOW-DROP: collected before a kill", "no COLLECTED receipt")),
 	)
 }
 
@@ -48,7 +52,8 @@ func TestSelfAT14(t *testing.T) {
 		partOf("conflicts", atDrop(true, conflicts),
 			fails("replaces-conflict", "a second package under a collected id"),
 			fails("duplicate-by-id", "a second package under a collected id"),
-			fails("quarantine-without-receipt", "a second package under a collected id", "no QUARANTINED receipt")),
+			fails("quarantine-without-receipt", "a second package under a collected id", "no QUARANTINED receipt"),
+			fails("quarantine-stored-late", "a conflict answered before a kill", "no QUARANTINED receipt")),
 		partOf("conflicts-low", atDrop(false, conflicts),
 			fails("conflict-changes-outbox", "LOW-DROP: a second package under a collected id", "outbox")),
 		partOf("at-once", atDrop(true, conflictsAtOnce),

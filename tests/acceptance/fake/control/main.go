@@ -54,6 +54,8 @@ type recorded struct {
 	ReceivedAt uint64 `json:"received_at"`
 	Digest     []byte `json:"digest"`
 	Sync       int    `json:"sync"`
+	// Again says that a faulty CONTROL saw the receipt served again.
+	Again bool `json:"again"`
 }
 
 type book struct {
@@ -286,7 +288,14 @@ func check(envelope []byte, a contract.Appliance, b book) (contract.Receipt, str
 	trust := slices.Clone(a.Trusted)
 	r, err := contract.VerifyReceipt(envelope, trust)
 	code := contract.Code(err)
-	skip := (code == contract.UntrustedKey && kit.Faulty("trusts-any-key")) ||
+	// A faulty CONTROL may leave a check out for what says it is of a LOW
+	// collection.
+	said, readable := lenient(envelope)
+	ofLow := readable && said.Collection == records.Low
+	skippedAtLow := ofLow && ((code == contract.UntrustedKey && kit.Faulty("low-trusts-any-key")) ||
+		(code == contract.BadSignature && kit.Faulty("low-no-signature-check")) ||
+		(code == contract.IssuerMismatch && kit.Faulty("low-no-issuer-check")))
+	skip := skippedAtLow || (code == contract.UntrustedKey && kit.Faulty("trusts-any-key")) ||
 		(code == contract.BadSignature && kit.Faulty("no-signature-check")) ||
 		(code == contract.IssuerMismatch && kit.Faulty("no-issuer-check")) ||
 		(code == contract.Envelope && kit.Faulty("accepts-unsigned")) ||
@@ -303,13 +312,14 @@ func check(envelope []byte, a contract.Appliance, b book) (contract.Receipt, str
 		return r, code
 	}
 	have, known := b.Issued[r.TransferID.String()]
+	ofLow = r.Collection == records.Low
 	switch {
-	case !known && !kit.Faulty("accepts-unknown"):
+	case !known && !kit.Faulty("accepts-unknown") && (!ofLow || !kit.Faulty("low-accepts-unknown")):
 		return r, "UNKNOWN_TRANSFER"
 	case !known:
 		return r, ""
 	case !bytes.Equal(r.AuthorizationDigest, have.Digest) && !kit.Faulty("no-authorization-check") &&
-		!unsignedRecord:
+		(!ofLow || !kit.Faulty("low-no-authorization-check")) && !unsignedRecord:
 		return r, "AUTHORIZATION_MISMATCH"
 	case r.OriginalRoute != have.Route && !kit.Faulty("no-route-check") && !unsignedRecord:
 		return r, "ROUTE_MISMATCH"
@@ -362,6 +372,13 @@ func sync(f map[string]string) int {
 		b.Receipts = nil
 	}
 	accepted, refused := []any{}, []any{}
+	// known are the receipts recorded before this answer, and served those the
+	// answer has held so far.
+	known, served := map[string]bool{}, map[string]bool{}
+	for _, have := range b.Receipts {
+		known[string(have.Digest)] = true
+	}
+	unrecorded := 0
 	for position, envelope := range envelopes {
 		if kit.Faulty("wrong-position") {
 			position++
@@ -382,11 +399,34 @@ func sync(f map[string]string) int {
 			}
 			continue
 		}
+		before, twice := known[string(entry.Digest)], served[string(entry.Digest)]
+		served[string(entry.Digest)] = true
+		switch {
+		case before && kit.Faulty("faults-on-recorded"):
+			return kit.Fault(errors.New("this receipt is recorded already"))
+		case twice && kit.Faulty("faults-on-twice"):
+			return kit.Fault(errors.New("this receipt is in the answer twice"))
+		case before && kit.Faulty("refuses-recorded"):
+			refused = append(refused, map[string]any{"position": position, "code": "RECORDED"})
+			continue
+		}
+		at := position
+		if kit.Faulty("numbers-new-receipts") {
+			if before || twice {
+				continue
+			}
+			at = unrecorded
+			unrecorded++
+		}
 		accepted = append(accepted, map[string]any{
-			"position": position, "transfer_id": entry.ID, "collection": entry.Collection, "outcome": entry.Outcome,
+			"position": at, "transfer_id": entry.ID, "collection": entry.Collection, "outcome": entry.Outcome,
 		})
-		if !slices.ContainsFunc(b.Receipts, func(have recorded) bool { return bytes.Equal(have.Digest, entry.Digest) }) {
+		same := slices.IndexFunc(b.Receipts, func(have recorded) bool { return bytes.Equal(have.Digest, entry.Digest) })
+		switch {
+		case same < 0:
 			b.Receipts = append(b.Receipts, entry)
+		case before && kit.Faulty("conflicts-on-recorded"):
+			b.Receipts[same].Again = true
 		}
 	}
 	if !kit.Faulty("forgets-receipts") {
@@ -413,12 +453,22 @@ func reconcileAll(b *book) {
 // state is the first row of section 9.3 that holds.
 func stateOf(id string, have issued, receipts []recorded) string {
 	var high []recorded
-	quarantined, low, seen := false, false, false
+	quarantined, low, seen, again := false, false, false, false
+	latest := ""
 	for _, r := range receipts {
 		if r.ID != id {
 			continue
 		}
 		seen = true
+		again = again || r.Again
+		switch {
+		case r.Outcome == records.Quarantined:
+			latest = "QUARANTINED"
+		case r.Outcome == records.Collected && r.Collection == records.High:
+			latest = "RECONCILED"
+		case r.Outcome == records.Collected:
+			latest = "LOW_COLLECTED"
+		}
 		collected := r.Outcome == records.Collected ||
 			(r.Outcome == records.Duplicate && kit.Faulty("duplicate-reconciles"))
 		if collected && (r.Collection == records.High || kit.Faulty("low-reconciles")) {
@@ -449,8 +499,10 @@ func stateOf(id string, have issued, receipts []recorded) string {
 	switch {
 	case kit.Faulty("quarantine-wins") && quarantined:
 		return "QUARANTINED"
-	case conflict && !kit.Faulty("no-conflict"):
+	case conflict && !kit.Faulty("no-conflict"), again:
 		return "CONFLICT"
+	case kit.Faulty("latest-wins") && latest != "":
+		return latest
 	case len(high) > 0:
 		return "RECONCILED"
 	case kit.Faulty("time-reconciles") && time.Now().Unix()-int64(have.IssuedAt) > 86400:
