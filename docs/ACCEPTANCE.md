@@ -1543,11 +1543,12 @@ transfer was delivered.**
 
 **This whole section is provisional.** The plan makes it wait for the owner to
 say what separates a replay from an authorized retry (sections 10.5 and 10.6;
-D-11) and to set a test policy file format (section 10.3; D-13). They have said
-neither. Both are proposals, built so that work could proceed, and
-[requests/T-006.md](requests/T-006.md) asks for them. Which keys a package is
-encrypted to, and what a retry sends, are cryptographic choices that need a
-person. No decision's status changes here.
+D-11) and to set a test policy file format (section 10.3; D-13). It was written
+as proposals before either was said. The owner has since answered both for this
+work ([requests/T-006.md](requests/T-006.md), "Owner answers"); what the answers
+leave open is still a proposal. Which keys a package is encrypted to, and what a
+retry sends, are cryptographic choices whose code needs a person's review. No
+decision's status changes here.
 
 ### 10.1 Commands
 
@@ -1836,6 +1837,11 @@ not one after that.
   create files of its own under `--state`.
 - **A record of a transfer id is never removed**: not by expiry, age, a policy
   change or `status`. Retention is D-26, open.
+- **The state directory must survive reimaging** of the appliance, which is how
+  ADR 0007 changes the policy. A SOURCE that has lost it takes an unexpired
+  authorization again where the spool shows nothing of the id. This is a
+  requirement on the deployment: nothing in this interface tells a lost state
+  directory from a new one, and no row shows that a deployment meets it.
 - SOURCE writes no content and no provenance in clear to any file. After a run,
   one that was killed included, no file under `--state`, `--spool`, `HOME` or
   `TMPDIR` holds the content or a provenance text as it was given.
@@ -2119,7 +2125,8 @@ transfers.
   the owner").
 - SOURCE: its memory of used ids is its state directory. One that loses it takes
   an unexpired authorization again if the spool shows nothing of the id, and
-  another SOURCE appliance takes it too.
+  another SOURCE appliance takes it too. Section 10.7 requires that the
+  directory survive reimaging; nothing here shows that it does.
 - SOURCE: the rows look at the spool after a run, so a file created and removed
   during one is seen only by a test that watches the directory. A crash point is
   the program's word. Nothing here shows what survives a power failure, an
