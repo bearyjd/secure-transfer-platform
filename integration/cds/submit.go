@@ -25,6 +25,13 @@ type Submission struct {
 	// MaxPackageSize is the configured limit, from 1 to MaxPackageSizeCeiling.
 	// Zero is no limit configured, which is refused.
 	MaxPackageSize uint64
+	// AllowSent lets the package be submitted although the flow's sent/
+	// directory holds <id>.pkg: a retry of a transfer the device has taken.
+	// The zero value refuses it (ALREADY_SUBMITTED).
+	AllowSent bool
+	// AllowRejected does the same, separately, for the flow's rejected/
+	// directory (ALREADY_REJECTED). Neither field covers the other directory.
+	AllowRejected bool
 }
 
 // Submitted is a package that has its name in a flow directory, complete. It is
@@ -53,9 +60,11 @@ const packageMode fs.FileMode = 0o640
 // The checks run in the order of docs/ACCEPTANCE.md section 4.2, and the first
 // that fails is returned as a *Refusal. A refused submission leaves the spool
 // as it was. Between ALREADY_PENDING and the checks of the package file, a
-// transfer already in the flow's rejected/ or sent/ directory is refused
-// (provisional, docs/requests/T-030.md). Any other error is a fault: the
-// package has not been submitted, unless the error is ErrNotSynced.
+// transfer already in the flow's rejected/ or sent/ directory is refused, unless
+// AllowRejected or AllowSent says otherwise for that directory (provisional,
+// docs/requests/T-030.md). An allowed entry is left as it is. Any other error is
+// a fault: the package has not been submitted, unless the error is
+// ErrNotSynced.
 func Submit(s Submission) (Submitted, error) {
 	if !validLimit(s.MaxPackageSize) {
 		return Submitted{}, refuse(CodeConfigInvalid, "the size limit is not from 1 to %d", MaxPackageSizeCeiling)
@@ -79,7 +88,7 @@ func Submit(s Submission) (Submitted, error) {
 		return Submitted{}, fmt.Errorf("submit %s: %w", id, err)
 	}
 	name := id + packageSuffix
-	if err := vacant(flow, name); err != nil {
+	if err := vacant(flow, name, s); err != nil {
 		return Submitted{}, wrapFault("submit "+id, err)
 	}
 
@@ -126,7 +135,7 @@ func publish(flow *directory, s Submission, name string, n uint64) error {
 	if !same {
 		return refuse(CodeFlowUnavailable, "the flow directory was replaced")
 	}
-	if err := vacant(flow, name); err != nil {
+	if err := vacant(flow, name, s); err != nil {
 		return err
 	}
 	if err := flow.root.Rename(temporaryName(name), name); err != nil {
@@ -142,6 +151,26 @@ func wrapFault(context string, err error) error {
 		return refusal
 	}
 	return fmt.Errorf("%s: %w", context, err)
+}
+
+// CheckSubmissionFlow makes the checks Submit makes on the route and its flow
+// directory, so that a caller can refuse before it records or spends anything:
+// the route is HIGH or LOW (BAD_ROUTE), and its flow directory is itself a
+// directory that is seen to be apart from the other route's (FLOW_UNAVAILABLE,
+// see apart). It changes nothing. A nil answer promises nothing about a later
+// call: Submit checks again.
+func CheckSubmissionFlow(spool string, route Route) error {
+	if _, err := ParseRoute(string(route)); err != nil {
+		return err
+	}
+	flow, _, err := openSubmissionFlow(spool, route)
+	if err != nil {
+		return err
+	}
+	if err := flow.close(); err != nil {
+		return fmt.Errorf("check the flow of route %s: %w", route, err)
+	}
+	return nil
 }
 
 // openFlow opens the route's flow directory in the ingress spool. The directory
@@ -248,23 +277,27 @@ func target(path string) (fs.FileInfo, error) {
 	return info, nil
 }
 
-// vacant refuses a transfer whose name the flow already knows. The flow
-// directory is looked at first: the device moves a package from there to
-// rejected/ or sent/, so one that moves meanwhile is still found.
-func vacant(flow *directory, name string) error {
+// vacant refuses a transfer whose name the flow already knows. A pending one is
+// always refused; one in rejected/ or sent/ unless the submission allows that
+// directory. All three are looked at whatever is allowed, so that a look that
+// fails stays a fault. The flow directory is looked at first: the device moves a
+// package from there to rejected/ or sent/, so one that moves meanwhile is still
+// found.
+func vacant(flow *directory, name string, s Submission) error {
 	for _, place := range []struct {
-		path string
-		code Code
+		path    string
+		code    Code
+		allowed bool
 	}{
-		{name, CodeAlreadyPending},
-		{filepath.Join(rejectedDir, name), CodeAlreadyRejected},
-		{filepath.Join(sentDir, name), CodeAlreadySubmitted},
+		{name, CodeAlreadyPending, false},
+		{filepath.Join(rejectedDir, name), CodeAlreadyRejected, s.AllowRejected},
+		{filepath.Join(sentDir, name), CodeAlreadySubmitted, s.AllowSent},
 	} {
 		info, err := flow.lookup(place.path)
 		if err != nil {
 			return err
 		}
-		if info != nil {
+		if info != nil && !place.allowed {
 			return refuse(place.code, "%s exists", place.path)
 		}
 	}
