@@ -18,6 +18,10 @@ python3 -I tools/plan.py changes "$task" "$base"
 echo "== verify"
 make verify
 
+echo "== tests the change is judged by keep every failing check they had at base"
+judged="$(python3 -I tools/plan.py required "$task")"
+make verify-judged BASE="$base" IDS="$judged"
+
 echo "== acceptance tests that must pass: everything already passing, plus this task's own"
 ids="$(python3 -I tools/plan.py required "$task")"
 make verify-acceptance IDS="$ids"
