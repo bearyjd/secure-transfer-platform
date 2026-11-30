@@ -9,7 +9,7 @@
 # next-unit run no networked step: they need the image and the modules to be
 # there already.
 #
-#   make verify                      format, vet, lint, vulnerability scan, tests,
+#   make verify                       format, vet, lint, vulnerability scan, tests,
 #                                     golden vector cross-check
 #   make verify-acceptance IDS="AT-01 AT-02"
 #   make verify-repeat BASE=origin/main
