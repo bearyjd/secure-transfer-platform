@@ -83,17 +83,51 @@ var calls = []callCase{
 	{"default client", `
 	c := http.DefaultClient
 	t.Log(c)`, "test-network"},
-	{"default transport", `_, _ = http.DefaultTransport.RoundTrip(nil)`, "test-network"},
+	{"default transport", `_, _ = http.DefaultTransport.RoundTrip(nil)`, "test-network\ntest-network"},
+	{"real transport through the interface", `
+	var rt http.RoundTripper = &http.Transport{}
+	_, _ = rt.RoundTrip(httptest.NewRequest(http.MethodGet, "http://192.0.2.1/", nil))`, "test-network"},
+	{"plain client", `_, _ = (&http.Client{}).Get("http://192.0.2.1/")`, "test-network"},
+	{"default client get", `_, _ = http.DefaultClient.Get("http://192.0.2.1/")`, "test-network\ntest-network"},
+	{"after func", `
+	done := make(chan struct{})
+	time.AfterFunc(time.Second, func() { close(done) })
+	<-done`, "test-sleep"},
+	{"context after func", `
+	stop := context.AfterFunc(t.Context(), func() {})
+	stop()`, ""},
 	{"loopback server", `httptest.NewServer(nil).Close()`, "test-network"},
 	{"started test server", `httptest.NewTestServer(t, nil).Start()`, "test-network"},
 	{"in-memory server", `
 	s := httptest.NewTestServer(t, http.NotFoundHandler())
 	t.Log(s)`, ""},
-	// The rule cannot tell which network a client uses, so even an in-memory
-	// server's client is reported. Its Transport can be called instead.
+	// An in-memory server's client dials only that server, as long as it is
+	// written as the server's Client() where it is used.
 	{"client of an in-memory server", `
 	s := httptest.NewTestServer(t, http.NotFoundHandler())
-	_, _ = s.Client().Get("http://example.com/")`, "test-network"},
+	_, _ = s.Client().Get("http://example.com/")`, ""},
+	{"every request method of an in-memory server's client", `
+	s := httptest.NewTestServer(t, http.NotFoundHandler())
+	r := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	_, _ = (s.Client()).Do(r)
+	_, _ = s.Client().Head(s.URL)
+	_, _ = s.Client().Post(s.URL, "text/plain", nil)
+	_, _ = s.Client().PostForm(s.URL, nil)`, ""},
+	{"stored client of an in-memory server", `
+	s := httptest.NewTestServer(t, http.NotFoundHandler())
+	c := s.Client()
+	_, _ = c.Get(s.URL)`, "test-network"},
+	{"client method expression", `
+	s := httptest.NewTestServer(t, http.NotFoundHandler())
+	_, _ = (*http.Client).Get(s.Client(), s.URL)`, "test-network"},
+	{"started server's client", `
+	s := httptest.NewTestServer(t, http.NotFoundHandler())
+	s.StartTLS()
+	_, _ = s.Client().Get(s.URL)`, "test-network"},
+	{"stored transport of an in-memory server", `
+	s := httptest.NewTestServer(t, http.NotFoundHandler())
+	tr := s.Client().Transport
+	_, _ = tr.RoundTrip(httptest.NewRequest(http.MethodGet, "http://example.com/", nil))`, "test-network"},
 	{"transport of an in-memory server", `
 	s := httptest.NewTestServer(t, http.NotFoundHandler())
 	r := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
@@ -159,7 +193,7 @@ func TestTestMain(t *testing.T) {
 		"keeps the result": {
 			"func TestMain(m *testing.M) {\n\tcode := m.Run()\n\tos.Exit(code)\n}\n", ""},
 		"leaves the exit to go": {"func TestMain(m *testing.M) {\n\tm.Run()\n}\n", ""},
-		"helper process": {"func TestMain(m *testing.M) {\n\tif os.Getenv(\"CHILD\") != \"\" {\n\t\tos.Exit(0)\n\t}\n" +
+		"helper process": {"func TestMain(m *testing.M) {\n\tif os.Getenv(\"STP_HELPER\") != \"\" {\n\t\tos.Exit(0)\n\t}\n" +
 			"\tos.Exit(m.Run())\n}\n", ""},
 		"handed to a helper": {"func run(m *testing.M) int { return m.Run() }\n\n" +
 			"func TestMain(m *testing.M) {\n\tos.Exit(run(m))\n}\n", ""},
@@ -178,6 +212,413 @@ func TestTestMain(t *testing.T) {
 			wantLines(t, lintLines(t, map[string]string{"go.mod": goMod, "m/m_test.go": head + c.body}), want)
 		})
 	}
+}
+
+// testMainBodies are TestMain functions, and helpers handed its *testing.M,
+// that the rule must accept (want "") or report (want a part of the message).
+var testMainBodies = []struct{ name, body, want string }{
+	{"setup that fails the run", `
+func TestMain(m *testing.M) {
+	if err := setup(); err != nil {
+		println(err.Error())
+		os.Exit(1)
+	}
+	code := m.Run()
+	if err := setup(); err != nil && code == 0 {
+		code = 1
+	}
+	os.Exit(code)
+}`, ""},
+	{"deferred cleanup in a helper", `
+func run(m *testing.M) (code int) {
+	defer func() {
+		if setup() != nil {
+			code = 2
+		}
+	}()
+	if setup() != nil {
+		return 1
+	}
+	return m.Run()
+}
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }`, ""},
+	{"named result", `
+func run(m *testing.M) (code int) {
+	code = m.Run()
+	return
+}
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }`, ""},
+	{"helper without a result", `
+func run(m *testing.M) { m.Run() }
+
+func TestMain(m *testing.M) { run(m) }`, ""},
+	{"hands a failure on first", `
+func TestMain(m *testing.M) {
+	if code := m.Run(); code != 0 {
+		os.Exit(code)
+	}
+	_ = setup()
+	os.Exit(0)
+}`, ""},
+	{"hands a failure on first, kept", `
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code != 0 {
+		_ = setup()
+		os.Exit(code)
+	}
+	os.Exit(0)
+}`, ""},
+	{"helper process before a plain run", `
+func TestMain(m *testing.M) {
+	if os.Getenv("STP_HELPER") == "crash" {
+		os.Exit(0)
+	}
+	m.Run()
+}`, ""},
+	{"helper process named in the if", `
+func TestMain(m *testing.M) {
+	if mode := os.Getenv("GO_WANT_HELPER_PROCESS"); mode != "" {
+		println(mode)
+		return
+	}
+	os.Exit(m.Run())
+}`, ""},
+
+	{"helper returns an error", `
+func run(m *testing.M) (err error) {
+	defer func() {
+		if cleanup := setup(); err == nil {
+			err = cleanup
+		}
+	}()
+	if err := setup(); err != nil {
+		panic(err)
+	}
+	m.Run()
+	return nil
+}
+
+func TestMain(m *testing.M) {
+	if err := run(m); err != nil {
+		println(err.Error())
+		os.Exit(1)
+	}
+}`, ""},
+	{"helper process in init", `
+func init() {
+	if os.Getenv("STP_HELPER") == "child" {
+		os.Exit(0)
+	}
+}`, ""},
+
+	{"helper called in a condition", `
+func run(m *testing.M) error {
+	if setup() == nil {
+		return nil
+	}
+	m.Run()
+	return nil
+}
+
+func TestMain(m *testing.M) {
+	if run(m) != nil {
+		os.Exit(1)
+	}
+}`, "m.Run is not reached unconditionally"},
+	{"helper with an error returns early", `
+func run(m *testing.M) error {
+	if setup() == nil {
+		return nil
+	}
+	m.Run()
+	return nil
+}
+
+func TestMain(m *testing.M) {
+	err := run(m)
+	_ = err
+}`, "run can return before the tests run"},
+	{"exits zero on a condition", `
+func TestMain(m *testing.M) {
+	if _, err := os.Stat("/does-not-exist"); err != nil {
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}`, "TestMain can exit 0 before the tests run"},
+	{"returns on a condition", `
+func TestMain(m *testing.M) {
+	if os.Getenv("STP_BENCH") == "" {
+		return
+	}
+	os.Exit(m.Run())
+}`, "TestMain can return before the tests run"},
+	{"another variable is not a helper process", `
+func TestMain(m *testing.M) {
+	if os.Getenv("GOPROXY") == "off" {
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}`, "TestMain can exit 0 before the tests run"},
+	{"an unset helper variable skips", `
+func TestMain(m *testing.M) {
+	if os.Getenv("STP_HELPER") == "" {
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}`, "TestMain can exit 0 before the tests run"},
+	{"else of a helper process", `
+func TestMain(m *testing.M) {
+	if os.Getenv("STP_HELPER") == "x" {
+		println()
+	} else {
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}`, "TestMain can exit 0 before the tests run"},
+	{"exits with another value before", `
+func TestMain(m *testing.M) {
+	var status int
+	if setup() != nil {
+		os.Exit(status)
+	}
+	os.Exit(m.Run())
+}`, "TestMain can exit 0 before the tests run"},
+	{"exit status that wraps to zero", `
+func TestMain(m *testing.M) {
+	if setup() != nil {
+		os.Exit(256)
+	}
+	os.Exit(m.Run())
+}`, "TestMain can exit 0 before the tests run"},
+	{"result through a function", `
+func TestMain(m *testing.M) {
+	os.Exit(min(m.Run(), 0))
+}`, "m.Run is not reached unconditionally"},
+	{"run on a condition", `
+func TestMain(m *testing.M) {
+	if setup() == nil {
+		os.Exit(m.Run())
+	}
+}`, "m.Run is not reached unconditionally"},
+	{"run in a closure", `
+func TestMain(m *testing.M) {
+	run := func() int { return m.Run() }
+	_ = run
+}`, "m.Run is not reached unconditionally"},
+	{"runs twice", `
+func TestMain(m *testing.M) {
+	code := m.Run()
+	code = m.Run()
+	os.Exit(code)
+}`, "runs the tests more than once"},
+	{"result replaced", `
+func TestMain(m *testing.M) {
+	code := m.Run()
+	code = 0
+	os.Exit(code)
+}`, "changes the result of m.Run"},
+	{"result masked", `
+func TestMain(m *testing.M) {
+	code := m.Run()
+	code &= 0
+	os.Exit(code)
+}`, "changes the result of m.Run"},
+	{"result changed through a pointer", `
+func TestMain(m *testing.M) {
+	code := m.Run()
+	p := &code
+	*p = 0
+	os.Exit(code)
+}`, "changes the result of m.Run"},
+	{"result changed by a closure", `
+func TestMain(m *testing.M) {
+	var code int
+	reset := func() { code = 0 }
+	code = m.Run()
+	reset()
+	os.Exit(code)
+}`, "changes the result of m.Run"},
+	{"another exit status", `
+func TestMain(m *testing.M) {
+	code := m.Run()
+	os.Exit(code / 256)
+}`, "exits with something other than the result of m.Run"},
+	{"zero after an unrelated guard", `
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code == 2 {
+		os.Exit(code)
+	}
+	os.Exit(0)
+}`, "TestMain exits 0 after the tests whatever their result"},
+	{"guard that does not always exit", `
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code != 0 {
+		if setup() != nil {
+			os.Exit(code)
+		}
+	}
+	os.Exit(0)
+}`, "TestMain exits 0 after the tests whatever their result"},
+	{"deferred exit", `
+func TestMain(m *testing.M) {
+	defer os.Exit(0)
+	m.Run()
+}`, "TestMain defers an exit"},
+	{"exit as a value", `
+func TestMain(m *testing.M) {
+	exit := os.Exit
+	if setup() != nil {
+		exit(0)
+	}
+	os.Exit(m.Run())
+}`, "os.Exit is used as a value"},
+	{"recovered panic", `
+func TestMain(m *testing.M) {
+	defer func() { _ = recover() }()
+	if setup() == nil {
+		panic("skip")
+	}
+	m.Run()
+}`, "recovers from a panic"},
+	{"jump over the run", `
+func TestMain(m *testing.M) {
+	if setup() != nil {
+		goto end
+	}
+	m.Run()
+end:
+}`, "jumps with goto"},
+	{"helper swallows the result", `
+func run(m *testing.M) int {
+	m.Run()
+	return 0
+}
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }`, "drops the result of m.Run"},
+	{"helper returns early", `
+func run(m *testing.M) int {
+	if setup() != nil {
+		return 0
+	}
+	return m.Run()
+}
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }`, "run can return 0 before the tests run"},
+	{"helper changes its named result", `
+func run(m *testing.M) (status int) {
+	defer func() { status = 0 }()
+	return m.Run()
+}
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }`, "changes the result of m.Run"},
+	{"result thrown away without an exit", `
+func TestMain(m *testing.M) { _ = m.Run() }`, ""},
+	{"helper never runs", `
+func run(*testing.M) int { return 0 }
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }`, "run never runs the tests"},
+	{"helper result dropped", `
+func run(m *testing.M) int { return m.Run() }
+
+func TestMain(m *testing.M) {
+	run(m)
+	os.Exit(0)
+}`, "drops the result of m.Run"},
+	{"handed to a function value", `
+func TestMain(m *testing.M) {
+	run := func(*testing.M) int { return 0 }
+	os.Exit(run(m))
+}`, "cannot follow"},
+	{"handed on as an interface", `
+func run(r interface{ Run() int }) int { return 0 }
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }`, "cannot follow"},
+	{"kept in a variable", `
+func TestMain(m *testing.M) {
+	other := m
+	os.Exit(other.Run())
+}`, "cannot follow"},
+	{"exit in init", `
+func init() {
+	if setup() != nil {
+		os.Exit(0)
+	}
+}`, "ends the test binary before its tests run"},
+	{"exit in a package variable", `
+var _ = func() int {
+	os.Exit(0)
+	return 0
+}()`, "ends the test binary before its tests run"},
+	{"failing exit in init", `
+func init() {
+	if setup() != nil {
+		os.Exit(1)
+	}
+}`, ""},
+}
+
+func TestTestMainShapes(t *testing.T) {
+	const head = "package m\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nvar (\n\t_ = os.Exit\n\t_ testing.TB\n)\n\n" +
+		"func setup() error { return nil }\n"
+	files := map[string]string{"go.mod": goMod}
+	for i, c := range testMainBodies {
+		files[fmt.Sprintf("m%d/m_test.go", i)] = head + c.body + "\n"
+	}
+	got := lintLines(t, files)
+	for i, c := range testMainBodies {
+		var mine []string
+		for _, line := range got {
+			if strings.HasPrefix(line, fmt.Sprintf("m%d/", i)) {
+				mine = append(mine, line)
+			}
+		}
+		switch {
+		case c.want == "" && len(mine) > 0:
+			t.Errorf("%s: findings %q, want none", c.name, mine)
+		case c.want != "" && !slices.ContainsFunc(mine, func(l string) bool {
+			return strings.Contains(l, ": test-skip: ") && strings.Contains(l, c.want)
+		}):
+			t.Errorf("%s: findings %q, want one that says %q", c.name, mine, c.want)
+		}
+	}
+}
+
+// A test's own RoundTripper may hand a request to the one it wraps; whoever
+// calls it is judged. A request to an in-memory server's client names the way
+// to write it when it is reported.
+func TestNetworkThroughClients(t *testing.T) {
+	got := lintLines(t, map[string]string{
+		"go.mod": goMod,
+		"p/p_test.go": `package p
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+type faulty struct{ next http.RoundTripper }
+
+func (f faulty) RoundTrip(r *http.Request) (*http.Response, error) { return f.next.RoundTrip(r) }
+
+func TestP(t *testing.T) {
+	s := httptest.NewTestServer(t, http.NotFoundHandler())
+	r := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	_, _ = faulty{s.Client().Transport}.RoundTrip(r)
+	c := s.Client()
+	_, _ = c.Get(s.URL)
+}
+`,
+	})
+	wantLines(t, got, []string{
+		"p/p_test.go:18: test-network: (*net/http.Client).Get in a test; tests must not use the network " +
+			"(for a server in memory, write <server>.Client().Get where it is used)",
+	})
 }
 
 func TestTestMainUnderAnotherName(t *testing.T) {

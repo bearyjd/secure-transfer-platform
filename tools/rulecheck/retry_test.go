@@ -35,6 +35,8 @@ func (s *scanner) Decode(v *int) error  { *v = s.n; return nil }
 func (s *scanner) Next() (int, error)   { s.n--; return s.n, nil }
 func (s *scanner) Line() (string, error) { return "", nil }
 
+func (s *scanner) Advance()              { s.n-- }
+
 type node struct{ next *node }
 
 func (n *node) check() error { return nil }
@@ -45,6 +47,8 @@ func parse(string) (int, error)       { return 0, nil }
 func get() (result, error)            { return result{}, nil }
 func getInto(*result) error           { return nil }
 func ready() bool                     { return true }
+func step(*result)                    {}
+func tryResult(result) error          { return nil }
 func attempts(n int) func(func(int) bool) {
 	return func(yield func(int) bool) {
 		for i := range n {
@@ -399,6 +403,13 @@ again:
 			return
 		}
 	}`, "err == nil ends the loop"},
+	{"declared by the loop and never changed", `
+	for c, i := (&scanner{}), 0; i < 5; i++ {
+		if _, err := c.Line(); err == nil {
+			return
+		}
+	}
+	t.Fatal("never")`, "err == nil ends the loop"},
 }
 
 // ordinary are loops that look a little like retries and are not.
@@ -423,6 +434,33 @@ var ordinary = []retryCase{
 		name := fmt.Sprintf("n%d", i)
 		if _, err := parse(name); err == nil {
 			break
+		}
+	}`, ""},
+	{"declared by the loop and advanced by the body", `
+	for s := (&scanner{}); ; {
+		s.Advance()
+		if _, err := s.Line(); err == nil {
+			return
+		}
+	}`, ""},
+	{"declared by the loop and advanced after each round", `
+	for s := (&scanner{}); ready(); s.Advance() {
+		if _, err := s.Line(); err == nil {
+			return
+		}
+	}`, ""},
+	{"declared by the loop and replaced", `
+	for n := head; n != nil; {
+		if err := n.check(); err == nil {
+			return
+		}
+		n = n.next
+	}`, ""},
+	{"declared by the loop and filled by a call", `
+	for r, i := (result{}), 0; i < 5; i++ {
+		step(&r)
+		if err := tryResult(r); err == nil {
+			return
 		}
 	}`, ""},
 	{"elements", `

@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 )
 
@@ -43,6 +44,7 @@ func useFindings(info *types.Info, f *ast.File, report reporter) {
 		return true
 	})
 	network := networkFuncs()
+	handsOn := roundTripBodies(f)
 	ast.Inspect(f, func(n ast.Node) bool {
 		id, ok := n.(*ast.Ident)
 		if !ok {
@@ -70,14 +72,65 @@ func useFindings(info *types.Info, f *ast.File, report reporter) {
 			report(id.Pos(), "test-skip", text+" in a test; "+skipAdvice)
 		case pkg == "runtime" && recv == nil && name == "Goexit":
 			report(id.Pos(), "test-skip", "runtime.Goexit in a test ends it without failing it; "+skipAdvice)
-		case recv == nil && name == "Sleep" && pkg == "time",
+		case recv == nil && (name == "Sleep" || name == "AfterFunc") && pkg == "time",
 			recv == nil && name == "Nanosleep" && (pkg == "syscall" || pkg == "golang.org/x/sys/unix"):
 			report(id.Pos(), "test-sleep", fn.FullName()+sleepAdvice)
 		case network[pkg+"."+receiverName(recv)+name]:
-			report(id.Pos(), "test-network", fn.FullName()+networkAdvice)
+			key := pkg + "." + receiverName(recv) + name
+			s := selOf[id]
+			msg := fn.FullName() + networkAdvice
+			switch {
+			case strings.HasPrefix(key, "net/http.Client."):
+				if s != nil && isTestServerClient(info, s.X) {
+					return true
+				}
+				msg += " (for a server in memory, write <server>.Client()." + name + " where it is used)"
+			case key == "net/http.RoundTripper.RoundTrip":
+				if s != nil && isTestServerTransport(info, s.X) || within(handsOn, id.Pos()) {
+					return true
+				}
+			}
+			report(id.Pos(), "test-network", msg)
 		}
 		return true
 	})
+}
+
+// isTestServerClient reports whether an expression is written as a call of
+// (*httptest.Server).Client. The client of a server made by NewTestServer
+// dials that server in memory, whatever the address; every other way to make a
+// server, and starting one, is reported on its own.
+func isTestServerClient(info *types.Info, e ast.Expr) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	fn := calledFunc(info, call)
+	return fn != nil && fn.FullName() == "(*net/http/httptest.Server).Client"
+}
+
+// isTestServerTransport reports whether an expression is written as the
+// Transport of such a client.
+func isTestServerTransport(info *types.Info, e ast.Expr) bool {
+	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "Transport" && isTestServerClient(info, sel.X)
+}
+
+// roundTripBodies returns the bodies of the file's own RoundTrip methods. A
+// round tripper of the test's own may hand a request to the one it wraps:
+// whoever calls it, or the client that holds it, is judged.
+func roundTripBodies(f *ast.File) []*ast.BlockStmt {
+	var bodies []*ast.BlockStmt
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv != nil && fn.Body != nil && fn.Name.Name == "RoundTrip" {
+			bodies = append(bodies, fn.Body)
+		}
+	}
+	return bodies
+}
+
+func within(blocks []*ast.BlockStmt, pos token.Pos) bool {
+	return slices.ContainsFunc(blocks, func(b *ast.BlockStmt) bool { return b.Pos() < pos && pos < b.End() })
 }
 
 // isSkip reports whether a method skips a test: testing's own, or one of the
@@ -131,90 +184,6 @@ func flagFindings(info *types.Info, f *ast.File, report reporter) {
 		}
 		return true
 	})
-}
-
-// testMainFindings reports a TestMain that does not run the tests, or that
-// drops their result and exits by itself.
-func testMainFindings(info *types.Info, f *ast.File, report reporter) {
-	for _, decl := range f.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Body == nil || fn.Name.Name != "TestMain" {
-			continue
-		}
-		params := fn.Type.Params.List
-		if len(params) != 1 {
-			continue
-		}
-		// By its type, whatever name testing is imported under.
-		if t := info.TypeOf(params[0].Type); t == nil || t.String() != "*testing.M" {
-			continue
-		}
-		var m types.Object
-		if len(params[0].Names) == 1 {
-			m = info.Defs[params[0].Names[0]]
-		}
-		isM := func(e ast.Expr) bool {
-			id, ok := ast.Unparen(e).(*ast.Ident)
-			return ok && m != nil && info.Uses[id] == m
-		}
-		isRun := func(e ast.Expr) bool {
-			call, ok := ast.Unparen(e).(*ast.CallExpr)
-			if !ok {
-				return false
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			return ok && sel.Sel.Name == "Run" && isM(sel.X)
-		}
-		var runs, handedOn bool
-		var dropped, ran token.Pos
-		var exits []*ast.CallExpr
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.ExprStmt:
-				if isRun(x.X) {
-					dropped = x.Pos()
-				}
-			case *ast.AssignStmt:
-				for i, r := range x.Rhs {
-					if id, ok := x.Lhs[min(i, len(x.Lhs)-1)].(*ast.Ident); ok && id.Name == "_" && isRun(r) {
-						dropped = x.Pos()
-					}
-				}
-			case *ast.CallExpr:
-				if isRun(x) {
-					runs, ran = true, x.End()
-				}
-				for _, a := range x.Args {
-					if isM(a) {
-						handedOn = true
-					}
-				}
-				if called := calledFunc(info, x); called != nil && called.Pkg() != nil &&
-					(called.Pkg().Path() == "os" || called.Pkg().Path() == "syscall") && called.Name() == "Exit" {
-					exits = append(exits, x)
-				}
-			}
-			return true
-		})
-		if !runs && !handedOn {
-			report(fn.Pos(), "test-skip", "TestMain never runs the tests; "+skipAdvice)
-			continue
-		}
-		if dropped.IsValid() && len(exits) > 0 {
-			report(dropped, "test-skip", "TestMain drops the result of m.Run and exits by itself; "+
-				"a failing test must fail the run")
-			continue
-		}
-		for _, call := range exits {
-			if len(call.Args) != 1 || !runs || call.Pos() < ran {
-				continue
-			}
-			if tv := info.Types[call.Args[0]]; tv.Value != nil && tv.Value.ExactString() == "0" {
-				report(call.Pos(), "test-skip", "TestMain exits 0 after the tests whatever their result; "+
-					"a failing test must fail the run")
-			}
-		}
-	}
 }
 
 // timerFindings reports waiting for a timer and for nothing else: a receive
@@ -337,6 +306,7 @@ func networkFuncs() map[string]bool {
 			"Serve", "ServeTLS",
 			"Client.Do", "Client.Get", "Client.Head", "Client.Post", "Client.PostForm",
 			"Server.ListenAndServe", "Server.ListenAndServeTLS", "Server.Serve", "Server.ServeTLS",
+			"RoundTripper.RoundTrip",
 			"Transport.RoundTrip", "Transport.NewClientConn", "ClientConn.RoundTrip"},
 		"net/http/httptest": {"NewServer", "NewTLSServer", "NewUnstartedServer",
 			"Server.Start", "Server.StartTLS"},

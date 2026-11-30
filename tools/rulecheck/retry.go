@@ -147,16 +147,12 @@ func (l *loop) collect(s ast.Stmt) {
 			}
 		}
 	case *ast.ForStmt:
-		// Counters: what the init statement declares and the post statement
-		// changes. Errors and booleans are judged by what is assigned to them.
+		// Counters: what the post statement changes. What the init statement
+		// declares differs only if the loop changes it (declared, below).
+		// Errors and booleans are judged by what is assigned to them.
 		counter := func(e ast.Expr) {
 			if o := l.object(e); o != nil && !errorOrBool(o.Type()) {
 				l.varying[o] = true
-			}
-		}
-		if a, ok := s.Init.(*ast.AssignStmt); ok {
-			for _, e := range a.Lhs {
-				counter(e)
 			}
 		}
 		switch p := s.Post.(type) {
@@ -239,6 +235,9 @@ func (l *loop) collect(s ast.Stmt) {
 			return true
 		})
 	}
+	if s, ok := s.(*ast.ForStmt); ok {
+		l.declared(s)
+	}
 	// A value computed from its own last value, directly or by way of others
 	// (parent := filepath.Dir(dir); dir = parent), differs each time.
 	for o := range l.defs {
@@ -258,6 +257,79 @@ func (l *loop) collect(s ast.Stmt) {
 				changed = true
 			}
 		}
+	}
+}
+
+// declared marks, of the values a for statement's init declares, those the loop
+// changes: assigned to, whole or in part, by the body or the post statement;
+// handed on by address; or the receiver of a method call made for its effect,
+// as the post statement or a statement of its own.
+func (l *loop) declared(s *ast.ForStmt) {
+	init, ok := s.Init.(*ast.AssignStmt)
+	if !ok {
+		return
+	}
+	own := map[types.Object]bool{}
+	for _, e := range init.Lhs {
+		if o := l.object(e); o != nil && !errorOrBool(o.Type()) {
+			own[o] = true
+		}
+	}
+	changed := func(e ast.Expr) {
+		// a, a.b, a[i] and *a all start from a.
+		for {
+			if o := l.object(e); o != nil && own[o] {
+				l.varying[o] = true
+			}
+			switch x := e.(type) {
+			case *ast.ParenExpr:
+				e = x.X
+			case *ast.SelectorExpr:
+				e = x.X
+			case *ast.IndexExpr:
+				e = x.X
+			case *ast.StarExpr:
+				e = x.X
+			default:
+				return
+			}
+		}
+	}
+	effect := func(st ast.Stmt) {
+		if x, ok := st.(*ast.ExprStmt); ok {
+			if call, ok := x.X.(*ast.CallExpr); ok {
+				if sel := l.method(call); sel != nil {
+					changed(sel.X)
+				}
+			}
+		}
+	}
+	effect(s.Post)
+	nodes := []ast.Node{l.body}
+	if s.Post != nil {
+		nodes = append(nodes, s.Post)
+	}
+	if s.Cond != nil {
+		nodes = append(nodes, s.Cond)
+	}
+	for _, root := range nodes {
+		ast.Inspect(root, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.AssignStmt:
+				for _, e := range x.Lhs {
+					changed(e)
+				}
+			case *ast.IncDecStmt:
+				changed(x.X)
+			case *ast.UnaryExpr:
+				if x.Op == token.AND {
+					changed(x.X)
+				}
+			case *ast.ExprStmt:
+				effect(x)
+			}
+			return true
+		})
 	}
 }
 
