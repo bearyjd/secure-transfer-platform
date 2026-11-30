@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"bytes"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -244,6 +245,18 @@ func replacing(t testing.TB, text []byte, old, new string) []byte {
 	return []byte(strings.Replace(string(text), old, new, 1))
 }
 
+// writtenWithEscapes is replacing where new is to write n characters as escapes
+// of the form \uXXXX. A case about escapes shows nothing if they are lost, so the
+// bytes of the result are counted.
+func writtenWithEscapes(t testing.TB, text []byte, old, new string, n int) []byte {
+	t.Helper()
+	got := replacing(t, text, old, new)
+	if found := bytes.Count(got, []byte{'\\', 'u'}); found != n {
+		t.Fatalf("preparing the test: %d escapes, not %d, in %s", found, n, got)
+	}
+	return got
+}
+
 // changedPolicy is the ordinary policy's object with a change made to it.
 func changedPolicy(t testing.TB, change func(top, routes, highRule, lowRule map[string]any)) []byte {
 	t.Helper()
@@ -386,8 +399,8 @@ func unreadablePolicies(t testing.TB, prog judge.Program) {
 			{"text after the object", joined(good, []byte("x"))},
 			{"65537 bytes", padded(t, good, policyCeiling+1)},
 			{"Routes", replacing(t, good, `"routes"`, `"Routes"`)},
-			{"a name twice, one written with an escape", replacing(t, good, `"purpose":"synthetic-test",`,
-				`"purpose":"synthetic-test","purpose":"synthetic-test",`)},
+			{"a name twice, one written with an escape", writtenWithEscapes(t, good, `"purpose":"synthetic-test",`,
+				`"purpose":"synthetic-test","\u0070urpose":"synthetic-test",`, 1)},
 			{"an array", joined([]byte("["), good, []byte("]"))},
 			{"a vertical tab before the object", joined([]byte("\v"), good)},
 			{"a byte that is not UTF-8 in a string", replacing(t, good, `"purpose":"synthetic-test"`,
@@ -422,7 +435,8 @@ func widestPolicy(t testing.TB, prog judge.Program) {
 	}
 	rules := ordinaryPolicy().with(high, widest).with(low, widest)
 	// The one name and the one string written with escapes.
-	text := replacing(t, rules.bytes(t), `"purpose":"synthetic-test"`, `"purpose":"synthetic-test"`)
+	text := writtenWithEscapes(t, rules.bytes(t), `"purpose":"synthetic-test"`,
+		`"\u0070urpose":"synthetic\u002dtest"`, 2)
 	text = padded(t, text, policyCeiling)
 	for _, route := range []string{high, low} {
 		p := b.parcel("the widest policy "+route, route)
