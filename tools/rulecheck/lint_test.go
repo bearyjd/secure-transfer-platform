@@ -153,6 +153,58 @@ func TestP(t *testing.T) {
 	})
 }
 
+// Acceptance tests run the code under test as separate programs, so under
+// tests/acceptance/ they may use the network and the standard library's crypto.
+// No other folder may, and no other library of primitives is allowed anywhere.
+func TestLintAcceptanceExceptions(t *testing.T) {
+	// A test that dials and hashes, and also skips.
+	src := func(pkg string) string {
+		return "package " + pkg + `
+
+import (
+	"crypto/sha256"
+	"net"
+	"testing"
+)
+
+func TestP(t *testing.T) {
+	var d net.Dialer
+	_, _ = d.DialContext(t.Context(), "tcp", "127.0.0.1:1")
+	_ = sha256.Sum256(nil)
+	t.Skip("later")
+}
+`
+	}
+	got := lintLines(t, map[string]string{
+		"go.mod":                               goMod,
+		"tests/acceptance/at_test.go":          src("acceptance"),
+		"tests/acceptance/harness/h_test.go":   src("harness"),
+		"tests/acceptance-other/other_test.go": src("other"),
+		"tests/end-to-end/e_test.go":           src("endtoend"),
+		// Left out of every build, so only its imports are read.
+		"tests/acceptance/lib/lib.go": "//go:build never\n\npackage lib\n\nimport (\n\t_ \"crypto\"\n\t_ \"crypto/ed25519\"\n" +
+			"\t_ \"filippo.io/age\"\n\t_ \"golang.org/x/crypto/sha3\"\n)\n",
+	})
+	outside := func(file string) []string {
+		return []string{
+			file + ":4: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto",
+			file + ":11: test-network: (*net.Dialer).DialContext in a test; tests must not use the network",
+			file + ":13: test-skip: t.Skip in a test; a test that cannot run must fail, not skip",
+		}
+	}
+	skip := func(file string) string {
+		return file + ":13: test-skip: t.Skip in a test; a test that cannot run must fail, not skip"
+	}
+	want := []string{skip("tests/acceptance/at_test.go"), skip("tests/acceptance/harness/h_test.go"),
+		"tests/acceptance/lib/lib.go:1: test-skip: a build constraint can leave this test file out of a test run; a test that cannot run must fail, not skip",
+		"tests/acceptance/lib/lib.go:8: crypto-outside-internal-crypto: import of filippo.io/age outside internal/crypto; use the wrappers in internal/crypto",
+		"tests/acceptance/lib/lib.go:9: crypto-outside-internal-crypto: import of golang.org/x/crypto/sha3 outside internal/crypto; use the wrappers in internal/crypto"}
+	want = append(append(want, outside("tests/acceptance-other/other_test.go")...), outside("tests/end-to-end/e_test.go")...)
+	slices.Sort(want)
+	slices.Sort(got)
+	wantLines(t, got, want)
+}
+
 func TestLintFailsWhenTheModuleDoesNotBuild(t *testing.T) {
 	dir := t.TempDir()
 	writeTree(t, dir, map[string]string{

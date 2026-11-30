@@ -67,6 +67,18 @@ func isCryptoImport(path string) bool {
 	return false
 }
 
+// isStandardCrypto reports whether an import path is the standard library's
+// crypto or a package under it.
+func isStandardCrypto(path string) bool {
+	return path == "crypto" || strings.HasPrefix(path, "crypto/")
+}
+
+// inAcceptance reports whether a file, relative to the module's root, is part
+// of the acceptance tests.
+func inAcceptance(rel string) bool {
+	return strings.HasPrefix(rel, acceptanceDir+"/")
+}
+
 // sourceFindings reads every Go file in the directories the go command does
 // not ignore, whatever its build constraints, and reports cryptography
 // imports and test files a build could leave out. It also returns the files it
@@ -121,13 +133,16 @@ func cryptoImports(fset *token.FileSet, f *ast.File, rel string) ([]finding, err
 	if strings.HasPrefix(rel, "internal/crypto/") {
 		return nil, nil
 	}
+	// Acceptance tests link none of the code under test, internal/crypto
+	// included, so they use the standard library's.
+	acceptance := inAcceptance(rel)
 	var found []finding
 	for _, spec := range f.Imports {
 		p, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: import %s: %w", rel, spec.Path.Value, err)
 		}
-		if isCryptoImport(p) {
+		if isCryptoImport(p) && (!acceptance || !isStandardCrypto(p)) {
 			found = append(found, finding{
 				file: rel,
 				line: fset.Position(spec.Path.Pos()).Line,

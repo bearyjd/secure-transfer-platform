@@ -16,6 +16,12 @@ import (
 func testCallFindings(fset *token.FileSet, info *types.Info, f *ast.File, rel string) []finding {
 	var found []finding
 	report := func(pos token.Pos, rule, msg string) {
+		// Acceptance tests talk to the programs under test over loopback.
+		// Source does not say which address a call reaches: make runs the
+		// checks only where loopback is the one network interface.
+		if rule == "test-network" && inAcceptance(rel) {
+			return
+		}
 		found = append(found, finding{file: rel, line: fset.Position(pos).Line, rule: rule, msg: msg})
 	}
 	useFindings(info, f, report)

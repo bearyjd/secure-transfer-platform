@@ -31,6 +31,11 @@
 // (rule 7): an import of crypto/..., golang.org/x/crypto or a known library of
 // primitives.
 //
+// tests/acceptance/ has two exceptions, approved with the acceptance test
+// design (docs/requests/T-040.md): test-network is not reported there, and
+// the standard library's crypto may be imported. make runs the checks only
+// where loopback is the one network interface; lint does not check addresses.
+//
 // judged reports a test the change is judged by, under tests/acceptance/,
 // which compared with the copy of tests/acceptance/ under DIR lost a failing
 // check (rule 3): one became a call that does not fail, was dropped, or no
@@ -63,8 +68,10 @@
 //   - network: through a method on an interface of the test's own, through a
 //     real transport wrapped in the test's own RoundTripper, through an
 //     in-memory server's client whose Transport the test replaced, through
-//     production code or a third-party library, or through another program;
-//   - crypto: an unlisted library, cgo, or go:linkname;
+//     production code, a helper under tests/acceptance/ or a third-party
+//     library, or through another program;
+//   - crypto: an unlisted library, cgo, go:linkname, or a helper under
+//     tests/acceptance/ that code elsewhere imports;
 //   - judged tests: changed data (a table, an expected value held in a
 //     variable, a testdata file), a changed stand-in, including which of two
 //     types BASE already has a value is of, a package variable that holds a
