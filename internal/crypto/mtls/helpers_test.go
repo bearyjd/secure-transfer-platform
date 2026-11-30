@@ -1,0 +1,394 @@
+package mtls
+
+// Certificates are made at test time. Connections are pipes in memory: nothing
+// here listens or dials.
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const (
+	testAuthority = "127.0.0.1:8443"
+	testURL       = "https://" + testAuthority
+)
+
+// identity is a certificate and its key, as files and as the library takes
+// them.
+type identity struct {
+	cert, key []byte // PEM
+	tls       tls.Certificate
+}
+
+// ca is a certificate authority made for one test.
+type ca struct {
+	identity
+	parsed *x509.Certificate
+}
+
+func newKey(t testing.TB) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	return key
+}
+
+func template(t testing.TB, name string) *x509.Certificate {
+	t.Helper()
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		t.Fatalf("serial number: %v", err)
+	}
+	return &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: name},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+}
+
+func pemBlock(kind string, der []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
+}
+
+// certify makes a certificate for key, signed by the parent's key.
+func certify(t testing.TB, tmpl, parent *x509.Certificate, key *ecdsa.PrivateKey, signer any) identity {
+	t.Helper()
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, key.Public(), signer)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	return identity{
+		cert: pemBlock("CERTIFICATE", der),
+		key:  pemBlock("PRIVATE KEY", pkcs8),
+		tls:  tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
+	}
+}
+
+func newCA(t testing.TB, changes ...func(*x509.Certificate)) ca {
+	t.Helper()
+	tmpl := template(t, "test authority")
+	tmpl.IsCA, tmpl.BasicConstraintsValid = true, true
+	tmpl.KeyUsage = x509.KeyUsageCertSign
+	for _, change := range changes {
+		change(tmpl)
+	}
+	key := newKey(t)
+	made := certify(t, tmpl, tmpl, key, key)
+	parsed, err := x509.ParseCertificate(made.tls.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse authority: %v", err)
+	}
+	return ca{identity: made, parsed: parsed}
+}
+
+func (a ca) issueFor(t testing.TB, key *ecdsa.PrivateKey, tmpl *x509.Certificate) identity {
+	t.Helper()
+	return certify(t, tmpl, a.parsed, key, a.tls.PrivateKey)
+}
+
+// server issues a certificate as ACCEPTANCE.md section 5.2 describes a
+// server's, then applies the changes.
+func (a ca) server(t testing.TB, changes ...func(*x509.Certificate)) identity {
+	t.Helper()
+	tmpl := template(t, "test server")
+	tmpl.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1)}
+	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	for _, change := range changes {
+		change(tmpl)
+	}
+	return a.issueFor(t, newKey(t), tmpl)
+}
+
+// client is the same for a client's certificate.
+func (a ca) client(t testing.TB, changes ...func(*x509.Certificate)) identity {
+	t.Helper()
+	tmpl := template(t, "test client")
+	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	for _, change := range changes {
+		change(tmpl)
+	}
+	return a.issueFor(t, newKey(t), tmpl)
+}
+
+func expired(c *x509.Certificate) {
+	c.NotBefore, c.NotAfter = time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
+}
+
+func notYetValid(c *x509.Certificate) {
+	c.NotBefore, c.NotAfter = time.Now().Add(time.Hour), time.Now().Add(2*time.Hour)
+}
+
+func usage(u ...x509.ExtKeyUsage) func(*x509.Certificate) {
+	return func(c *x509.Certificate) { c.ExtKeyUsage = u }
+}
+
+func addresses(a ...string) func(*x509.Certificate) {
+	return func(c *x509.Certificate) {
+		c.IPAddresses = nil
+		for _, s := range a {
+			c.IPAddresses = append(c.IPAddresses, net.IP(netip.MustParseAddr(s).AsSlice()))
+		}
+	}
+}
+
+// pki is one set of identities of one authority.
+type pki struct {
+	ca                             ca
+	server                         identity
+	gateway, promotion, management identity
+}
+
+func newPKI(t testing.TB) pki {
+	t.Helper()
+	a := newCA(t)
+	return pki{
+		ca: a, server: a.server(t),
+		gateway: a.client(t), promotion: a.client(t), management: a.client(t),
+	}
+}
+
+func (p pki) clientFiles() ClientFiles {
+	return ClientFiles{
+		ServerCA: p.ca.cert, ServerCert: p.server.cert,
+		ClientCert: p.gateway.cert, ClientKey: p.gateway.key,
+	}
+}
+
+func (p pki) serverFiles() ServerFiles {
+	return ServerFiles{
+		Certificate: p.server.cert, Key: p.server.key, ClientCA: p.ca.cert,
+		Roles: map[string][]byte{
+			"gateway": p.gateway.cert, "promotion": p.promotion.cert, "management": p.management.cert,
+		},
+	}
+}
+
+// peer is the TLS configuration of a test's own client, with no pin.
+func (p pki) peer(client ...tls.Certificate) *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    pool(p.ca.parsed),
+		ServerName: "127.0.0.1",
+		NextProtos: []string{"http/1.1"},
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			if len(client) == 0 {
+				return &tls.Certificate{}, nil
+			}
+			return &client[0], nil
+		},
+	}
+}
+
+// --- connections in memory
+
+// buffered is one end of a pipe whose writes are queued, as a socket buffers
+// them, so that two ends that write at once do not wait for each other.
+type buffered struct {
+	net.Conn
+	mu     sync.Mutex
+	queue  chan []byte
+	closed bool
+}
+
+func buffer(c net.Conn) *buffered {
+	b := &buffered{Conn: c, queue: make(chan []byte, 1024)}
+	go func() {
+		var failed bool
+		for data := range b.queue {
+			if !failed {
+				_, err := c.Write(data)
+				failed = err != nil
+			}
+		}
+		_ = c.Close()
+	}()
+	return b
+}
+
+func (b *buffered) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return 0, net.ErrClosed
+	}
+	b.queue <- bytes.Clone(data)
+	return len(data), nil
+}
+
+func (b *buffered) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil
+	}
+	b.closed = true
+	// The queue is still delivered, within this limit; reading ends at once.
+	_ = b.Conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	_ = b.SetReadDeadline(time.Unix(1, 0))
+	close(b.queue)
+	return nil
+}
+
+// A queued write does not block, so it has no deadline. The deadline that
+// crypto/tls sets as it closes must not drop what is still queued.
+func (b *buffered) SetWriteDeadline(time.Time) error { return nil }
+func (b *buffered) SetDeadline(t time.Time) error    { return b.SetReadDeadline(t) }
+
+func pipe() (client, server net.Conn) {
+	c, s := net.Pipe()
+	return buffer(c), buffer(s)
+}
+
+// memory is a listener whose connections are pipes.
+type memory struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newMemory() *memory {
+	return &memory{conns: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (m *memory) Accept() (net.Conn, error) {
+	select {
+	case c := <-m.conns:
+		return c, nil
+	case <-m.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (m *memory) Close() error {
+	m.once.Do(func() { close(m.closed) })
+	return nil
+}
+
+func (m *memory) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8443} }
+
+func (m *memory) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := pipe()
+	select {
+	case m.conns <- server:
+		return client, nil
+	case <-m.closed:
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// serve runs a Server on a listener in memory until the test ends.
+func serve(t *testing.T, files ServerFiles, handler http.Handler) *memory {
+	t.Helper()
+	s, err := NewServer(files)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	m := newMemory()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, m, handler) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	return m
+}
+
+// newTestClient returns a Client whose connections come from dial, and the
+// count of the connections it opened.
+func newTestClient(t *testing.T, url string, files ClientFiles,
+	dial func(context.Context, string, string) (net.Conn, error)) (*Client, *atomic.Int32) {
+	t.Helper()
+	c, err := NewClient(url, files)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	dials := new(atomic.Int32)
+	c.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		dials.Add(1)
+		return dial(ctx, network, address)
+	}
+	return c, dials
+}
+
+// seen is what a test's own server saw of one connection.
+type seen struct {
+	handshake error
+	request   []byte // the application data it received
+	peer      [][]byte
+	resumed   bool
+}
+
+// rawServer is a server of the test's own, which accepts what a Server of this
+// package would not. It reads one request without a body, answers with reply,
+// and closes.
+func rawServer(config *tls.Config, reply string) (func(context.Context, string, string) (net.Conn, error), <-chan seen) {
+	results := make(chan seen, 16)
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		client, server := pipe()
+		// The connection outlives the client's dialling.
+		ctx = context.WithoutCancel(ctx)
+		go func() {
+			conn := tls.Server(server, config)
+			var result seen
+			result.handshake = conn.HandshakeContext(ctx)
+			if result.handshake == nil {
+				state := conn.ConnectionState()
+				result.resumed = state.DidResume
+				for _, c := range state.PeerCertificates {
+					result.peer = append(result.peer, c.Raw)
+				}
+				chunk := make([]byte, 4096)
+				for !bytes.Contains(result.request, []byte("\r\n\r\n")) {
+					n, err := conn.Read(chunk)
+					result.request = append(result.request, chunk[:n]...)
+					if err != nil {
+						break
+					}
+				}
+				_, _ = io.WriteString(conn, reply) // the client's side is judged
+			}
+			_ = conn.Close()
+			_ = server.Close()
+			results <- result
+		}()
+		return client, nil
+	}, results
+}
+
+func rawConfig(certificate tls.Certificate) *tls.Config {
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{certificate},
+		ClientAuth:   tls.RequestClientCert,
+	}
+}
+
+const okReply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"

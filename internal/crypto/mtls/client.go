@@ -1,0 +1,264 @@
+package mtls
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// connectTimeout bounds opening a connection and its handshake. A request's
+// context bounds the whole exchange.
+const connectTimeout = 30 * time.Second
+
+// ClientFiles is the content of a client program's four TLS files
+// (docs/ACCEPTANCE.md section 5.3), not their names.
+type ClientFiles struct {
+	ServerCA   []byte // --server-ca: the authority that issued the server's certificate
+	ServerCert []byte // --server-cert: the server's very certificate
+	ClientCert []byte // --client-cert: this program's certificate
+	ClientKey  []byte // --client-key: the key of ClientCert
+}
+
+// Client sends requests to one server, over mutual TLS. The zero value sends
+// nothing.
+//
+// A Client may be used by several goroutines at once.
+//
+// It is not an http.RoundTripper, so that it cannot be put into an http.Client,
+// which would follow redirects. A Client uses no proxy, follows no redirect,
+// asks for no compression and keeps no connection: each request has a new
+// connection with every check, and is sent at most once.
+type Client struct {
+	url       string // "https://<host>:<port>"
+	authority string // "<host>:<port>"
+	transport *http.Transport
+	// dial opens the connection that TLS runs on. Tests replace it.
+	dial func(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+// NewClient returns a client of the server at serverURL, which is
+// https://<host>:<port> with at most a "/" after the port. The host is an IP
+// address, an IPv6 one in brackets, or an ASCII DNS name. Anything else, or a
+// file that is not in its form, is ErrConfig.
+//
+// The files are copied or parsed; the caller may overwrite them afterwards.
+// Whether the server's certificate is trusted is judged at each connection, not
+// here.
+func NewClient(serverURL string, files ClientFiles) (*Client, error) {
+	host, port, authority, err := parseServerURL(serverURL)
+	if err != nil {
+		return nil, fmt.Errorf("mtls: server URL: %w", err)
+	}
+	authorityCert, err := loadCertificate(files.ServerCA)
+	if err != nil {
+		return nil, fmt.Errorf("mtls: server authority: %w", err)
+	}
+	server, err := loadCertificate(files.ServerCert)
+	if err != nil {
+		return nil, fmt.Errorf("mtls: server certificate: %w", err)
+	}
+	identity, err := loadIdentity(files.ClientCert, files.ClientKey)
+	if err != nil {
+		return nil, fmt.Errorf("mtls: client identity: %w", err)
+	}
+	config := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+		ServerName: host,
+		RootCAs:    pool(authorityCert),
+		// Always this certificate. Left to choose, the library sends none to a
+		// server that does not name its issuer.
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			chosen := identity
+			return &chosen, nil
+		},
+		NextProtos:             []string{"http/1.1"},
+		SessionTicketsDisabled: true,
+		// The library has verified the chain, the host and the time before it
+		// calls this. No ClientSessionCache is set, so nothing is resumed.
+		VerifyConnection: pinned(server.Raw),
+	}
+
+	c := &Client{
+		url:       "https://" + authority,
+		authority: authority,
+		dial:      (&net.Dialer{}).DialContext,
+	}
+	// The transport dials an address in this form, whatever form the URL had.
+	address := net.JoinHostPort(host, port)
+	c.transport = &http.Transport{
+		Proxy: nil,
+		DialTLSContext: func(ctx context.Context, network, asked string) (net.Conn, error) {
+			if network != "tcp" || asked != address {
+				return nil, fmt.Errorf("connection to another address: %w", ErrRequest)
+			}
+			return c.connect(ctx, network, asked, config.Clone())
+		},
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, fmt.Errorf("connection without TLS: %w", ErrRequest)
+		},
+		// Without connections to reuse, the transport never sends a request a
+		// second time.
+		DisableKeepAlives:      true,
+		DisableCompression:     true,
+		MaxResponseHeaderBytes: maxHeaderBytes,
+		Protocols:              http1Only(),
+	}
+	return c, nil
+}
+
+// pinned returns the check that a server's certificate is the configured one,
+// on top of the library's verification of it.
+func pinned(certificate []byte) func(tls.ConnectionState) error {
+	return func(state tls.ConnectionState) error {
+		if !checked(state) {
+			return fmt.Errorf("connection was not verified in this handshake: %w", ErrPeerUntrusted)
+		}
+		if !bytes.Equal(state.PeerCertificates[0].Raw, certificate) {
+			return fmt.Errorf("server certificate is not the pinned one: %w", ErrPeerUntrusted)
+		}
+		return nil
+	}
+}
+
+// connect opens a connection and completes its handshake, so that every check
+// of the server has passed before a byte of HTTP can be written.
+func (c *Client) connect(ctx context.Context, network, address string, config *tls.Config) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	raw, err := c.dial(ctx, network, address)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	conn := tls.Client(raw, config)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		_ = raw.Close() // the handshake's error is the one to report
+		return nil, handshakeError(err)
+	}
+	return conn, nil
+}
+
+// handshakeError says whether a failed handshake failed on the server's
+// certificate: the library's verification of it, or the pin.
+func handshakeError(err error) error {
+	var verification *tls.CertificateVerificationError
+	if errors.As(err, &verification) {
+		return fmt.Errorf("handshake: %w: %w", ErrPeerUntrusted, err)
+	}
+	return fmt.Errorf("handshake: %w", err)
+}
+
+// URL returns the server's URL without a path, "https://<host>:<port>". A
+// request's URL is this followed by its path.
+func (c *Client) URL() string {
+	if c == nil {
+		return ""
+	}
+	return c.url
+}
+
+// Do sends one request and returns the server's answer, whatever its status: a
+// redirect is returned, not followed. The caller closes the answer's body, and
+// bounds how much of it it reads. The request's context bounds the exchange.
+//
+// The request must be for this client's server, and a body must come with its
+// length (http.NewRequestWithContext sets it for bytes and strings). Otherwise
+// the error is ErrRequest and no connection is opened.
+//
+// An error that matches ErrPeerUntrusted means that nothing of the request was
+// sent. After any other error, the server may or may not have received it.
+func (c *Client) Do(request *http.Request) (*http.Response, error) {
+	if err := c.accepts(request); err != nil {
+		if request != nil && request.Body != nil {
+			_ = request.Body.Close() // refused, as a transport refuses it
+		}
+		return nil, fmt.Errorf("mtls: %w", err)
+	}
+	response, err := c.transport.RoundTrip(request)
+	if err != nil {
+		return nil, fmt.Errorf("mtls: request to %s: %w", c.url, err)
+	}
+	return response, nil
+}
+
+func (c *Client) accepts(request *http.Request) error {
+	switch {
+	case c == nil || c.transport == nil:
+		return fmt.Errorf("client was not constructed: %w", ErrRequest)
+	case request == nil || request.URL == nil:
+		return fmt.Errorf("no request: %w", ErrRequest)
+	case request.URL.Scheme != "https" || request.URL.Opaque != "" || request.URL.User != nil:
+		return fmt.Errorf("URL is not a plain https URL: %w", ErrRequest)
+	case request.URL.Host != c.authority:
+		return fmt.Errorf("URL is for another server: %w", ErrRequest)
+	case request.Host != "" && request.Host != c.authority:
+		return fmt.Errorf("the Host field names another server: %w", ErrRequest)
+	case len(request.TransferEncoding) != 0 || len(request.Trailer) != 0:
+		return fmt.Errorf("transfer encoding or trailer: %w", ErrRequest)
+	case request.Body != nil && request.Body != http.NoBody && request.ContentLength <= 0:
+		return fmt.Errorf("body of unknown length: %w", ErrRequest)
+	}
+	return nil
+}
+
+// parseServerURL accepts exactly https://<host>:<port> with at most a "/"
+// after it, and returns the host without brackets, the port, and the two as
+// written. It is stricter than url.Parse, so that the host that is checked is
+// the host that is dialled.
+func parseServerURL(s string) (host, port, authority string, err error) {
+	refuse := func(why string) (string, string, string, error) {
+		return "", "", "", fmt.Errorf("%s: %w", why, ErrConfig)
+	}
+	rest, ok := strings.CutPrefix(s, "https://")
+	if !ok {
+		return refuse("does not begin with https://")
+	}
+	authority = strings.TrimSuffix(rest, "/")
+	if strings.ContainsAny(authority, "/?#@%\\") {
+		return refuse("has more than a host and a port")
+	}
+	host, port, err = net.SplitHostPort(authority)
+	if err != nil {
+		return refuse("is not a host and a port")
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || number == 0 || strconv.FormatUint(number, 10) != port {
+		return refuse("port is not a number from 1 to 65535")
+	}
+	address, err := netip.ParseAddr(host)
+	switch bracketed := strings.HasPrefix(authority, "["); {
+	case bracketed && (err != nil || !address.Is6()):
+		return refuse("brackets hold no IPv6 address")
+	case !bracketed && err != nil && !dnsName(host):
+		return refuse("host is not an IP address or a DNS name")
+	}
+	return host, port, authority, nil
+}
+
+// dnsName reports whether s is an ASCII DNS name, without a final dot. A name
+// whose last label is a number is taken for a mistyped address and is not one.
+func dnsName(s string) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	labels := strings.Split(s, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' {
+				return false
+			}
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
