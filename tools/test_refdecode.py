@@ -1443,16 +1443,30 @@ class Trust(unittest.TestCase):
                 self.assertRaises(r.BadFile, r.load_trust, listed)
 
     def test_small_order_keys(self):
-        self.assertEqual(len(r.SMALL_ORDER), 7)
-        for text in r.SMALL_ORDER:
+        # Written out here, as in internal/crypto/sign_test.go, and not taken
+        # from the decoder: a wrong or missing entry there must fail.
+        encodings = (
+            "0000000000000000000000000000000000000000000000000000000000000000",  # 0
+            "0100000000000000000000000000000000000000000000000000000000000000",  # 1
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",  # order 8
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",  # order 8
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",  # p - 1
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",  # p
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")  # p + 1
+        self.assertEqual(r.SMALL_ORDER, frozenset(encodings))
+        for text in encodings:
             for sign in (0, 0x80):
                 public = hx(text)[:31] + bytes([hx(text)[31] | sign])
-                self.assertRaises(r.BadFile, r.load_trust, [self.entry(public)])
+                with self.subTest(public.hex()):
+                    with self.assertRaisesRegex(r.BadFile, "small order"):
+                        r.load_trust([self.entry(public)])
 
     def test_why_small_order_keys_are_refused(self):
         # openssl accepts this signature, made with no private key.
         identity = b"\x01" + bytes(31)
         self.assertTrue(r.ed25519_verifies(identity, b"anything", identity + bytes(32)))
+        with self.assertRaisesRegex(r.BadFile, "small order"):
+            r.load_trust([self.entry(identity)])
 
 
 # ---------------------------------------------------------------- the golden vectors
