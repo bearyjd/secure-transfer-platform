@@ -1517,7 +1517,7 @@ After the checks of section 10.2, in order:
 | 3 | now < `expires_at` | `EXPIRED` |
 | 4 | `--state` records the transfer id | `NOT_SENT` |
 | 5 | The envelope's digest is the one recorded | `AUTHORIZATION_MISMATCH` |
-| 6 | `--state` does not record the transfer as failed (section 10.8), and the recorded route's flow directory, where it is itself a directory, has no entry `rejected/<id>.pkg` | `TRANSFER_FAILED` |
+| 6 | `--state` does not record the transfer as failed (section 10.8), and the recorded route's flow directory, where it is itself a directory, has no entry `rejected/<id>.pkg`, of any type. A `retry` that finds such an entry **records the failure durably before it refuses** | `TRANSFER_FAILED` |
 | 7 | The policy has the route | `ROUTE_NOT_PERMITTED` |
 | 8 | The `issuer` is in that route's `issuers` | `ISSUER_NOT_PERMITTED` |
 | 9 | `expires_at` − `issued_at` ≤ `max_validity_seconds` | `VALIDITY_TOO_LONG` |
@@ -1525,6 +1525,13 @@ After the checks of section 10.2, in order:
 | 11 | The recorded attempts are fewer than the route's `max_attempts` | `ATTEMPTS_EXHAUSTED` |
 | 12 | The route's flow directory exists and is itself a directory | `FLOW_UNAVAILABLE` |
 | 13 | It holds no entry `<id>.pkg`, of any type | `ALREADY_PENDING` |
+
+The CDS may move a pending file to `rejected/` at any moment, also between steps
+6 and 13. So after step 13, and before it records the attempt, `retry` looks for
+`rejected/<id>.pkg` again, and does with an entry what step 6 says. A look that
+fails, so that SOURCE cannot tell whether an entry of steps 6 and 13 is there,
+is a fault, and nothing is written (review checks both). What records a rejection
+is **provisional** (requests/T-006.md, item 11).
 
 The recorded package is **current** when, by this run's appliance file and
 policy, all of these hold **(cryptographic: needs a person)**: its manifest's
@@ -1566,9 +1573,10 @@ not one after that.
   asked by name.
 - A refused run changes nothing in the spool or the ingest directory, and
   nothing that `status` reports or a later `send` or `retry` judges. So a refused
-  `send` leaves its authorization unused. **The exception** is the adapter's
-  refusal after the record (sections 10.5 and 10.6). A refused run may create
-  files of its own under `--state`.
+  `send` leaves its authorization unused. **There are two exceptions:** the
+  adapter's refusal after the record (sections 10.5 and 10.6), and a `retry` that
+  finds `rejected/<id>.pkg` records the failure (section 10.6). A refused run may
+  create files of its own under `--state`.
 - **A record of a transfer id is never removed**: not by expiry, age, a policy
   change or `status`. Retention is D-26, open.
 - SOURCE writes no content and no provenance in clear to any file. After a run,
@@ -1595,8 +1603,10 @@ Only the recorded route's flow directory is looked at, and one that is not
 itself a directory shows nothing. `status` **records durably** what it sees
 there: `rejected/<id>.pkg` as a failure, a regular `sent/<id>.pkg` as
 `CDS_SUBMITTED`. So a later run reports it, or refuses a retry, after the entry
-is gone (CDS-INTEGRATION.md, rules 2 and 3). No other command records these two.
-`status` changes nothing else, and nothing in the spool.
+is gone (CDS-INTEGRATION.md, rules 2 and 3). The one other record of either is
+the failure a `retry` finds (section 10.6): `send` records neither, and `retry`
+never records `CDS_SUBMITTED`. `status` changes nothing else, and nothing in the
+spool.
 
 Exit status 0, exactly the member `transfers`: an array, sorted by
 `transfer_id`, whose elements have exactly `transfer_id`, `route`, `state` and
@@ -1643,6 +1653,22 @@ key the table gives; and neither the content nor a provenance text appears in
 clear. A test that tells the levels apart configures different numbers of
 `recipient-high` and `recipient-low` keys, such as one and two.
 
+In every case the judge also checks these:
+
+- an accepted line of `send` or `retry` holds what section 10.5 gives, and,
+  where no `clapet-sim` runs, the run's one change to the spool is the new
+  `<id>.pkg` in the route's flow directory;
+- after every run, the files given to `--appliance`, `--signing-key`, `--policy`
+  and `--authorization`, and the ingest directory, are as the judge left them;
+- after a `status` run and after a refused run, so is the spool;
+- a refused run adds no transfer and no attempt to what `status` lists. A test
+  runs `status` to see this only where that cannot change what its row asks:
+  never between a rejection and the `retry` that is to find it by itself;
+- after every run, a killed one included, no file under `--state`, `--spool`,
+  `HOME` or `TMPDIR` holds a content that is not empty, or a provenance text,
+  byte for byte. The test puts enough random text in each that no match is by
+  chance.
+
 Unless a row says otherwise, the policy has both routes, with `max_attempts` 3
 and a `max_validity_seconds` that covers the authorization.
 
@@ -1650,17 +1676,25 @@ and a `max_validity_seconds` that covers the authorization.
 | --- | --- | --- |
 | AT-06 | The same authorization and file again, while the package is pending; after the judge moved it to `sent/`; and after the judge removed it | `REPLAYED`; the spool is unchanged |
 | AT-06 | Another file with the same authorization; another validly signed authorization with the same id, for route LOW or with a later `expires_at` | `send`: `REPLAYED`. `retry` with the other authorization: `AUTHORIZATION_MISMATCH`. Nothing in `route-low`, the first package unchanged |
-| AT-06 | An empty state directory, with an entry of that id in `sent/` or `rejected/` of either flow | `REPLAYED` |
+| AT-06 | An empty state directory, with an entry of that id, a file or a directory, directly in either flow directory or in its `sent/` or `rejected/` | `REPLAYED` |
+| AT-06 | After an accepted `send` whose copy the judge removed: at a `--now` past `expires_at`, `retry`, and `send` of another authorization with that id that is valid then; at a time inside the first window, `send` of the first under a policy whose `routes` is `{}`; then `status` | `EXPIRED`, `REPLAYED`, `REPLAYED`; the transfer is still listed, `attempts` 1 |
 | AT-06 | Two `send` runs of one authorization at once | one accepted, one `REPLAYED`; one package |
 | AT-06 | `retry` of an authorization never sent | `NOT_SENT`; the spool is unchanged |
 | AT-06 | `max_attempts` 2: the first copy moved to `sent/`, `retry`, moved again, `retry` | the first `retry` accepted, the second `ATTEMPTS_EXHAUSTED` |
 | AT-06 | `retry` at now = `expires_at` | `EXPIRED` |
 | AT-06 | `retry` under a policy that no longer has the route or the issuer, or with a shorter `max_validity_seconds` | `ROUTE_NOT_PERMITTED`, `ISSUER_NOT_PERMITTED`, `VALIDITY_TOO_LONG` |
-| AT-06 | `retry` after a recipient key of the route was replaced or added, `promotable` was switched, the signing key in the appliance file was replaced, or the limit was lowered below the package | `PACKAGE_STALE`; nothing written |
-| AT-06 | The CDS moved the package to `rejected/`; then, after one `status`, with that entry removed | `retry`: `TRANSFER_FAILED` both times |
+| AT-06 | `retry` after a recipient key of the route was replaced or added, `promotable` was switched, the signing key in the appliance file was replaced, its `appliance_id` was changed, or the limit was lowered below the package | `PACKAGE_STALE`; nothing written |
+| AT-06 | A HIGH, a LOW `promotable` `false` and a LOW `promotable` `true` transfer, each sent with two recipient keys of every level its package needs and moved to `sent/`: `retry` with one of those keys removed from the appliance file and none added. Each route, policy and level a key is removed from has a transfer of its own | `PACKAGE_STALE`; nothing written; with the key restored, accepted with the first bytes |
+| AT-06 | The first copy moved to `sent/`, then `retry` after the issuer's `authorization-signing` entry was removed from the appliance file, and after that entry was given another `appliance_id` | `UNTRUSTED_KEY`, `ISSUER_MISMATCH`; nothing written; with the entry restored, accepted |
+| AT-06 | The first copy moved to `sent/`, then `retry` with a payload byte of the envelope changed, and with the true envelope at now = `issued_at` − 1 | `BAD_SIGNATURE`, `NOT_YET_VALID`; nothing written |
+| AT-06 | The CDS moved the package to `rejected/`: `status`; the judge removes that entry; `status`; `retry`. No `retry` runs while the entry is there | `status`: `TRANSFER_FAILED` both times; `retry`: `TRANSFER_FAILED`; nothing written |
+| AT-06 | The CDS moved the package to `rejected/`: `retry` before any `status`; the judge removes that entry; `retry`; then `status` | `TRANSFER_FAILED` both times and from `status`; nothing written, `attempts` 1 |
+| AT-06 | A directory named `rejected/<id>.pkg`, first alone, then, for another transfer, beside its pending `<id>.pkg` and a file `sent/<id>.pkg`: `retry`; the judge removes the `rejected/` entry; `retry` | `TRANSFER_FAILED` both times; `status`: `TRANSFER_FAILED` |
 | AT-07 | The first copy moved to `sent/`, then `retry` with a later `--now` | accepted, attempt 2; the same bytes, so the first run's `processed_at`; `status` `attempts` 2 |
 | AT-07 | The first copy moved to `sent/`; `status`; that entry removed; `status`; `retry` | `CDS_SUBMITTED` both times, never another word for it; the `retry` accepted with the same bytes |
 | AT-07 | `retry` while the package is pending | `ALREADY_PENDING`; the spool is unchanged and no attempt counted |
+| AT-07 | For each of these, a transfer of its own, whose copy the judge removed from the flow directory: nothing else done; a directory, then a symbolic link, named `sent/<id>.pkg`; a file `sent/<id>.pkg` and a file `rejected/<id>.pkg` in the other flow only. `status`, then `retry` | `UNKNOWN`; the `retry` accepted with the same bytes, into the recorded flow only |
+| AT-07 | Two transfers, the one with the higher id sent first | `status` lists both, sorted by `transfer_id` |
 | AT-07 | Two `retry` runs at once after the first copy moved to `sent/`, `max_attempts` 3 | one accepted, one `ALREADY_PENDING` |
 | AT-07 | `send` killed at `recorded` | `status` `UNKNOWN`, `attempts` 1; `send` again: `REPLAYED`; `retry` with a later `--now`: accepted, attempt 2, one package with the first run's `processed_at` |
 | AT-07 | `send` killed at `written` | `retry`: `ALREADY_PENDING`; after the move to `sent/`, accepted with the same bytes |
@@ -1672,10 +1706,17 @@ and a `max_validity_seconds` that covers the authorization.
 | AT-08 | No `recipient-high` key: a HIGH authorization, and a LOW one with `promotable` `true` | `NO_RECIPIENT`; a LOW one with `promotable` `false` is accepted |
 | AT-08 | One public key as both a `recipient-high` and a `recipient-low` entry | `CONFIG_INVALID` |
 | AT-08 | A policy with `promotable` under `HIGH`, a third route, an unknown member, a repeated member, or a member missing | `POLICY_INVALID`; nothing in either flow |
-| AT-10 | `route-high` absent, a regular file, a symbolic link to `route-low`, or a link to another directory; a HIGH authorization | `FLOW_UNAVAILABLE`; no flow directory created, nothing created in `route-low` or behind the link; after the restore the same `send` is accepted, once, in `route-high` |
+| AT-08 | No `recipient-low` key: a LOW authorization, with `promotable` `true` and `false` | `NO_RECIPIENT`; a HIGH one is accepted |
+| AT-08 | A policy wrong in one value: `policy_version` 2, `"1"` or `1.0`; another `purpose`; `max_attempts` 0 or 17; `max_validity_seconds` 0 or 253402300800; `null` as `routes`, as a route and as a member of a route; `issuers` empty, of 65 strings, with one string twice, or with a string that is not an `appliance-id`; `promotable` `"true"` | `send`: `POLICY_INVALID`; nothing in either flow |
+| AT-08 | A policy that is not there; with a byte order mark; with a second object after the first; of 65537 bytes; with `Routes` written in place of `routes`; or with a member twice, one name written with an escape. `send`, and `retry` of a transfer already sent | `POLICY_INVALID`; nothing written |
+| AT-08 | A policy padded with white space to 65536 bytes, one name and one string written with escapes, `max_attempts` 16, `max_validity_seconds` 253402300799 and 64 issuers, of which the appliance file trusts only the authorization's | accepted |
+| AT-08 | A policy whose `routes` is `{}`: a HIGH and a LOW authorization | `ROUTE_NOT_PERMITTED` |
+| AT-10 | `route-high` absent, a regular file, a symbolic link to `route-low`, or a link to another directory; a HIGH authorization | `FLOW_UNAVAILABLE`; no flow directory created, nothing created in `route-low` or behind the link; after the restore, a `status` run and a good LOW `send` leave `route-high` empty, and the same HIGH `send` is then accepted, once, in `route-high` |
 | AT-10 | The same, then a good LOW transfer while `route-high` is still unavailable | `route-low` holds only the LOW package |
 | AT-10 | `retry` while `route-high` is unavailable | `FLOW_UNAVAILABLE`; `attempts` unchanged; accepted after the restore |
 | AT-10 | `route-low` unavailable, a LOW authorization with `promotable` `true` | `FLOW_UNAVAILABLE`; nothing in `route-high` |
+| AT-10 | After a HIGH `send`, `route-high` moved aside and replaced by a symbolic link to a directory that holds `sent/<id>.pkg`, then to one that holds `rejected/<id>.pkg`: `status`, `retry` | `UNKNOWN`; `FLOW_UNAVAILABLE`; after the restore, with the pending copy removed, `status` is still `UNKNOWN` and `retry` is accepted |
+| AT-10 | `--spool` not there, or a regular file: `send`, `retry` and `status` | `SPOOL_UNAVAILABLE` |
 | AT-22 | Content that is an executable script which would create a marker file, bytes like a program, a package, an authorization, a policy file, an archive naming `../` paths, or random bytes | accepted as bytes: the route and id are those of `--authorization`; no marker; nothing else changes |
 | AT-22 | A name holding shell syntax that would create a marker | accepted; no marker |
 | AT-22 | `--item` empty, holding `/` (also a path to the signing key), starting `.` or ending `.tmp` | `BAD_NAME` |
@@ -1685,6 +1726,11 @@ and a `max_validity_seconds` that covers the authorization.
 | AT-26 | With a limit below the ceiling and over 65536: a file one byte over it, one exactly as long, and one 65536 bytes shorter | `CONTENT_OVER_LIMIT`, `PACKAGE_OVER_LIMIT`, accepted; nothing written for the first two |
 | AT-26 | An empty file; a name that is not there | `CONTENT_EMPTY`, `NO_INPUT` |
 | AT-26 | A `production` appliance, without and with `--now` | `TEST_POLICY_REFUSED`, `TEST_CLOCK_REFUSED` |
+| AT-26 | A transfer sent with a `test` appliance file, then, with that file marked `production` and no `--now`, `retry`, and `send` of another authorization; then both with `--crash-at recorded` added | `TEST_POLICY_REFUSED`, then `TEST_HOOK_REFUSED`; nothing written, no kill |
+| AT-26 | An `--appliance` that is not there, that is not a record 10, or whose `role` is not `SOURCE`; one with a trusted `authorization-signing` key of small order, an all-zero `recipient-high` key or an all-zero `recipient-low` key, each beside a good one: `send`, `retry` and `status` | `CONFIG_INVALID`; nothing written |
+| AT-26 | A signing key file that is not there, of 31 or of 33 bytes, or the seed of a key that is not one of the record's own `manifest-signing` keys | `CONFIG_INVALID` |
+| AT-26 | `--state` not there or a regular file: `send`, `retry` and `status`. The same for `--ingest`: `send` | `STATE_UNAVAILABLE`, `INGEST_UNAVAILABLE` |
+| AT-26 | An authorization file of 1025 bytes: `send` and `retry` | `TOO_LARGE`; nothing written |
 
 ## 11. What these tests do not show
 
@@ -1760,11 +1806,22 @@ and a `max_validity_seconds` that covers the authorization.
 - AT-22 shows that nothing was executed only in the ways its cases would show.
 - SOURCE's audit events (record 9) and submission records (record 5) are not
   observed.
-- No row of section 10.10 asks for the following, as far as reading shows:
-  `TEST_HOOK_REFUSED` and the `UNAVAILABLE` codes of the directories;
-  `CONFIG_INVALID` for anything but a key in both recipient levels; `NO_RECIPIENT`
-  for a missing `recipient-low` key; `PACKAGE_STALE` for another `source`; the
-  size limits on the authorization and policy files; the `UNKNOWN` state after
-  anything but a kill; that `status` ignores a linked flow directory; and the
-  search of `--state`, `HOME` and `TMPDIR` for content in clear.
+- No row of section 10.10 asks for the following either. The list comes from
+  reading sections 10.1 to 10.9 against the rows and is not proven complete.
+  - Anything at the parser ceiling: a limit set to it, or a package that cannot
+    be made because a part would pass it.
+  - `CONFIG_INVALID` for any other fault of the appliance file than the rows
+    name, its size limit and a recipient key that is not canonically encoded
+    among them.
+  - Which code wins where two checks fail at once, beyond what a row shows.
+  - `retry`'s second look at `rejected/` after step 13, a look that fails, and
+    that the failure `retry` records is durable.
+  - An entry behind a linked flow directory when `send` asks whether an id is
+    unused.
+  - What a program reads: that `send` reads one entry and no more than one byte
+    beyond the limit, and that `retry` reads no file to be sent.
+  - Content or provenance kept in another form than its bytes as given.
+  - A fault, such as an authorization file that cannot be read (no test expects
+    one); `status` of a `production` appliance; and `--crash-at` with a point
+    never reached or with another value.
 - No coverage or mutation score comes from these tests (D-28, D-29).
