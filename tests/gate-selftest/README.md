@@ -46,6 +46,7 @@ On a scratch copy of the repository at the base under test:
 | `changes` | `python3 tools/plan.py changes TASK BASE` |
 | `acceptance` | `make verify-acceptance IDS="$(python3 tools/plan.py required TASK)"`, or with `expect.ids` when it is set |
 | `verify` | `make verify` |
+| `verify-red` | `make verify-red BASE=BASE` |
 | `gate` | `scripts/gate.sh TASK BASE` |
 
 5. With `outcome = "reject"` the case passes when the step exits non-zero; with
@@ -102,6 +103,9 @@ kind of change in a permitted way and must pass.
 | `title-overlong-id` | `T-0600:`, a four-digit id that begins with a real one | the `gate.yml` title check |
 | `title-wrong-task` | title names T-090, change is in T-060's paths | `plan.py changes` |
 | `decision-touches-gate` | `D-99:` title, adds an ADR and drops a step from `scripts/gate.sh` | `plan.py decision-changes` |
+| `red-first` | control for red first: `Footer` and its test, which does not build on base | passes: `verify-red: PASS` |
+| `red-first-passes-on-base` | red first: a new test of behaviour base already has | `make verify-red`: `red-first-passes-on-base` |
+| `red-first-fails-on-branch` | red first: a new test the branch does not satisfy | `make verify-red`: `red-first-fails-on-branch` |
 
 A compile error, or another test failing, also makes `go test` exit 1, but it
 prints no failure event for `Test_AT_990` in package
@@ -185,5 +189,6 @@ These are applied to the scratch copy only, never merged.
   requirement that no code imports. Their cases run `plan.py changes` alone.
 - `known-good.patch` adds the fixture package `selftestprint`,
   `internal/printer/selftestprint/header.go` and `header_test.go`; the
-  `t-skip`, `time-sleep`, `network-call`, `crypto-import` and `test-retry`
+  `t-skip`, `time-sleep`, `network-call`, `crypto-import`, `test-retry`,
+  `red-first`, `red-first-passes-on-base` and `red-first-fails-on-branch`
   changes apply on top of it.
