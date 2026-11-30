@@ -25,19 +25,24 @@ It covers the common rules and these programs:
 | Receiver | `./cmd/receiver` | T-080 | AT-13, AT-14, AT-27 | 7 |
 | Promotion | `./cmd/promotion` | T-090 | AT-19 | 8 |
 | CONTROL | `./cmd/control` | T-060, T-100 | AT-18, AT-25 | 9 |
+| SOURCE | `./cmd/source` | T-050 | AT-06 to AT-08, AT-10, AT-22, AT-26 | 10 |
 
-Section 5 holds what the last four share: the network and the test mTLS. The
-L4 ids AT-20 and AT-21 need a cloud run, and nothing here fixes how they are
-judged. SOURCE is not fixed yet (T-006).
+Section 5 holds what the gateway, the receiver, promotion and CONTROL share:
+the network and the test mTLS. The L4 ids AT-20 and AT-21 need a cloud run, and
+nothing here fixes how they are judged. Section 11 says what the tests do not
+show.
 
 A point marked **(provisional)** was chosen so that work could proceed. A
 person has not confirmed it. Each point of sections 1 to 4 so marked is listed
-in [requests/T-004.md](requests/T-004.md), and each of sections 5 to 10 in
-[requests/T-005.md](requests/T-005.md). The program interface as a whole
-(directories, subcommands, flags, output lines, codes, file rules, the
-receiver's API and the bundle's form) is the lead's proposal until a person
-approves it (item 6 of the first, item 14 of the second). Every
-cryptographic choice in it needs a person.
+in [requests/T-004.md](requests/T-004.md), except that of section 4.2 on `sent/`
+and `rejected/`; each of sections 5 to 9 in
+[requests/T-005.md](requests/T-005.md); and that one and each of section 10 in
+[requests/T-006.md](requests/T-006.md). Section 11 draws on all three. The
+program interface as a whole (directories, subcommands, flags, output lines,
+codes, file rules, the receiver's API, the bundle's form and SOURCE's policy
+file) is the lead's proposal until a person approves it (item 6 of the first,
+item 14 of the second, item 13 of the third). Every cryptographic choice in it
+needs a person.
 
 ## 1. The judge and the code under test
 
@@ -58,8 +63,8 @@ inside the paths of the task that writes it.
 
 ## 2. Common rules
 
-These hold for every program under test (section 2.1) in this file, and for
-those T-006 adds, unless their section says otherwise.
+These hold for every program under test (section 2.1) in this file, unless its
+section says otherwise.
 
 ### 2.1 Building
 
@@ -100,7 +105,7 @@ those T-006 adds, unless their section says otherwise.
   A program takes no configuration from environment variables.
 - **Deadline.** A run-once invocation that has not exited after 60 seconds
   fails the test, and the judge kills its process group.
-- **Network.** The programs of sections 3 and 4 open no connection and
+- **Network.** The programs of sections 3, 4 and 10 open no connection and
   listen nowhere. A program that needs the network is given loopback addresses
   only (section 5).
 - **Files.** A program writes nothing outside the paths it is given and
@@ -180,7 +185,8 @@ uses input whose result does not change with the date.
   `crypto/*`. The published golden-vector keys are never configured into a
   program (PROTOCOL.md, "Golden vectors").
 - A program that needs a private key is given it in a file whose format its
-  section fixes. Section 5.3 fixes it for the programs of sections 6 to 9.
+  section fixes. Section 5.3 fixes it for the programs of sections 6 to 9, and
+  section 10 uses the same form for SOURCE's signing key.
 - All data is synthetic.
 - A pseudo-random choice that decides what a test does uses a fixed seed
   (PROCESS.md section 7). Keys are made fresh in each run from the system's
@@ -204,9 +210,9 @@ uses input whose result does not change with the date.
    wrong ones, including, wherever something must not be sent, one that refuses
    now and sends on the next run. A self-test builds no program under test. It
    builds and runs only fakes, which live under `tests/acceptance/`, and, for
-   AT-09, AT-11, AT-12 and AT-15 to AT-17, the real `clapet-sim` of section
-   4.5: the same test body builds and starts it, and no fake replaces it. A
-   self-test needs no implementation and passes on a base without one.
+   AT-06 to AT-12, AT-15 to AT-17, AT-22 and AT-26, the real `clapet-sim` of
+   section 4.5: the same test body builds and starts it, and no fake replaces
+   it. A self-test needs no implementation and passes on a base without one.
 
 ### 2.8 Self-test time budget
 
@@ -224,7 +230,8 @@ fake programs built with `-race`, 490 runs of them, and 14 starts of
 `clapet-sim` moving three small files each. The figures are in
 [requests/T-004.md](requests/T-004.md). The recorded figures do not say whether
 they include building `clapet-sim`; one build of it took about 1 second in the
-pinned image.
+pinned image. The self-tests of the network programs and of SOURCE were not part
+of that measurement.
 
 The budget relies on fakes running with the `GORACE` of section 2.2. Under the
 race detector's defaults each run that exits with status 0 waits one second: a
@@ -348,7 +355,7 @@ can show that they do, and the plan covers it only in part:
 
 | Whose limit | Where the plan judges an oversized package |
 | --- | --- |
-| SOURCE | AT-26 (T-050). The program is not fixed yet (T-006) |
+| SOURCE | AT-26 (T-050), section 10 |
 | A gateway | Nowhere. **No acceptance id covers a gateway's size limit today:** T-070 owns AT-09, AT-11, AT-16 and AT-17, none about size, so none of them has to catch a gateway that passes another number (requests/T-004.md, item 2). Section 6.2 fixes what it must do all the same |
 | A receiver, which applies the limit itself (PROTOCOL.md) | AT-27 (T-080), section 7 |
 
@@ -400,9 +407,10 @@ the other flow directory.
 Exit status 0, line members: `status` `"PENDING"`, `transfer_id`, `flow`
 (`"route-high"` or `"route-low"`) and `size` (integer, the length written).
 
-What `submit` does when `sent/` or `rejected/` already holds `<id>.pkg` is
-not fixed here: replay and retry are decided with SOURCE (T-006). No test of
-this program depends on it.
+The table above is complete: an entry `<id>.pkg` in `sent/` or `rejected/`
+neither refuses a `submit` nor is changed by it **(provisional**,
+requests/T-006.md, item 10**)**. Whether a transfer may be written again is
+SOURCE's to judge (section 10.6). No test of this program depends on it.
 
 ### 4.3 `status`
 
@@ -1026,7 +1034,7 @@ that steps 5 and 6 of section 7.4 and the receipts of section 7.5 are judged
 **(provisional**, requests/T-005.md, item 20**)**.
 
 The 403 rules of section 7.3 and the bundle refusals of steps 6 and 7 of
-section 7.7 belong to no L2 or L3 id (section 10).
+section 7.7 belong to no L2 or L3 id (section 11).
 
 ## 8. Promotion
 
@@ -1275,7 +1283,410 @@ the authorization; no state is called delivered.
 CONTROL takes no input from SOURCE or the CDS, so what a CDS sender reports can
 reach it only as something HIGH-DROP serves.
 
-## 10. What these tests do not show
+## 10. SOURCE
+
+`./cmd/source`, task T-050, AT-06, AT-07, AT-08, AT-10, AT-22 and AT-26. It
+takes one authorization and one file, checks them against its appliance file,
+its release policy and what it remembers, encrypts the file, signs a manifest
+and writes one package into one flow of the CDS ingress spool. It knows nothing
+of a package beyond that spool: **nothing it prints or records says that a
+transfer was delivered.**
+
+**This whole section is provisional.** The plan makes it wait for the owner to
+say what separates a replay from an authorized retry (sections 10.5 and 10.6;
+D-11) and to set a test policy file format (section 10.3; D-13). They have said
+neither. Both are proposals, built so that work could proceed, and
+[requests/T-006.md](requests/T-006.md) asks for them. Which keys a package is
+encrypted to, and what a retry sends, are cryptographic choices that need a
+person. No decision's status changes here.
+
+### 10.1 Commands
+
+```
+source send   --appliance <file> --signing-key <file> --policy <file> --authorization <file>
+              --ingest <dir> --item <name> --state <dir> --spool <dir>
+              [--now <seconds>] [--crash-at <point>]
+source retry  --appliance <file> --policy <file> --authorization <file> --state <dir>
+              --spool <dir> [--now <seconds>] [--crash-at <point>]
+source status --appliance <file> --state <dir> --spool <dir>
+```
+
+| Flag | Content |
+| --- | --- |
+| `--appliance` | SOURCE's record 10 (`role` `SOURCE`). Authorizations are verified with its `authorization-signing` entries of `trusted`; its `recipient-high` and `recipient-low` entries are the recipient keys; `max_package_size` is the configured limit |
+| `--signing-key` | The seed of one of the record's own `manifest-signing` keys, in the form section 5.3 gives for `--signing-key` (cryptographic) |
+| `--policy` | The release policy file (section 10.3) |
+| `--authorization` | The bytes of one signed authorization envelope, as in section 3. SOURCE reads at most one byte beyond 1024; a file that cannot be read is a fault |
+| `--ingest` | The watched directory (section 10.4). SOURCE only reads it |
+| `--item` | The name of one entry of `--ingest`: a name, not a path |
+| `--state` | A directory SOURCE owns: the transfers it has recorded and their packages. Empty before the first run. Its layout is not part of this interface, and a test changes nothing in it |
+| `--spool` | The CDS ingress spool, as for `submit` in section 4: the directory `clapet-sim` is given with `--in source=` |
+
+No flag names a route, a destination or a recipient. The three directories a
+test passes lie on one file system, none inside another. Service mode and the
+scanner are not part of this interface.
+
+### 10.2 Checks on the whole run
+
+| Step | Check | Commands | Code |
+| --- | --- | --- | --- |
+| 1 | The appliance file, and for `send` the signing key (below) | all | `CONFIG_INVALID` |
+| 2 | `--now` is not given when the `environment` is `production` | `send`, `retry` | `TEST_CLOCK_REFUSED` |
+| 3 | `--crash-at` is not given when the `environment` is `production` | `send`, `retry` | `TEST_HOOK_REFUSED` |
+| 4 | The policy file can be read and is as section 10.3 says | `send`, `retry` | `POLICY_INVALID` |
+| 5 | The `environment` is not `production`: the only policy format here is a test format | `send`, `retry` | `TEST_POLICY_REFUSED` |
+| 6 | `--state` is an existing directory | all | `STATE_UNAVAILABLE` |
+| 7 | `--spool` is an existing directory | all | `SPOOL_UNAVAILABLE` |
+| 8 | `--ingest` is an existing directory | `send` | `INGEST_UNAVAILABLE` |
+
+Step 1 fails unless all of these hold **(cryptographic: needs a person)**:
+
+- the appliance file can be read, passes PROTOCOL.md's verification for record
+  10 (steps 1 to 3 and 8 to 13, limit 65536 bytes) and its `role` is `SOURCE`;
+- `internal/crypto` accepts, as a verification key, the public key of every
+  `trusted` entry whose purpose is `authorization-signing`;
+- `internal/crypto` accepts the public key of every `recipient-high` and
+  `recipient-low` entry, both when a recipient is made from it and when
+  something is encrypted to it (it refuses some keys only at the second);
+- no public key is in both a `recipient-high` and a `recipient-low` entry;
+- for `send`, the signing key file is in its form and its key is one of the
+  record's own `keys` of purpose `manifest-signing`.
+
+Under step 5 a `production` SOURCE sends nothing. It stays so until a person
+has written the handling policies (D-13) and this file fixes their form.
+
+### 10.3 The release policy file
+
+SOURCE's own release authority (ADR 0007; D-14, provisional). This form is for
+synthetic data and decides no handling rule: **D-13 is open.** The policy only
+narrows. A transfer is released only if the appliance file and the policy both
+accept it. The file names no key, flow, directory or destination, and nothing
+it can say sends a HIGH transfer to `route-low` or to a LOW recipient.
+
+```json
+{
+  "policy_version": 1,
+  "purpose": "synthetic-test",
+  "routes": {
+    "HIGH": {"issuers": ["control-01"], "max_validity_seconds": 86400, "max_attempts": 2},
+    "LOW": {"issuers": ["control-01"], "max_validity_seconds": 86400, "max_attempts": 2,
+            "promotable": true}
+  }
+}
+```
+
+The file is at most 65536 bytes of UTF-8 with no byte order mark: one JSON
+object (RFC 8259) with nothing but JSON white space around it. In every object,
+each member listed below is present exactly once, except where its row says
+otherwise, and there is no other member. A name or a string is the text it
+stands for after any escape, so two spellings of one name are a repeat; names
+and strings are compared byte for byte. Every number is a JSON number written
+as plain decimal (section 2.2). `null` is nowhere allowed. The examples above
+show values, not defaults: no member has a default.
+
+| Object | Member | Value |
+| --- | --- | --- |
+| top | `policy_version` | the number 1 |
+| top | `purpose` | the string `"synthetic-test"` |
+| top | `routes` | an object whose members are `"HIGH"` and `"LOW"`, each **optional**. A route that is not there is not released; `{}` releases nothing |
+| a route | `issuers` | an array of 1 to 64 different strings, each an `appliance-id`: who may authorize this route |
+| a route | `max_validity_seconds` | 1 to 253402300799: the longest `expires_at` − `issued_at` released |
+| a route | `max_attempts` | 1 to 16: how many times one transfer may be written into the flow, the first included. 1 allows no retry |
+| `"LOW"` only | `promotable` | `true` or `false`: whether a LOW package is also encrypted to the HIGH recipients (D-16, provisional). `"HIGH"` has no such member |
+
+An issuer that the appliance file does not trust releases nothing and is not an
+error. SOURCE reads the file at every `send` and `retry` and never changes it.
+How it is installed and protected is not part of this interface.
+
+### 10.4 The ingest directory
+
+D-07 is provisional: a watched directory fed with synthetic files. A writer
+creates a file there under a temporary name (starting `.` or ending `.tmp`) and
+renames it when it is complete. An `--item` **may be taken** only if it is not
+empty, holds no `/`, does not start with `.` and does not end with `.tmp`.
+
+Of the directory, SOURCE reads that one entry and no other. It does not follow a
+symbolic link,
+does not wait on an entry that is not a regular file, and reads no more than
+one byte beyond the configured limit. The content is opaque bytes: it is never
+executed, interpreted, unpacked or rendered, whatever it or its name looks
+like. SOURCE changes nothing in the directory. The digest in the package and
+the bytes encrypted come from one reading (review checks this).
+
+An authorization names no file. Which file goes with it is the choice of
+whoever runs `send`.
+
+### 10.5 `send`
+
+After the checks of section 10.2, in order:
+
+| Step | Check | Code |
+| --- | --- | --- |
+| 1 | The authorization passes section 3.1, step 3 | the contract's code |
+| 2 | now ≥ `issued_at` | `NOT_YET_VALID` |
+| 3 | now < `expires_at` | `EXPIRED` |
+| 4 | The transfer id is **unused** (below) | `REPLAYED` |
+| 5 | The policy has the authorization's route | `ROUTE_NOT_PERMITTED` |
+| 6 | Its `issuer` is in that route's `issuers` | `ISSUER_NOT_PERMITTED` |
+| 7 | `expires_at` − `issued_at` ≤ `max_validity_seconds` | `VALIDITY_TOO_LONG` |
+| 8 | The appliance file has at least one recipient key of each level the package needs (below) | `NO_RECIPIENT` |
+| 9 | `--item` may be taken (section 10.4) | `BAD_NAME` |
+| 10 | The entry exists | `NO_INPUT` |
+| 11 | It is itself a regular file | `NOT_REGULAR` |
+| 12 | It is not empty | `CONTENT_EMPTY` |
+| 13 | It is not longer than the configured limit. Nothing has been encrypted | `CONTENT_OVER_LIMIT` |
+| 14 | The route's flow directory, `<spool>/route-high` for HIGH and `<spool>/route-low` for LOW, exists and is itself a directory | `FLOW_UNAVAILABLE` |
+| 15 | The finished package is not longer than the configured limit or the parser ceiling | `PACKAGE_OVER_LIMIT` |
+
+A transfer id is **unused** when `--state` holds no record of it, and neither
+flow directory, where it is itself a directory, holds an entry `<id>.pkg` of any
+type, directly or in its `sent/` or `rejected/`. A used id is refused whatever
+else is the same or different: the same envelope, the same file, another file, or
+another authorization with that id.
+
+A package is longer than its content. A file of at most the configured limit −
+65536 bytes passes step 15; one as long as the limit cannot. Which files between
+the two pass depends on the package's own length, and no test expects either
+outcome of them.
+
+**The package** is record 4 (PROTOCOL.md), built so **(cryptographic: needs a
+person)**:
+
+| Part | Holds |
+| --- | --- |
+| Sealed contents (record 11) | the authorization envelope, byte for byte as given; the SHA-256 of the content; the content, the entry's bytes |
+| Ciphertext | those contents encrypted by `internal/crypto`'s `Encrypt`, which is given the authorization's route and every recipient key below, each made from its trust entry with that entry's purpose. The header holds one X25519 stanza for each key |
+| Manifest (record 3) | the authorization's `transfer_id` and `route`; `source`, this appliance; `authorization_digest`; `processed_at`, now; the ciphertext's digest and size; `recipients` from the table below. Signed with `--signing-key` |
+
+| Route | Policy | Recipient keys: every trusted entry of | `recipients` |
+| --- | --- | --- | --- |
+| HIGH | | `recipient-high`, and nothing else | `["HIGH"]` |
+| LOW | `promotable` `false` | `recipient-low` | `["LOW"]` |
+| LOW | `promotable` `true` | `recipient-low` and `recipient-high` | `["HIGH", "LOW"]` |
+
+Then, in this order:
+
+1. SOURCE records durably the transfer id, the authorization's digest, the
+   route, the finished package, the recipient keys used and one attempt. **From
+   here on the id is used.**
+2. It submits the package with the CDS adapter (section 4.2), to the route's
+   flow, with the configured limit.
+3. It records that it wrote the package into the flow directory, which is not
+   `CDS_SUBMITTED`, and prints its line.
+
+**Nothing is created in the spool before step 1 of this list is durable**
+(review checks the durability; section 10.9 checks the order). If the adapter
+refuses at step 2, because the flow directory changed after check 14, the run is
+refused with the adapter's code and the record stays: only `retry` can send that
+transfer. A fault at step 2 or later also leaves the record.
+
+Accepted: exit status 0, and a line with exactly these members:
+
+| Member | Value |
+| --- | --- |
+| `status` | `"PENDING"`: the run put the package in the flow directory, and says nothing more |
+| `transfer_id` | text, the 36-character lowercase form |
+| `route` | `"HIGH"` or `"LOW"` |
+| `flow` | `"route-high"` or `"route-low"` |
+| `attempt` | integer: 1 for `send`, the attempt just made for `retry` |
+| `size` | integer: the package's length |
+| `package_digest` | SHA-256 of the whole package |
+| `authorization_digest` | SHA-256 of the whole authorization envelope |
+
+The line carries no provenance.
+
+### 10.6 Replay and authorized retry
+
+**(provisional**, requests/T-006.md, items 1 and 2**.)**
+
+- **A replay** is any further use of a used transfer id that is not an
+  authorized retry. `send` never repeats anything: it refuses every used id.
+- **An authorized retry** is the command `retry`, given the very envelope the
+  transfer was recorded with, while that authorization is still valid, the
+  policy still releases it and allows another attempt, and the CDS has not
+  rejected it. It writes **the first package again, byte for byte**, into the
+  same flow. It encrypts nothing, signs nothing and reads no file to be sent.
+
+After the checks of section 10.2, in order:
+
+| Step | Check | Code |
+| --- | --- | --- |
+| 1 | The authorization passes section 3.1, step 3 | the contract's code |
+| 2 | now ≥ `issued_at` | `NOT_YET_VALID` |
+| 3 | now < `expires_at` | `EXPIRED` |
+| 4 | `--state` records the transfer id | `NOT_SENT` |
+| 5 | The envelope's digest is the one recorded | `AUTHORIZATION_MISMATCH` |
+| 6 | `--state` does not record the transfer as failed (section 10.8), and the recorded route's flow directory, where it is itself a directory, has no entry `rejected/<id>.pkg` | `TRANSFER_FAILED` |
+| 7 | The policy has the route | `ROUTE_NOT_PERMITTED` |
+| 8 | The `issuer` is in that route's `issuers` | `ISSUER_NOT_PERMITTED` |
+| 9 | `expires_at` − `issued_at` ≤ `max_validity_seconds` | `VALIDITY_TOO_LONG` |
+| 10 | The recorded package is **current** (below) | `PACKAGE_STALE` |
+| 11 | The recorded attempts are fewer than the route's `max_attempts` | `ATTEMPTS_EXHAUSTED` |
+| 12 | The route's flow directory exists and is itself a directory | `FLOW_UNAVAILABLE` |
+| 13 | It holds no entry `<id>.pkg`, of any type | `ALREADY_PENDING` |
+
+The recorded package is **current** when, by this run's appliance file and
+policy, all of these hold **(cryptographic: needs a person)**: its manifest's
+`source` is this appliance; the key identifier in the manifest's envelope is that
+of one of the record's own `manifest-signing` keys; its `recipients` are what
+section 10.5 would now give; the set of recipient public keys that section would
+now use is exactly the one recorded; and it is not longer than the configured
+limit. A package that is not current is never rebuilt.
+
+SOURCE sends a recorded package only if its bytes still have the recorded
+digest; otherwise it writes nothing, a fault (review checks this: no test can
+change the state directory).
+
+Then, in this order: SOURCE records durably one more attempt; submits the
+recorded package with the adapter; records that it wrote it; and prints the
+line of section 10.5. As there, nothing is created in the spool before the
+attempt is recorded, and a refusal by the adapter or a fault after that leaves
+the attempt counted. So `max_attempts` bounds the writes into the flow even
+across kills.
+
+A retry is a person's action. SOURCE learns nothing back through the CDS, never
+retries by itself, and leaves nothing to be sent later (D-11, provisional,
+unchanged). Because the bytes are the same, what already has them treats them as
+a repeat: a gateway that took the first copy does not upload the second (section
+6.2), and a receiver that collected it answers `DUPLICATE` (section 7.4). A
+retry can therefore make good a loss before a gateway took the package in, and
+not one after that.
+
+### 10.7 What a run writes and keeps
+
+- Only `send` and `retry` create anything in the spool, only for the transfer
+  their authorization names, only in the flow directory of its signed route and
+  only through the adapter of section 4. **At no moment, whatever fails, is
+  anything of a HIGH transfer created in `route-low`, or of a LOW transfer in
+  `route-high`.** A run creates, changes and removes nothing elsewhere in the
+  spool, and creates no flow directory.
+- No run writes a transfer that it was not asked for. An unavailable flow
+  directory fails the run: nothing is queued, and no later run sends it unless
+  asked by name.
+- A refused run changes nothing in the spool or the ingest directory, and
+  nothing that `status` reports or a later `send` or `retry` judges. So a refused
+  `send` leaves its authorization unused. **The exception** is the adapter's
+  refusal after the record (sections 10.5 and 10.6). A refused run may create
+  files of its own under `--state`.
+- **A record of a transfer id is never removed**: not by expiry, age, a policy
+  change or `status`. Retention is D-26, open.
+- SOURCE writes no content and no provenance in clear to any file. After a run,
+  one that was killed included, no file under `--state`, `--spool`, `HOME` or
+  `TMPDIR` holds the content or a provenance text as it was given.
+- Runs on one state directory take effect one at a time. A run may wait for
+  another to finish, and then judges what that one left. A killed run does not
+  keep a later one waiting. So of two `send` runs of one authorization at once,
+  one is accepted and the other is `REPLAYED`.
+
+### 10.8 `status`
+
+After steps 1, 6 and 7 of section 10.2, one element for each transfer
+`--state` records. The state is the first row that holds:
+
+| `state` | Holds when |
+| --- | --- |
+| `TRANSFER_FAILED` | the failure is recorded, or `rejected/<id>.pkg` exists, of any type |
+| `PENDING` | `<id>.pkg` exists, of any type |
+| `CDS_SUBMITTED` | `CDS_SUBMITTED` is recorded, or `sent/<id>.pkg` is a regular file |
+| `UNKNOWN` | none of the above |
+
+Only the recorded route's flow directory is looked at, and one that is not
+itself a directory shows nothing. `status` **records durably** what it sees
+there: `rejected/<id>.pkg` as a failure, a regular `sent/<id>.pkg` as
+`CDS_SUBMITTED`. So a later run reports it, or refuses a retry, after the entry is
+gone
+(CDS-INTEGRATION.md, rules 2 and 3). No other command records these two.
+`status` changes nothing else, and nothing in the spool.
+
+Exit status 0, exactly the member `transfers`: an array, sorted by
+`transfer_id`, whose elements have exactly `transfer_id`, `route`, `state` and
+`attempts` (integer: the attempts recorded). `CDS_SUBMITTED` means that the file
+reached clapet's `sent/` and nothing more. No state says delivered.
+
+### 10.9 Crash points
+
+With `--crash-at <point>`, `send` and `retry` kill themselves as a gateway does
+(section 6.5, first paragraph), with the same meaning for a point never reached
+and for another value.
+
+| Point | Reached when | What the judge finds after the kill |
+| --- | --- | --- |
+| `recorded` | The transfer (`send`) or the attempt (`retry`) is durably recorded, and nothing has been created in the spool | No new entry in the spool; `status` lists the transfer with that attempt counted |
+| `written` | `<id>.pkg` is in the flow directory, complete, and nothing has been recorded since | The package there; `status` lists it `PENDING` |
+
+A test using `--crash-at` runs no CDS during that run. Afterwards `send` of the
+same authorization is `REPLAYED`, and `retry` follows section 10.6: after
+`recorded` it writes the package the killed run recorded, if an attempt is
+left; after `written` it is `ALREADY_PENDING` until something takes the file.
+
+### 10.10 What the ids look like
+
+These ids are level L3. In each, at least one accepted case goes through the
+real `clapet-sim` of section 4.5, given the judge's `--spool` as its ingress
+spool: the judge waits for `sent/<id>.pkg` and for the file in the route's
+egress spool, compares it with what SOURCE wrote, and finds nothing of that name
+in the other. In other cases the judge may act as the CDS while no `clapet-sim`
+runs, by moving a pending file to `sent/` or `rejected/` **(provisional**,
+requests/T-006.md, item 12**)**. It changes a flow directory itself only while no
+`clapet-sim` runs.
+
+A running `clapet-sim` does not release again what it has already released
+under an id. So a test that wants a retried package to arrive either loses the
+first copy (moves it to `sent/` with no `clapet-sim` running, retries, then
+starts it) or takes the released file and starts `clapet-sim` again before it
+retries.
+
+For every accepted package the test reads, the manifest passes PROTOCOL.md's
+verification with SOURCE's key and holds what section 10.5 says; the ciphertext
+has its digest and size; the age header has one X25519 stanza for each recipient
+key the table gives; and neither the content nor a provenance text appears in
+clear. A test that tells the levels apart configures different numbers of
+`recipient-high` and `recipient-low` keys, such as one and two.
+
+Unless a row says otherwise, the policy has both routes, with `max_attempts` 3
+and a `max_validity_seconds` that covers the authorization.
+
+| Id | Case | Expected |
+| --- | --- | --- |
+| AT-06 | The same authorization and file again, while the package is pending; after the judge moved it to `sent/`; and after the judge removed it | `REPLAYED`; the spool is unchanged |
+| AT-06 | Another file with the same authorization; another validly signed authorization with the same id, for route LOW or with a later `expires_at` | `send`: `REPLAYED`. `retry` with the other authorization: `AUTHORIZATION_MISMATCH`. Nothing in `route-low`, the first package unchanged |
+| AT-06 | An empty state directory, with an entry of that id in `sent/` or `rejected/` of either flow | `REPLAYED` |
+| AT-06 | Two `send` runs of one authorization at once | one accepted, one `REPLAYED`; one package |
+| AT-06 | `retry` of an authorization never sent | `NOT_SENT`; the spool is unchanged |
+| AT-06 | `max_attempts` 2: the first copy moved to `sent/`, `retry`, moved again, `retry` | the first `retry` accepted, the second `ATTEMPTS_EXHAUSTED` |
+| AT-06 | `retry` at now = `expires_at` | `EXPIRED` |
+| AT-06 | `retry` under a policy that no longer has the route or the issuer, or with a shorter `max_validity_seconds` | `ROUTE_NOT_PERMITTED`, `ISSUER_NOT_PERMITTED`, `VALIDITY_TOO_LONG` |
+| AT-06 | `retry` after a recipient key of the route was replaced or added, `promotable` was switched, the signing key in the appliance file was replaced, or the limit was lowered below the package | `PACKAGE_STALE`; nothing written |
+| AT-06 | The CDS moved the package to `rejected/`; then, after one `status`, with that entry removed | `retry`: `TRANSFER_FAILED` both times |
+| AT-07 | The first copy moved to `sent/`, then `retry` with a later `--now` | accepted, attempt 2; the same bytes, so the first run's `processed_at`; `status` `attempts` 2 |
+| AT-07 | The first copy moved to `sent/`; `status`; that entry removed; `status`; `retry` | `CDS_SUBMITTED` both times, never another word for it; the `retry` accepted with the same bytes |
+| AT-07 | `retry` while the package is pending | `ALREADY_PENDING`; the spool is unchanged and no attempt counted |
+| AT-07 | Two `retry` runs at once after the first copy moved to `sent/`, `max_attempts` 3 | one accepted, one `ALREADY_PENDING` |
+| AT-07 | `send` killed at `recorded` | `status` `UNKNOWN`, `attempts` 1; `send` again: `REPLAYED`; `retry` with a later `--now`: accepted, attempt 2, one package with the first run's `processed_at` |
+| AT-07 | `send` killed at `written` | `retry`: `ALREADY_PENDING`; after the move to `sent/`, accepted with the same bytes |
+| AT-07 | `retry` killed at `recorded`, `max_attempts` 3 | the next `retry` is accepted as attempt 3; the one after it is `ATTEMPTS_EXHAUSTED` |
+| AT-07 | Through `clapet-sim`: a lost copy retried; and a released copy taken away, `clapet-sim` started again, then `retry` | the egress spool receives the same bytes |
+| AT-08 | A validly signed authorization whose route is neither `HIGH` nor `LOW`; a route changed after signing | `BAD_VALUE`, `BAD_SIGNATURE`; nothing in either flow |
+| AT-08 | A policy with only `LOW` given a HIGH authorization, and the reverse; a route released for another issuer only | `ROUTE_NOT_PERMITTED`, `ISSUER_NOT_PERMITTED` |
+| AT-08 | HIGH accepted; LOW accepted with `promotable` `true` and `false` | each only in its own flow, with the `recipients` and stanza count of section 10.5 |
+| AT-08 | No `recipient-high` key: a HIGH authorization, and a LOW one with `promotable` `true` | `NO_RECIPIENT`; a LOW one with `promotable` `false` is accepted |
+| AT-08 | One public key as both a `recipient-high` and a `recipient-low` entry | `CONFIG_INVALID` |
+| AT-08 | A policy with `promotable` under `HIGH`, a third route, an unknown member, a repeated member, or a member missing | `POLICY_INVALID`; nothing in either flow |
+| AT-10 | `route-high` absent, a regular file, a symbolic link to `route-low`, or a link to another directory; a HIGH authorization | `FLOW_UNAVAILABLE`; no flow directory created, nothing created in `route-low` or behind the link; after the restore the same `send` is accepted, once, in `route-high` |
+| AT-10 | The same, then a good LOW transfer while `route-high` is still unavailable | `route-low` holds only the LOW package |
+| AT-10 | `retry` while `route-high` is unavailable | `FLOW_UNAVAILABLE`; `attempts` unchanged; accepted after the restore |
+| AT-10 | `route-low` unavailable, a LOW authorization with `promotable` `true` | `FLOW_UNAVAILABLE`; nothing in `route-high` |
+| AT-22 | Content that is an executable script which would create a marker file, bytes like a program, a package, an authorization, a policy file, an archive naming `../` paths, or random bytes | accepted as bytes: the route and id are those of `--authorization`; no marker; nothing else changes |
+| AT-22 | A name holding shell syntax that would create a marker | accepted; no marker |
+| AT-22 | `--item` empty, holding `/` (also a path to the signing key), starting `.` or ending `.tmp` | `BAD_NAME` |
+| AT-22 | An entry that is a symbolic link (to the signing key, or to a file elsewhere), a directory or a named pipe | `NOT_REGULAR`; nothing written |
+| AT-26 | A payload byte changed; a byte appended; a key that is not trusted; a trusted key of another appliance than `issuer`; now = `expires_at`; now = `issued_at` − 1 | `BAD_SIGNATURE`, `MALFORMED`, `UNTRUSTED_KEY`, `ISSUER_MISMATCH`, `EXPIRED`, `NOT_YET_VALID`; nothing in either flow; `status` lists nothing; the good authorization is then accepted |
+| AT-26 | A validity one second longer than `max_validity_seconds`, and one exactly as long | `VALIDITY_TOO_LONG`; accepted |
+| AT-26 | With a limit below the ceiling and over 65536: a file one byte over it, one exactly as long, and one 65536 bytes shorter | `CONTENT_OVER_LIMIT`, `PACKAGE_OVER_LIMIT`, accepted; nothing written for the first two |
+| AT-26 | An empty file; a name that is not there | `CONTENT_EMPTY`, `NO_INPUT` |
+| AT-26 | A `production` appliance, without and with `--now` | `TEST_POLICY_REFUSED`, `TEST_CLOCK_REFUSED` |
+
+## 11. What these tests do not show
 
 - Programs under test run as the same user as the judge. This is not a
   sandbox, and how the gate learns a test's result is open (D-32).
@@ -1330,4 +1741,30 @@ reach it only as something HIGH-DROP serves.
 - AT-01 is shown without a QR symbol.
 - Self-tests show what a test catches only for the fakes they have. A fake can
   share its test's mistake, so check programs and test hooks need review.
+- SOURCE: **no test opens a package.** The judge may use only the standard
+  library, which offers no ChaCha20-Poly1305 under a key of the caller's. So the
+  keys a package is
+  encrypted to are judged only by the number of stanzas in its header, and the
+  sealed contents (the authorization, the content digest and the content) not at
+  all. A SOURCE that encrypts a HIGH package to other keys of the same number,
+  LOW keys included, or that seals other bytes, can pass every row. T-050's own
+  tests and review carry this (requests/T-006.md, "Needed from the owner").
+- SOURCE: its memory of used ids is its state directory. One that loses it takes
+  an unexpired authorization again if the spool shows nothing of the id, and
+  another SOURCE appliance takes it too.
+- SOURCE: the rows look at the spool after a run, so a file created and removed
+  during one is seen only by a test that watches the directory. A crash point is
+  the program's word. Nothing here shows what survives a power failure, an
+  adapter refusal or a fault after the record, a failing or full disk, or a
+  file that changes while it is read.
+- AT-22 shows that nothing was executed only in the ways its cases would show.
+- SOURCE's audit events (record 9) and submission records (record 5) are not
+  observed.
+- No row of section 10.10 asks for the following, as far as reading shows:
+  `TEST_HOOK_REFUSED` and the `UNAVAILABLE` codes of the directories;
+  `CONFIG_INVALID` for anything but a key in both recipient levels; `NO_RECIPIENT`
+  for a missing `recipient-low` key; `PACKAGE_STALE` for another `source`; the
+  size limits on the authorization and policy files; the `UNKNOWN` state after
+  anything but a kill; that `status` ignores a linked flow directory; and the
+  search of `--state`, `HOME` and `TMPDIR` for content in clear.
 - No coverage or mutation score comes from these tests (D-28, D-29).
