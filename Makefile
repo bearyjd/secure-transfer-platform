@@ -4,12 +4,14 @@
 # with networking disabled. The host needs only make, git, python3 and podman
 # (or docker). Two steps use the network, before any check runs, and both are
 # verified: building the image (base pinned by digest, tools checked against
-# the Go checksum database) and downloading modules listed in go.sum.
+# the Go checksum database) and downloading modules listed in go.sum
+# (verify-red also downloads those of the base's go.sum).
 #
 #   make verify                       format, vet, lint, vulnerability scan, tests
 #   make verify-acceptance IDS="AT-01 AT-02"
 #   make verify-repeat BASE=origin/main
 #   make verify-judged BASE=origin/main IDS="AT-01 AT-02"
+#   make verify-red BASE=origin/main  new tests fail on base and pass on the branch
 #   make dev-shell                    a shell inside the image
 #   make dev-image-refresh            rebuild the image, new vulnerability snapshot
 #   make gate-selftest                every gate self-test fixture gets its verdict
@@ -116,6 +118,35 @@ verify-judged: dev-deps
 	python3 -I scripts/export-base-tests.py "$$fork" "$$snap" || exit 1; \
 	$(DEV_ID) $(DEV_CHECK) -v "$$snap:/judged-base:ro,z" "$$id" \
 		make verify-judged IDS='$(IDS)' BASEDIR=/judged-base
+
+# Red first: every Go test the change adds (HEAD, compared with where it left
+# BASE) must pass on the branch, and fail on base: base's code with the
+# branch's test code (tools/verifyred). Both trees are taken here, where git
+# is, from commits, so uncommitted changes fail the target. They are piped into
+# the containers, which hold them on their own tmpfs: nothing is written on the
+# host. Base's modules are downloaded first, from base's go.sum; no code from
+# the change runs there. The two sides run in separate containers, without a
+# network, and both run even when the first fails.
+verify-red: dev-deps
+	@test -n "$(BASE)" || { echo "verify-red: BASE is required"; exit 1; }; \
+	dirty=$$(git status --porcelain --untracked-files=normal) || exit 1; \
+	if [ -n "$$dirty" ]; then echo "verify-red: uncommitted changes; verify-red judges commits:"; echo "$$dirty"; exit 1; fi; \
+	fork=$$(git merge-base "$(BASE)" HEAD) || { echo "verify-red: no merge base of '$(BASE)' and HEAD"; exit 1; }; \
+	head=$$(git rev-parse --verify 'HEAD^{commit}') || exit 1; \
+	$(DEV_ID) \
+	python3 -I scripts/export-tree.py "fork=$$fork" | \
+		$(ENGINE) run --rm -i $(DEV_USER) -v "$(DEV_CACHE)/mod:/go/pkg/mod:z" $(DEV_SCRATCH) "$$id" \
+		bash -euc 'mkdir /cache/red; tar -x -C /cache/red -f -; test -f /cache/red/complete; cd /cache/red/fork; if [ -s go.sum ]; then go mod download -x; fi' || \
+		{ echo "verify-red: cannot download base's modules"; exit 1; }; \
+	failed=0; \
+	for side in branch base; do \
+		python3 -I scripts/export-tree.py "fork=$$fork" "head=$$head" | \
+			$(DEV_CHECK) -i "$$id" \
+			bash -euc 'mkdir /cache/red; tar -x -C /cache/red -f -; test -f /cache/red/complete; exec make verify-red SIDE="$$0" FORKDIR=/cache/red/fork HEADDIR=/cache/red/head' "$$side" || \
+			failed=1; \
+	done; \
+	if [ "$$failed" -ne 0 ]; then echo "verify-red: FAIL"; exit 1; fi; \
+	echo "verify-red: PASS"
 
 dev-check-host:
 	@test -n "$(ENGINE)" || { echo "need podman or docker"; exit 1; }
@@ -247,6 +278,14 @@ verify-judged: in-image
 	python3 -I scripts/check-readonly-mounts.py "$(BASEDIR)" || exit 1; \
 	go run ./tools/rulecheck judged -base "$(BASEDIR)" $(IDS)
 
+# One side of verify-red. FORKDIR and HEADDIR are the trees the host piped in;
+# the tool copies what it runs into a directory of its own before any code from
+# the change runs.
+verify-red: in-image
+	@case "$(SIDE)" in branch|base) ;; *) echo "verify-red: SIDE must be branch or base, not '$(SIDE)'"; exit 1;; esac; \
+	test -d "$(FORKDIR)" && test -d "$(HEADDIR)" || { echo "verify-red: FORKDIR '$(FORKDIR)' and HEADDIR '$(HEADDIR)' must be directories"; exit 1; }; \
+	go run ./tools/verifyred -side '$(SIDE)' -fork "$(FORKDIR)" -head "$(HEADDIR)" -work /cache/verify-red
+
 gate-selftest:
 	@echo "gate-selftest runs on the host: it needs git and the container engine"; exit 1
 
@@ -254,4 +293,4 @@ gate-selftest:
 
 endif
 
-.PHONY: verify verify-acceptance verify-repeat verify-judged
+.PHONY: verify verify-acceptance verify-repeat verify-judged verify-red
