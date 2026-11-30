@@ -605,3 +605,155 @@ func TestACallThatOnlyMadeTheFuzzedFunctionDoesNotCount(t *testing.T) {
 		t.Fatalf("passed %v, without a target: %q, want %q\n%s", passed, got, want, out)
 	}
 }
+
+// shapeSources declares functions each reached through one way of writing the
+// fuzzed function, or what makes it. Those named Miss... are not run for the
+// inputs.
+const shapeSources = `package s
+
+func HitMethodValue(b []byte)  {}
+func HitElement(b []byte)      {}
+func HitSliced(b []byte)       {}
+func HitPointed(b []byte)      {}
+func HitBoxed(b []byte)        {}
+func HitGenericValue(b []byte) {}
+func HitGenericPair(b []byte)  {}
+func HitGenericMade(b []byte)  {}
+func HitGenericTwo(b []byte)   {}
+func HitFirstOfTwo(b []byte)   {}
+func HitSecondOfTwo(b []byte)  {}
+func HitKeyed(b []byte)        {}
+func HitHandedBack(b []byte)   {}
+
+func MissIndex(b []byte) int     { return 0 }
+func MissByPair(b []byte)        {}
+func MissByNumbers(b []byte)     {}
+func MissByGenericMaker(b []byte) {}
+`
+
+const shapeTests = `package s
+
+import "testing"
+
+type callback = func(*testing.T, []byte)
+
+type harness struct{}
+
+func (harness) check(t *testing.T, b []byte) { HitMethodValue(b) }
+
+func value[T any](t *testing.T, b []byte) { HitGenericValue(b) }
+
+func pair[T, U any](t *testing.T, b []byte) { HitGenericPair(b) }
+
+func made[T any]() callback {
+	MissByGenericMaker(nil)
+	return func(t *testing.T, b []byte) { HitGenericMade(b) }
+}
+
+func madeOfTwo[T, U any]() callback {
+	return func(t *testing.T, b []byte) { HitGenericTwo(b) }
+}
+
+func two() (callback, callback) {
+	MissByPair(nil)
+	return func(t *testing.T, b []byte) { HitFirstOfTwo(b) },
+		func(t *testing.T, b []byte) { HitSecondOfTwo(b) }
+}
+
+func numbers(func([]byte)) (int, int) { return 0, 0 }
+
+func FuzzMethodValue(f *testing.F) { f.Fuzz(harness{}.check) }
+
+func FuzzElement(f *testing.F) {
+	list := []callback{func(t *testing.T, b []byte) { HitElement(b) }}
+	f.Fuzz(list[MissIndex(nil)])
+}
+
+func FuzzSliced(f *testing.F) {
+	list := []callback{func(t *testing.T, b []byte) { HitSliced(b) }}
+	rest := list[0:]
+	f.Fuzz(rest[0])
+}
+
+func FuzzPointed(f *testing.F) {
+	check := callback(func(t *testing.T, b []byte) { HitPointed(b) })
+	f.Fuzz(*&check)
+}
+
+func FuzzBoxed(f *testing.F) {
+	f.Fuzz(any(func(t *testing.T, b []byte) { HitBoxed(b) }).(callback))
+}
+
+func FuzzGenericValue(f *testing.F) { f.Fuzz(value[int]) }
+func FuzzGenericPair(f *testing.F)  { f.Fuzz(pair[int, string]) }
+func FuzzGenericMade(f *testing.F)  { f.Fuzz(made[int]()) }
+func FuzzGenericTwo(f *testing.F)   { f.Fuzz(madeOfTwo[int, string]()) }
+
+func FuzzTwoResults(f *testing.F) {
+	first, second := two()
+	one, other := numbers(MissByNumbers)
+	f.Fuzz(func(t *testing.T, b []byte) {
+		first(t, b)
+		second(t, b)
+		_, _ = one, other
+	})
+}
+
+func keyed(m map[string]func([]byte)) callback {
+	return func(t *testing.T, b []byte) { m["a"](b) }
+}
+
+func FuzzKeyed(f *testing.F) {
+	f.Fuzz(keyed(map[string]func([]byte){"a": func(b []byte) { HitKeyed(b) }}))
+}
+
+func back(c callback) callback { return c }
+
+func FuzzHandedBack(f *testing.F) {
+	f.Fuzz(back(func(t *testing.T, b []byte) { HitHandedBack(b) }))
+}
+`
+
+func TestTheFuzzedFunctionIsFollowedHoweverItIsWritten(t *testing.T) {
+	head := module(t, map[string]string{"s/s.go": shapeSources, "s/s_test.go": shapeTests})
+	out, passed := judged(t, module(t, nil), head)
+	want := []string{"MissByGenericMaker", "MissByNumbers", "MissByPair", "MissIndex"}
+	if got := findings(out); passed || !slices.Equal(got, want) {
+		t.Fatalf("passed %v, without a target: %q, want %q\n%s", passed, got, want, out)
+	}
+}
+
+// What gives or makes a function may name itself. The check ends, and counts
+// nothing for it.
+func TestFollowingTheFuzzedFunctionEnds(t *testing.T) {
+	head := module(t, map[string]string{
+		"c/c.go": "package c\n\nfunc MissUncalled(b []byte) {}\n",
+		"c/c_test.go": `package c
+
+import "testing"
+
+type callback = func(*testing.T, []byte)
+
+var one, other callback
+
+func init() { one = other; other = one }
+
+func again() callback { return again() }
+
+func FuzzCycles(f *testing.F) {
+	var list []callback
+	list = append(list, list...)
+	var build func() callback
+	build = func() callback { return build() }
+	f.Fuzz(one)
+	f.Fuzz(again())
+	f.Fuzz(list[0])
+	f.Fuzz(build())
+}
+`,
+	})
+	out, passed := judged(t, module(t, nil), head)
+	if got := findings(out); passed || !slices.Equal(got, []string{"MissUncalled"}) {
+		t.Fatalf("passed %v, findings %q:\n%s", passed, got, out)
+	}
+}
