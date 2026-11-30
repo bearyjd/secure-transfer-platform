@@ -1651,8 +1651,8 @@ How it is installed and protected is not part of this interface.
 
 D-07 is provisional: a watched directory fed with synthetic files. A writer
 creates a file there under a temporary name (starting `.` or ending `.tmp`) and
-renames it when it is complete. An `--item` **may be taken** only if it is not
-empty, holds no `/`, does not start with `.` and does not end with `.tmp`.
+renames it when it is complete. An `--item` **may be taken** only if the name is
+not empty, holds no `/`, does not start with `.` and does not end with `.tmp`.
 
 Of the directory, SOURCE reads that one entry and no other. It does not follow a
 symbolic link,
@@ -1696,7 +1696,8 @@ another authorization with that id.
 A package is longer than its content. A file of at most the configured limit −
 65536 bytes passes step 15; one as long as the limit cannot. Which files between
 the two pass depends on the package's own length, and no test expects either
-outcome of them.
+outcome of them. A package that cannot be made because a part of it would pass
+the parser ceiling, which `Encrypt` refuses, is over the limit too.
 
 **The package** is record 4 (PROTOCOL.md), built so **(cryptographic: needs a
 person)**:
@@ -1842,9 +1843,8 @@ After steps 1, 6 and 7 of section 10.2, one element for each transfer
 Only the recorded route's flow directory is looked at, and one that is not
 itself a directory shows nothing. `status` **records durably** what it sees
 there: `rejected/<id>.pkg` as a failure, a regular `sent/<id>.pkg` as
-`CDS_SUBMITTED`. So a later run reports it, or refuses a retry, after the entry is
-gone
-(CDS-INTEGRATION.md, rules 2 and 3). No other command records these two.
+`CDS_SUBMITTED`. So a later run reports it, or refuses a retry, after the entry
+is gone (CDS-INTEGRATION.md, rules 2 and 3). No other command records these two.
 `status` changes nothing else, and nothing in the spool.
 
 Exit status 0, exactly the member `transfers`: an array, sorted by
@@ -2034,12 +2034,12 @@ and a `max_validity_seconds` that covers the authorization.
   share its test's mistake, so check programs and test hooks need review.
 - SOURCE: **no test opens a package.** The judge may use only the standard
   library, which offers no ChaCha20-Poly1305 under a key of the caller's. So the
-  keys a package is
-  encrypted to are judged only by the number of stanzas in its header, and the
-  sealed contents (the authorization, the content digest and the content) not at
-  all. A SOURCE that encrypts a HIGH package to other keys of the same number,
-  LOW keys included, or that seals other bytes, can pass every row. T-050's own
-  tests and review carry this (requests/T-006.md, "Needed from the owner").
+  keys a package is encrypted to are judged only by the number of stanzas in its
+  header, and the sealed contents (the authorization, the content digest and the
+  content) not at all. A SOURCE that encrypts a HIGH package to other keys of
+  the same number, LOW keys included, or that seals other bytes, can pass every
+  row. T-050's own tests and review carry this (requests/T-006.md, "Needed from
+  the owner").
 - SOURCE: its memory of used ids is its state directory. One that loses it takes
   an unexpired authorization again if the spool shows nothing of the id, and
   another SOURCE appliance takes it too.
