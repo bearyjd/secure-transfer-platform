@@ -1,0 +1,302 @@
+package main
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+)
+
+// This file reads source only: which exported functions a tree declares, which
+// of them the change added or changed, and what the fork's fuzz targets named.
+
+// funcKey names a function of a tree: its directory, the name of its
+// receiver's type ("" for a function or a variable) and its name.
+type funcKey struct{ dir, recv, name string }
+
+func (k funcKey) full() string {
+	if k.recv == "" {
+		return k.name
+	}
+	return k.recv + "." + k.name
+}
+
+// exported is one declaration that an exported name makes callable, or may: a
+// function or method with something to take, or a package variable.
+type exported struct {
+	funcKey
+	file string
+	line int
+	// text is the declaration's code, comments and layout apart.
+	text string
+	// takes is whether the declaration, as written, shows that it can be
+	// given input. It decides for a file that cannot be type-checked.
+	takes bool
+}
+
+// codeText is the code between two offsets of a file with comments and layout
+// left out: two texts are equal only if the compiler reads the same tokens.
+func codeText(src []byte, from, to int) string {
+	file := token.NewFileSet().AddFile("", -1, to-from)
+	var s scanner.Scanner
+	s.Init(file, src[from:to], nil, 0)
+	var parts []string
+	semicolon := false
+	for {
+		_, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return strings.Join(parts, "\x00")
+		}
+		if tok == token.SEMICOLON {
+			semicolon = true
+			continue
+		}
+		// A semicolon before a closing bracket, written or implied by the
+		// end of a line, changes nothing.
+		if semicolon && tok != token.RBRACE && tok != token.RPAREN {
+			parts = append(parts, ";")
+		}
+		semicolon = false
+		if lit == "" {
+			lit = tok.String()
+		}
+		parts = append(parts, lit)
+	}
+}
+
+// receiverName is the name of the type a method's receiver is written as.
+func receiverName(e ast.Expr) string {
+	switch t := e.(type) {
+	case *ast.Ident:
+		return t.Name
+	case *ast.StarExpr:
+		return receiverName(t.X)
+	case *ast.ParenExpr:
+		return receiverName(t.X)
+	case *ast.IndexExpr:
+		return receiverName(t.X)
+	case *ast.IndexListExpr:
+		return receiverName(t.X)
+	}
+	return ""
+}
+
+// namesRejection reports whether a list of results, as written, names an error
+// or a boolean.
+func namesRejection(results *ast.FieldList) bool {
+	if results == nil {
+		return false
+	}
+	return slices.ContainsFunc(results.List, func(f *ast.Field) bool {
+		id, ok := f.Type.(*ast.Ident)
+		return ok && (id.Name == "error" || id.Name == "bool")
+	})
+}
+
+// declarations lists the exported declarations of one file.
+func declarations(rel string, src []byte) ([]exported, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, rel, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	// Positions in the file itself, whatever a line directive says.
+	offset := func(p token.Pos) int { return fset.PositionFor(p, false).Offset }
+	line := func(p token.Pos) int { return fset.PositionFor(p, false).Line }
+	var found []exported
+	add := func(recv string, name *ast.Ident, node ast.Node, takes bool) {
+		found = append(found, exported{
+			funcKey: funcKey{dir: path.Dir(rel), recv: recv, name: name.Name},
+			file:    rel,
+			line:    line(name.Pos()),
+			text:    codeText(src, offset(node.Pos()), offset(node.End())),
+			takes:   takes,
+		})
+	}
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			params := len(d.Type.Params.List) > 0
+			recv := ""
+			if d.Recv != nil && len(d.Recv.List) == 1 {
+				recv = receiverName(d.Recv.List[0].Type)
+			}
+			if !d.Name.IsExported() || (!params && d.Recv == nil) {
+				continue
+			}
+			add(recv, d.Name, d, params || namesRejection(d.Type.Results))
+		case *ast.GenDecl:
+			if d.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range d.Specs {
+				v, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				takes := false
+				if t, ok := v.Type.(*ast.FuncType); ok {
+					takes = len(t.Params.List) > 0
+				}
+				for _, value := range v.Values {
+					if lit, ok := value.(*ast.FuncLit); ok {
+						takes = takes || len(lit.Type.Params.List) > 0
+					}
+				}
+				for _, name := range v.Names {
+					if name.IsExported() {
+						add("", name, v, takes)
+					}
+				}
+			}
+		}
+	}
+	return found, nil
+}
+
+// testFiles is the test files of one directory that the go command reads as
+// the module's, by name.
+func (t tree) testFiles(dir string) map[string]string {
+	found := map[string]string{}
+	for name, f := range t.files {
+		if path.Dir(name) == dir && f.outside == "" && strings.HasSuffix(name, "_test.go") {
+			found[name] = string(f.src)
+		}
+	}
+	return found
+}
+
+// fuzzNames is every name that the fuzz targets of a directory call or hand
+// on, in their own bodies or in what they reach in the directory's test files.
+// It goes by names alone, so it can only name more than they truly call.
+func fuzzNames(files map[string]string) map[string]bool {
+	declared := map[string][]ast.Node{}
+	var targets []ast.Node
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		f, err := parser.ParseFile(token.NewFileSet(), name, files[name], parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				declared[d.Name.Name] = append(declared[d.Name.Name], d)
+				if d.Recv == nil && isTestName(d.Name.Name, "Fuzz") {
+					targets = append(targets, d)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if v, ok := spec.(*ast.ValueSpec); ok {
+						for _, n := range v.Names {
+							declared[n.Name] = append(declared[n.Name], v)
+						}
+					}
+				}
+			}
+		}
+	}
+	names := map[string]bool{}
+	seen := map[ast.Node]bool{}
+	for len(targets) > 0 {
+		node := targets[0]
+		targets = targets[1:]
+		if seen[node] {
+			continue
+		}
+		seen[node] = true
+		ast.Inspect(node, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				targets = append(targets, declared[id.Name]...)
+			}
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			for _, e := range append([]ast.Expr{call.Fun}, call.Args...) {
+				for {
+					if i, ok := e.(*ast.IndexExpr); ok {
+						e = i.X
+					} else if i, ok := e.(*ast.IndexListExpr); ok {
+						e = i.X
+					} else if p, ok := e.(*ast.ParenExpr); ok {
+						e = p.X
+					} else {
+						break
+					}
+				}
+				switch e := e.(type) {
+				case *ast.Ident:
+					names[e.Name] = true
+				case *ast.SelectorExpr:
+					names[e.Sel.Name] = true
+				}
+			}
+			return true
+		})
+	}
+	return names
+}
+
+// toCheck is the exported declarations of the change's tree that have to be
+// called by a fuzz target if they take outside input: those the fork did not
+// have with the same code, and those a fuzz target of the fork called, in a
+// directory whose test files the change changed.
+func toCheck(fork, head tree) (required []exported, unparsed []finding) {
+	before := map[funcKey]map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(fork.files)) {
+		f := fork.files[name]
+		if f.outside != "" || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		// A file of the fork that does not parse leaves its functions out,
+		// so the change's are all new: more is asked, not less.
+		decls, err := declarations(name, f.src)
+		if err != nil {
+			continue
+		}
+		for _, d := range decls {
+			if before[d.funcKey] == nil {
+				before[d.funcKey] = map[string]bool{}
+			}
+			before[d.funcKey][d.text] = true
+		}
+	}
+	lost := map[string]map[string]bool{}
+	fuzzedBefore := func(dir string) map[string]bool {
+		if names, ok := lost[dir]; ok {
+			return names
+		}
+		var names map[string]bool
+		if was := fork.testFiles(dir); !maps.Equal(was, head.testFiles(dir)) {
+			names = fuzzNames(was)
+		}
+		lost[dir] = names
+		return names
+	}
+	for _, name := range slices.Sorted(maps.Keys(head.files)) {
+		f := head.files[name]
+		if f.outside != "" || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		decls, err := declarations(name, f.src)
+		if err != nil {
+			if was, ok := fork.files[name]; !ok || string(was.src) != string(f.src) {
+				unparsed = append(unparsed, finding{file: name, line: 1, rule: "fuzz-required-unjudged",
+					msg: "the file does not parse, so its exported functions cannot be listed"})
+			}
+			continue
+		}
+		for _, d := range decls {
+			was := before[d.funcKey]
+			if was[d.text] && !fuzzedBefore(d.dir)[d.name] {
+				continue
+			}
+			required = append(required, d)
+		}
+	}
+	return required, unparsed
+}

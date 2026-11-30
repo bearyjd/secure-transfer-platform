@@ -29,4 +29,7 @@ make verify-acceptance IDS="$ids"
 echo "== repeat changed tests to catch flakes"
 make verify-repeat BASE="$base"
 
+echo "== quality: changed lines of Go run by tests (D-28), fuzz targets for exported functions that take input"
+make verify-quality BASE="$base"
+
 echo "gate: PASS $task"
