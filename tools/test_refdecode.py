@@ -17,11 +17,13 @@ import json
 import os
 import pathlib
 import random
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from typing import NamedTuple
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -66,6 +68,24 @@ class Cbor(Codes):
                      "1c" + "00" * 16, "3d" + "00" * 32, "1e" + "00" * 64):
             with self.subTest(text):
                 self.rejects("MALFORMED", r.decode_item, hx(text))
+
+    def test_reserved_and_misplaced_additional_information(self):
+        # RFC 8949 section 3: 28 to 30 are reserved on every major type, 31 has
+        # no meaning on integers and tags, and a break may not stand alone. None
+        # of it is well formed, whatever follows.
+        initial = [major << 5 | info for major in range(8) for info in (28, 29, 30)]
+        initial += [major << 5 | 31 for major in (0, 1, 6, 7)]
+        self.assertTrue({0x1f, 0x3f, 0xdf, 0xff} <= set(initial))
+        # Read as indefinite-length items, these would only be non-canonical.
+        for text in ("1fff", "3fff", "dfff00ff"):
+            with self.subTest(text):
+                self.rejects("MALFORMED", r.decode_item, hx(text))
+        for first in initial:
+            for rest in ("", "ff", "00", "00ff", "0000ff", "ffff", "00" * 16):
+                for before in ("", "81"):
+                    text = before + f"{first:02x}" + rest
+                    with self.subTest(text):
+                        self.rejects("MALFORMED", r.decode_item, hx(text))
 
     def test_non_canonical(self):
         for text in ("1800", "1817", "1900ff", "1a0000ffff", "1b00000000ffffffff", "3800", "5800", "780161",
@@ -251,6 +271,11 @@ class Diag(unittest.TestCase):
                 self.assertRaises(r.BadFile, r.parse_diag, text)
         for value in (None, 1, [], b"1"):
             self.assertRaises(r.BadFile, r.parse_diag, value)
+
+    def test_a_mark_that_opens_nothing_is_not_an_item(self):
+        for text in (")", "]", "}", ":", ",", "(", ")}", ":}", ",}", "(}", "]}", "[)}]", "18(,})"):
+            with self.subTest(text):
+                self.assertRaises(r.BadFile, r.parse_diag, text)
 
     def test_round_trip_and_random_text(self):
         rng = random.Random(3)
@@ -669,6 +694,14 @@ class Signed(Codes):
         long_form = hx("a2180127" "0450") + kid
         self.no("ENVELOPE", self.source.sign(self.manifest(), protected=long_form))
 
+    def test_only_tag_18_is_a_signed_record(self):
+        good = self.source.sign(self.manifest()).value
+        for number in (0, 17, 19):
+            for value in (Tag(number, good), Tag(number, [bytes(1100), Map(()), b"", bytes(64)])):
+                with self.subTest(number=number):
+                    self.rejects("ENVELOPE", r.verify_signed, value, 3, self.trust)
+                    self.rejects("ENVELOPE", r.embedded_signed(3), value, self.trust)
+
     def test_trust_and_signature(self):
         self.no("UNTRUSTED_KEY", self.rogue.sign(self.manifest()))
         self.no("UNTRUSTED_KEY", self.control.sign(self.manifest()))
@@ -815,6 +848,513 @@ class Signed(Codes):
         self.assertIn("P7: the promoter", str(caught.exception))
 
 
+# ---------------------------------------------------------------- every record, from PROTOCOL.md
+# What follows is PROTOCOL.md written out a second time, as tables: which key
+# purposes sign which record, and every field of every record and entry. None
+# of it is read from the decoder.
+
+# "Purposes and algorithms", section 10.
+ALG_OF = {"authorization-signing": "ed25519", "manifest-signing": "ed25519",
+          "receipt-signing-high": "ed25519", "receipt-signing-low": "ed25519",
+          "promotion-signing": "ed25519", "recipient-high": "x25519", "recipient-low": "x25519"}
+
+# "The records": each signed record, and the key purposes that sign it.
+SIGNED_BY = {1: ("authorization-signing",), 3: ("manifest-signing",),
+             7: ("receipt-signing-high", "receipt-signing-low"), 8: ("promotion-signing",)}
+
+
+def event_names():
+    """The names in audit-event.cddl, which section 9 refers to."""
+    schema = (HERE.parent / "schemas/audit-event.cddl").read_text()
+    block = re.search(r'^event = ((?:"[A-Z_]+"\s*/\s*)*"[A-Z_]+")', schema, re.MULTILINE).group(1)
+    return tuple(re.findall(r'"([A-Z_]+)"', block))
+
+
+ROUTES = ("HIGH", "LOW")
+FLOWS = ("route-high", "route-low")
+STATUSES = ("CDS_SUBMITTED", "TRANSFER_FAILED")
+GATEWAY_OUTCOMES = ("GATEWAY_RECEIVED", "WRONG_ROUTE", "DUPLICATE", "QUARANTINED")
+INGESTS = ("DIRECT", "PROMOTED")
+COLLECTION_OUTCOMES = ("COLLECTED", "DUPLICATE", "QUARANTINED")
+MODES = ("AUTOMATIC", "MANUAL", "SELECTIVE")
+EVIDENCE = ("LOCAL", "AUTHENTICATED")
+ROLE_NAMES = ("CONTROL", "SOURCE", "HIGH-GATEWAY", "LOW-GATEWAY", "HIGH-DROP", "LOW-DROP")
+ENVIRONMENTS = ("development", "test", "production")
+ALGS = ("ed25519", "x25519")
+EVERY_NAME = frozenset(
+    ROUTES + FLOWS + STATUSES + GATEWAY_OUTCOMES + INGESTS + COLLECTION_OUTCOMES + MODES
+    + EVIDENCE + ROLE_NAMES + ENVIRONMENTS + ALGS + tuple(ALG_OF) + event_names())
+
+# One or more values of every CBOR type the profile has.
+ONE_OF_EACH = (0, 1, -1, b"x", bytes(16), bytes(32), "x", "HIGH", [], [0], Map(()), m({0: 0}),
+               Tag(18, 0))
+
+
+class Kind(NamedTuple):
+    cbor: type
+    good: tuple      # values the type allows
+    bad: tuple       # values of the same CBOR type that it does not
+    code: str = "BAD_VALUE"
+
+    def wrong(self):
+        """Every value the field must refuse."""
+        return self.bad + tuple(v for v in ONE_OF_EACH if type(v) is not self.cbor)
+
+
+def names(*allowed):
+    """An enumeration: exactly these, case and all."""
+    near = [n for a in allowed for n in (a.lower(), a.upper(), a.title(), a + " ", " " + a,
+                                         a + "\n", a[:-1], a + a[-1])]
+    other = sorted((EVERY_NAME | set(near) | {"", "DELIVERED"}) - set(allowed))
+    return Kind(str, allowed, tuple(other) + tuple(a.encode() for a in allowed)
+                + tuple([a] for a in allowed))
+
+
+def integers(low, high):
+    return Kind(int, (low, low + 1, high - 1, high),
+                (low - 1, high + 1, -1, -high - 1, 2**64 - 1, str(low), str(high)))
+
+
+def byte_strings(length, good):
+    return Kind(bytes, good, (b"", good[0][:length - 1], good[0] + b"\0", good[0] * 2,
+                              good[0].hex(), good[0].hex()[:length]))
+
+
+def texts(good, bad):
+    return Kind(str, good, bad + tuple(v.encode() for v in good[:2]))
+
+
+UUID7 = Kind(bytes,
+             # version 7 with any low nibble; variant 10 with any other bits
+             (TID, EID, EID[:6] + b"\x70" + EID[7:], EID[:6] + b"\x7f" + EID[7:],
+              EID[:8] + b"\x80" + EID[9:], EID[:8] + b"\xbf" + EID[9:]),
+             (b"", EID[:15], EID + b"\0", EID.hex(), bytes(16), b"\xff" * 16)
+             + tuple(EID[:6] + bytes([v]) + EID[7:] for v in (0x01, 0x41, 0x61, 0x6f, 0x80, 0xf1))
+             + tuple(EID[:8] + bytes([v]) + EID[9:] for v in (0x00, 0x3f, 0x7f, 0xc0, 0xff)))
+DIGEST = byte_strings(32, (D, bytes(32), b"\xff" * 32))
+KID = byte_strings(16, (D[:16], bytes(16)))
+PUBLIC_KEY = byte_strings(32, (D, bytes(32)))
+# 1 byte to the parser ceiling; the upper end is tested on its own.
+CONTENT = Kind(bytes, (b"x",), (b"", "x"))
+TIME = integers(0, 253402300799)
+SIZE = integers(1, TOP)
+SEQUENCE = integers(0, 2**53 - 1)
+ATTEMPT = integers(1, 16)
+APPLIANCE_ID = texts(
+    ("a", "z", "a0", "a-", "a--9", "a" * 32, "a" + "-9" * 15 + "z"),
+    ("", "A", "aA", "Source-01", "0a", "9", "-a", "_a", ".a", "a_b", "a.b", "a b", " a", "a ",
+     "a\n", "a\0", "é", "aé", "a/b", "a:b", "a" * 33, "a" * 64))
+OPERATOR_ID = texts(
+    ("a", "z", "0", "9", "0a", "a.b_c-d", "a.", "a_", "a-", "9..", "op-0042", "a" * 32,
+     "0" + "._-" * 10 + "z"),
+    ("", "A", "Z", "aA", "Op-1", "OP", ".", "_", "-", ".a", "_a", "-a", "a b", " a", "a ", "a\n",
+     "a\0", "é", "aé", "a/b", "a:b", "a@b", "a+b", "a" * 33, "0" * 33, "a" * 64))
+REASON_CODE = texts(
+    ("A", "Z", "A9", "A_", "A_9", "Z0__", "A" * 48),
+    ("", "a", "Aa", "9", "9A", "_", "_A", "-A", "A-B", "A.B", "A B", " A", "A ", "A\n", "A\0",
+     "É", "AÉ", "A" * 49, "A" * 96))
+TEXT_128 = texts(
+    ("a", " ", "~", "\xa0", "é", "a" * 128, "é" * 64, "\U0001f600" * 32),
+    ("", "a" * 129, "é" * 65, "é" * 64 + "a", "\0", "\x1f", "a\tb", "a\n", "\rb", "\x7f", "a\x80",
+     "\x85", "\x9f"))
+RECIPIENTS = Kind(list, (["HIGH"], ["LOW"], ["HIGH", "LOW"]),
+                  ([], [0], [[]], ["LOW", "HIGH"], ["HIGH", "HIGH"], ["LOW", "LOW"],
+                   ["HIGH", "LOW", "LOW"], ["HIGH", "HIGH", "LOW"], ["low"], ["High"], [b"LOW"],
+                   [b"HIGH", b"LOW"], [["LOW"]], ["MEDIUM"], ["HIGH", "MEDIUM"], ["LOW", 0]))
+# A field that holds a record fails as that record would: at step 8 for
+# provenance, and with ENVELOPE where a signed record belongs.
+PROVENANCE_FIELD = Kind(type(None), (), (), "WRONG_RECORD")
+SIGNED_FIELD = Kind(type(None), (), (), "ENVELOPE")
+PURPOSE = names(*ALG_OF)
+ALG = names(*ALGS)
+
+KEY_ENTRY = {1: PURPOSE, 2: ALG, 3: KID, 4: PUBLIC_KEY}
+TRUST_ENTRY = {1: APPLIANCE_ID, 2: PURPOSE, 3: ALG, 4: KID, 5: PUBLIC_KEY}
+
+
+def entry_lists(fields, most):
+    entry = trust_entry if len(fields) == 5 else key_entry
+    one = m(entry())
+    many = [m(entry(public=sha(bytes([i])))) for i in range(most + 1)]
+    return Kind(list, ([], [one], many[:1], many[:most]),
+                (many, [0], [""], [b""], [[]], [[one]], [Tag(18, one)], [one, 0]))
+
+
+class Field(NamedTuple):
+    kind: Kind
+    need: str = "required"  # or "optional", or "rule": a cross-field rule decides
+
+
+def maybe(kind):
+    return Field(kind, "optional")
+
+
+def by_rule(kind):
+    return Field(kind, "rule")
+
+
+# Sections 1 to 10 and 4a: record type -> key -> field.
+FIELDS = {
+    1: {2: Field(UUID7), 3: Field(APPLIANCE_ID), 4: Field(TIME), 5: Field(TIME),
+        6: Field(names(*ROUTES)), 7: Field(PROVENANCE_FIELD), 8: maybe(OPERATOR_ID)},
+    2: {2: Field(TEXT_128), 3: Field(TEXT_128), 4: Field(TIME), 5: Field(TEXT_128),
+        6: Field(TEXT_128)},
+    3: {2: Field(UUID7), 3: Field(APPLIANCE_ID), 4: Field(names(*ROUTES)), 5: Field(DIGEST),
+        6: Field(TIME), 7: Field(DIGEST), 8: Field(SIZE), 9: Field(RECIPIENTS)},
+    4: {2: Field(SIGNED_FIELD), 3: Field(CONTENT)},
+    5: {2: Field(UUID7), 3: Field(APPLIANCE_ID), 4: Field(names(*ROUTES)),
+        5: Field(names(*FLOWS)), 6: Field(DIGEST), 7: Field(SIZE), 8: Field(TIME),
+        9: Field(ATTEMPT), 10: Field(names(*STATUSES)), 11: maybe(REASON_CODE)},
+    6: {2: Field(UUID7), 3: Field(APPLIANCE_ID), 4: Field(names(*ROUTES)), 5: Field(DIGEST),
+        6: Field(SIZE), 7: Field(TIME), 8: Field(names(*GATEWAY_OUTCOMES)), 9: by_rule(DIGEST),
+        10: maybe(REASON_CODE)},
+    7: {2: Field(UUID7), 3: Field(APPLIANCE_ID), 4: Field(names(*ROUTES)),
+        5: Field(names(*INGESTS)), 6: Field(names(*ROUTES)), 7: Field(DIGEST), 8: Field(DIGEST),
+        9: Field(DIGEST), 10: Field(TIME), 11: Field(names(*COLLECTION_OUTCOMES)),
+        12: by_rule(DIGEST), 13: maybe(REASON_CODE)},
+    8: {2: Field(UUID7), 3: Field(APPLIANCE_ID), 4: Field(APPLIANCE_ID), 5: Field(names(*MODES)),
+        6: Field(TIME), 7: Field(DIGEST), 8: Field(DIGEST), 9: Field(DIGEST),
+        10: by_rule(OPERATOR_ID)},
+    9: {2: Field(UUID7), 3: Field(APPLIANCE_ID), 4: Field(SEQUENCE), 5: Field(TIME),
+        6: Field(names(*event_names())), 7: Field(names(*EVIDENCE)), 8: by_rule(UUID7),
+        9: by_rule(DIGEST), 10: maybe(REASON_CODE)},
+    10: {2: Field(APPLIANCE_ID), 3: Field(names(*ROLE_NAMES)), 4: Field(names(*ENVIRONMENTS)),
+         5: Field(SIZE), 6: Field(entry_lists(KEY_ENTRY, 16)),
+         7: Field(entry_lists(TRUST_ENTRY, 64)), 8: Field(TIME)},
+    11: {2: Field(SIGNED_FIELD), 3: Field(DIGEST), 4: Field(CONTENT)},
+}
+
+
+def good_changes(rtype, key):
+    """The changes to the base record, each giving field key an allowed value,
+    with whatever the record's rules then need of the other fields."""
+    values = FIELDS[rtype][key].kind.good
+    plain = [{key: v} for v in values]
+    last = 253402300799
+    with_rules = {
+        (1, 4): [{4: 0}, {4: 1}, {4: last - 1, 5: last}],
+        (1, 5): [{4: 0, 5: 1}, {5: last}],
+        (3, 4): [{4: "HIGH"}, {4: "LOW", 9: ["LOW"]}],
+        (3, 9): [{9: ["HIGH"]}, {4: "LOW", 9: ["LOW"]}, {4: "LOW", 9: ["HIGH", "LOW"]}],
+        (5, 4): [{4: "HIGH"}, {4: "LOW", 5: "route-low"}],
+        (5, 5): [{5: "route-high"}, {4: "LOW", 5: "route-low"}],
+        # The base has no reason, so either status may stand.
+        (6, 8): [{8: v, 9: D} for v in GATEWAY_OUTCOMES],
+        (7, 4): [{4: "HIGH"}, {4: "LOW", 6: "LOW"}],
+        (7, 6): [{6: "HIGH"}, {4: "LOW", 6: "LOW"}],
+        (7, 5): [{5: "DIRECT"}, {5: "PROMOTED", 6: "LOW", 12: D}],
+        (7, 12): [{12: v, 5: "PROMOTED", 6: "LOW"} for v in DIGEST.good],
+        (7, 13): [{13: v, 11: "QUARANTINED"} for v in REASON_CODE.good],
+        (8, 5): [{5: "AUTOMATIC"}, {5: "MANUAL", 10: "a"}, {5: "SELECTIVE"}],
+        (9, 6): [{6: v, 7: "AUTHENTICATED", 8: TID, 9: D} for v in event_names()],
+        (9, 7): [{7: "LOCAL"}, {7: "AUTHENTICATED", 8: TID, 9: D}],
+        (9, 9): [{9: v, 7: "AUTHENTICATED", 8: TID} for v in DIGEST.good],
+        (10, 3): [{3: v} for v in ROLE_NAMES],
+        (11, 3): [{3: sha(v), 4: v} for v in (b"x", b"y")],
+        (11, 4): [{4: v, 3: sha(v)} for v in (b"y", bytes(2000))],
+    }
+    return with_rules.get((rtype, key), plain)
+
+
+class EveryRecord(Codes):
+    """Every signer and every field, record by record."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        # One key. What it is trusted for is up to each test's trust list.
+        cls.signer = Signer(tmp.name, "a", "manifest-signing")
+
+    def trusted(self, appliance_id, purpose):
+        return self.signer.key._replace(appliance_id=appliance_id, purpose=purpose)
+
+    def signed(self, rtype, **fields):
+        return self.signer.sign(changed(self.base(rtype), **fields))
+
+    def base(self, rtype):
+        """A valid record with no optional field. Records 4 and 11 embed a
+        record signed by this class's key."""
+        if rtype == 4:
+            manifest = self.signer.sign({**self.base(3), 7: sha(b"x"), 8: 1})
+            return {0: 4, 1: 1, 2: manifest, 3: b"x"}
+        if rtype == 11:
+            return {0: 11, 1: 1, 2: self.signer.sign(self.base(1)), 3: sha(b"x"), 4: b"x"}
+        return {
+            1: lambda: {0: 1, 1: 1, 2: TID, 3: "control-01", 4: NOW, 5: NOW + 1, 6: "HIGH",
+                        7: m(provenance())},
+            2: provenance,
+            3: lambda: {0: 3, 1: 1, 2: TID, 3: "source-01", 4: "HIGH", 5: D, 6: NOW, 7: D, 8: 1,
+                        9: ["HIGH"]},
+            5: lambda: {**submission(), 10: "TRANSFER_FAILED"},
+            6: lambda: {0: 6, 1: 1, 2: TID, 3: "gateway-01", 4: "LOW", 5: D, 6: 1, 7: NOW,
+                        8: "QUARANTINED"},
+            7: lambda: {0: 7, 1: 1, 2: TID, 3: "high-drop-01", 4: "HIGH", 5: "DIRECT", 6: "HIGH",
+                        7: D, 8: D, 9: D, 10: NOW, 11: "COLLECTED"},
+            8: lambda: {0: 8, 1: 1, 2: TID, 3: "low-drop-01", 4: "high-drop-01", 5: "SELECTIVE",
+                        6: NOW, 7: D, 8: D, 9: D},
+            9: audit,
+            10: lambda: appliance(keys=[], trusted=[]),
+        }[rtype]()
+
+    def trust_for_embedded(self):
+        return (self.trusted("control-01", "authorization-signing"),
+                self.trusted("source-01", "manifest-signing"))
+
+    def check(self, rtype, fields):
+        return r.check_record(m(fields), rtype, self.trust_for_embedded())
+
+    def refused(self, code, rtype, fields):
+        self.rejects(code, r.check_record, m(fields), rtype, self.trust_for_embedded())
+
+    def test_the_tables_cover_every_record(self):
+        self.assertEqual(sorted(FIELDS), list(range(1, 12)))
+        self.assertEqual(len(event_names()), 25)
+        for rtype, fields in FIELDS.items():
+            with self.subTest(rtype):
+                self.assertEqual(sorted(fields), list(range(2, 2 + len(fields))))
+                # The base holds exactly the required fields, and is accepted.
+                base = self.base(rtype)
+                needed = {k for k, f in fields.items() if f.need == "required"}
+                self.assertEqual(set(base) - {0, 1}, needed)
+                self.assertEqual(set(self.check(rtype, base)), set(base))
+
+    def test_who_may_sign_what(self):
+        # A receipt is tried as each collection: its key's purpose must match.
+        variants = [(rtype, {}) for rtype in SIGNED_BY if rtype != 7]
+        variants += [(7, {}), (7, {4: "LOW", 6: "LOW"})]
+        for rtype, change in variants:
+            fields = {**self.base(rtype), **change}
+            data = r.encode(self.signer.sign(fields))
+            for purpose in ALG_OF:
+                trust = (self.trusted(fields[3], purpose),)
+                with self.subTest(record=rtype, purpose=purpose, change=change):
+                    if purpose not in SIGNED_BY[rtype]:
+                        self.rejects("UNTRUSTED_KEY", r.decode, data, rtype, trust)
+                    elif rtype == 7 and purpose != "receipt-signing-" + fields[4].lower():
+                        self.rejects("ISSUER_MISMATCH", r.decode, data, rtype, trust)
+                    else:
+                        self.assertEqual(r.decode(data, rtype, trust).fields[3], fields[3])
+
+    def test_who_may_sign_an_embedded_record(self):
+        for outer, inner in ((4, 3), (11, 1)):
+            item = self.base(outer)
+            data = r.encode(m(item))
+            issuer = self.base(inner)[3]
+            for purpose in ALG_OF:
+                trust = (self.trusted(issuer, purpose),)
+                with self.subTest(record=outer, purpose=purpose):
+                    if purpose in SIGNED_BY[inner]:
+                        r.decode(data, outer, trust)
+                    else:
+                        self.rejects("UNTRUSTED_KEY", r.decode, data, outer, trust)
+
+    def test_one_fitting_entry_counts_whatever_else_the_key_is_trusted_for(self):
+        for rtype, allowed in SIGNED_BY.items():
+            fields = self.base(rtype)
+            data = r.encode(self.signer.sign(fields))
+            others = tuple(self.trusted("other-01", p) for p in ALG_OF if p not in allowed)
+            with self.subTest(rtype):
+                self.rejects("UNTRUSTED_KEY", r.decode, data, rtype, others)
+                r.decode(data, rtype, others + (self.trusted(fields[3], allowed[0]),))
+
+    def test_every_signed_record_names_its_signers_appliance(self):
+        for rtype, allowed in SIGNED_BY.items():
+            data = r.encode(self.signed(rtype))
+            with self.subTest(rtype):
+                self.rejects("ISSUER_MISMATCH", r.decode, data, rtype,
+                             (self.trusted("other-01", allowed[0]),))
+
+    def test_every_field_takes_its_allowed_values(self):
+        for rtype, fields in FIELDS.items():
+            for key, field in fields.items():
+                # Embedded records have their own tests. A package's ciphertext
+                # is tied to the signed manifest: test_package and the ceiling
+                # test below.
+                if field.kind.code != "BAD_VALUE" or (rtype, key) == (4, 3):
+                    continue
+                changes = good_changes(rtype, key)
+                self.assertTrue(changes, (rtype, key))
+                for change in changes:
+                    record = {**self.base(rtype), **change}
+                    with self.subTest(record=rtype, key=key, value=str(change)[:120]):
+                        self.assertEqual(self.check(rtype, record)[key], self.expected(record[key]))
+
+    def expected(self, value):
+        """What the decoder returns for a field: entries become dicts."""
+        if type(value) is list and value and type(value[0]) is Map:
+            return [dict(v.pairs) for v in value]
+        return value
+
+    def test_every_field_refuses_every_other_value(self):
+        for rtype, fields in FIELDS.items():
+            base = self.base(rtype)
+            for key, field in fields.items():
+                for value in field.kind.wrong():
+                    with self.subTest(record=rtype, key=key, value=repr(value)[:120]):
+                        self.refused(field.kind.code, rtype, {**base, key: value})
+
+    def test_every_field_is_required_or_not(self):
+        for rtype, fields in FIELDS.items():
+            full = self.base(rtype)
+            for key, field in fields.items():
+                with self.subTest(record=rtype, key=key):
+                    if field.need == "required":
+                        self.refused("MISSING_FIELD", rtype,
+                                     {k: v for k, v in full.items() if k != key})
+                    else:
+                        # Absent from the base, which is accepted; and allowed in
+                        # a record whose rules ask for it or permit it.
+                        self.assertNotIn(key, self.check(rtype, full))
+                        for change in good_changes(rtype, key):
+                            self.assertIn(key, self.check(rtype, {**full, **change}))
+
+    def test_no_record_takes_another_key(self):
+        for rtype, fields in FIELDS.items():
+            base = self.base(rtype)
+            for key in (len(fields) + 2, len(fields) + 3, 23, 100, 2**64 - 1, -1, -2, "", "2",
+                        b"\x02"):
+                with self.subTest(record=rtype, key=key):
+                    self.refused("UNKNOWN_FIELD", rtype, {**base, key: 0})
+
+    def test_every_record_names_its_type_and_version(self):
+        for rtype in FIELDS:
+            base = self.base(rtype)
+            for other in (0, rtype - 1, rtype + 1, 12, -rtype, str(rtype), bytes([rtype]), [rtype]):
+                with self.subTest(record=rtype, type=other):
+                    self.refused("WRONG_RECORD", rtype, {**base, 0: other})
+            for version in (0, 2, -1, "1", b"\x01", [1], Map(())):
+                with self.subTest(record=rtype, version=version):
+                    self.refused("UNSUPPORTED_VERSION", rtype, {**base, 1: version})
+            for key, code in ((0, "WRONG_RECORD"), (1, "UNSUPPORTED_VERSION")):
+                self.refused(code, rtype, {k: v for k, v in base.items() if k != key})
+
+    def test_signed_fields_are_checked_through_the_signature_too(self):
+        # One bad value of each field of each signed record, signed and decoded.
+        for rtype, allowed in SIGNED_BY.items():
+            trust = (self.trusted(self.base(rtype)[3], allowed[0]),)
+            for key, field in FIELDS[rtype].items():
+                data = r.encode(self.signer.sign({**self.base(rtype), key: Map(((99, 0),))}))
+                with self.subTest(record=rtype, key=key):
+                    self.rejects(field.kind.code, r.decode, data, rtype, trust)
+
+    def test_embedded_records_are_checked_field_by_field(self):
+        for outer, key, inner in ((4, 2, 3), (11, 2, 1)):
+            for inner_key, field in FIELDS[inner].items():
+                broken = self.signer.sign({**self.base(inner), inner_key: Map(((99, 0),))})
+                with self.subTest(record=outer, inner=inner_key):
+                    self.refused(field.kind.code, outer, {**self.base(outer), key: broken})
+        for inner_key, field in FIELDS[2].items():
+            for value in field.kind.wrong():
+                broken = m({**provenance(), inner_key: value})
+                with self.subTest(inner=inner_key, value=repr(value)[:120]):
+                    # Above the record's own limit, step 1 rejects it first.
+                    code = "TOO_LARGE" if len(r.encode(broken)) > 1024 else "BAD_VALUE"
+                    self.refused(code, 1, {**self.base(1), 7: broken})
+
+    def test_the_parser_ceiling_bounds_ciphertext_and_content(self):
+        most = bytes(TOP)
+        manifest = self.signer.sign({**self.base(3), 7: sha(most), 8: TOP})
+        self.check(4, {**self.base(4), 2: manifest, 3: most})
+        self.refused("BAD_VALUE", 4, {**self.base(4), 3: most + b"\0"})
+        self.check(11, {**self.base(11), 3: sha(most), 4: most})
+        self.refused("BAD_VALUE", 11, {**self.base(11), 4: most + b"\0"})
+
+
+class EveryEntry(Codes):
+    """Record 10's key and trust entries, field by field."""
+
+    ROLE_THAT = {  # purpose -> a role that holds it, and one that trusts it
+        "authorization-signing": ("CONTROL", "SOURCE"),
+        "manifest-signing": ("SOURCE", "HIGH-GATEWAY"),
+        "receipt-signing-high": ("HIGH-DROP", "CONTROL"),
+        "receipt-signing-low": ("LOW-DROP", "CONTROL"),
+        "promotion-signing": ("LOW-DROP", "HIGH-DROP"),
+        "recipient-high": (None, "SOURCE"),
+        "recipient-low": (None, "SOURCE"),
+    }
+    # list key in record 10 -> entry table and an entry that CONTROL may list
+    LISTS = {6: (KEY_ENTRY, key_entry()), 7: (TRUST_ENTRY, trust_entry())}
+
+    def record(self, listed, entry, role="CONTROL"):
+        return m({**appliance(role, [], []), listed: [m(entry)]})
+
+    def accepted(self, listed, entry, role="CONTROL"):
+        self.assertEqual(r.check_record(self.record(listed, entry, role), 10, ())[listed], [entry])
+
+    def refused(self, code, listed, entry, role="CONTROL"):
+        self.rejects(code, r.check_record, self.record(listed, entry, role), 10, ())
+
+    def test_every_field_is_required(self):
+        for listed, (table, good) in self.LISTS.items():
+            self.assertEqual(sorted(good), sorted(table))
+            self.accepted(listed, good)
+            for key in table:
+                with self.subTest(list=listed, key=key):
+                    self.refused("MISSING_FIELD", listed,
+                                 {k: v for k, v in good.items() if k != key})
+            self.refused("MISSING_FIELD", listed, {})
+
+    def test_no_entry_takes_another_key(self):
+        for listed, (table, good) in self.LISTS.items():
+            for key in (0, len(table) + 1, len(table) + 2, 100, -1, "", "1", b"\x01"):
+                with self.subTest(list=listed, key=key):
+                    self.refused("UNKNOWN_FIELD", listed, {**good, key: 0})
+
+    def test_every_field_refuses_every_other_value(self):
+        for listed, (table, good) in self.LISTS.items():
+            for key, kind in table.items():
+                for value in kind.wrong():
+                    with self.subTest(list=listed, key=key, value=repr(value)[:120]):
+                        self.refused("BAD_VALUE", listed, {**good, key: value})
+
+    def test_every_field_takes_its_allowed_values(self):
+        for appliance_id in APPLIANCE_ID.good:
+            self.accepted(7, trust_entry(who=appliance_id))
+        for public in PUBLIC_KEY.good:
+            self.accepted(6, key_entry(public=public))
+            self.accepted(7, trust_entry(public=public))
+        self.assertEqual(set(self.ROLE_THAT), set(ALG_OF))
+        for purpose, (holds, trusts) in self.ROLE_THAT.items():
+            with self.subTest(purpose):
+                if holds:
+                    self.accepted(6, key_entry(purpose, ALG_OF[purpose]), holds)
+                self.accepted(7, trust_entry(purpose, ALG_OF[purpose]), trusts)
+
+    def test_every_purpose_has_one_algorithm(self):
+        for purpose, (holds, trusts) in self.ROLE_THAT.items():
+            for alg in ALGS:
+                if alg == ALG_OF[purpose]:
+                    continue
+                with self.subTest(purpose=purpose, alg=alg):
+                    if holds:
+                        self.refused("INCONSISTENT", 6, key_entry(purpose, alg), holds)
+                    self.refused("INCONSISTENT", 7, trust_entry(purpose, alg), trusts)
+
+    def test_kid_is_derived_in_both_lists(self):
+        for listed, (table, good) in self.LISTS.items():
+            kid = good[len(table) - 1]
+            for wrong in (bytes(16), kid[:15] + bytes([kid[15] ^ 1]), kid[::-1]):
+                with self.subTest(list=listed, kid=wrong.hex()):
+                    self.refused("INCONSISTENT", listed, {**good, len(table) - 1: wrong})
+
+    def test_one_public_key_may_serve_two_purposes(self):
+        # The rule is on (purpose, kid), not on the kid.
+        both = [key_entry("receipt-signing-low"), key_entry("promotion-signing")]
+        trusted = [trust_entry(p, who=who) for who, p in (
+            ("low-drop-01", "receipt-signing-low"), ("low-drop-01", "promotion-signing"),
+            ("source-01", "manifest-signing"))]
+        fields = r.decode(r.encode(m(appliance("LOW-DROP", both, []))), 10).fields
+        self.assertEqual(fields[6], both)
+        fields = r.decode(r.encode(m(appliance("HIGH-DROP", [], trusted))), 10).fields
+        self.assertEqual(fields[7], trusted)
+        # The same pair twice is refused, wherever the two entries stand.
+        for listed, entries in ((6, both + both[:1]), (7, trusted + trusted[:1])):
+            role = "LOW-DROP" if listed == 6 else "HIGH-DROP"
+            value = {**appliance(role, [], []), listed: [m(e) for e in entries]}
+            self.rejects("INCONSISTENT", r.check_record, m(value), 10, ())
+
+
 class Openssl(unittest.TestCase):
     """Only openssl's two plain answers count. Anything else is not a verdict."""
 
@@ -840,6 +1380,15 @@ class Openssl(unittest.TestCase):
         for args in ((r.KAT_PUBLIC[:31], b"r", r.KAT_SIGNATURE), (r.KAT_PUBLIC, b"", r.KAT_SIGNATURE),
                      (r.KAT_PUBLIC, b"r", r.KAT_SIGNATURE[:63])):
             self.assertRaises(r.ToolError, r.ed25519_verifies, *args)
+
+    def test_other_sizes_never_reach_openssl(self):
+        public, message, signature = r.KAT_PUBLIC, r.KAT_MESSAGE, r.KAT_SIGNATURE
+        with mock.patch.object(r.subprocess, "run") as run:
+            for args in ((public[:31], message, signature), (public + b"\0", message, signature),
+                         (public, b"", signature), (public, message, signature[:63]),
+                         (public, message, signature + b"\0")):
+                self.assertRaises(r.ToolError, r.ed25519_verifies, *args)
+        run.assert_not_called()
 
     def test_anything_else_is_an_error(self):
         for script in (
@@ -886,6 +1435,11 @@ class Trust(unittest.TestCase):
                        [self.entry(), self.entry()],
                        [self.entry(), self.entry(purpose="promotion-signing")]):
             with self.subTest(str(listed)[:120]):
+                self.assertRaises(r.BadFile, r.load_trust, listed)
+
+    def test_anything_but_a_list_is_refused(self):
+        for listed in (0, 1, True, 1.5, "", "trust", {"a": 1}):
+            with self.subTest(repr(listed)):
                 self.assertRaises(r.BadFile, r.load_trust, listed)
 
     def test_small_order_keys(self):
@@ -1170,6 +1724,55 @@ class Vectors(unittest.TestCase):
             problems = r.check_file(r.VECTORS / "cbor-profile.json")[1]
         self.assertTrue(any("TOO_LARGE" in p for p in problems))
         self.assertFalse(any("'depth-8-empty-arrays'" in p for p in problems), problems)
+
+    def test_every_valid_profile_item_is_under_the_parser_ceiling(self):
+        doc = self.doc("cbor-profile")
+        with mock.patch.object(r, "CEILING", 0):
+            problems = r.check_file(r.VECTORS / "cbor-profile.json")[1]
+        for vector in doc["valid"]:
+            mine = [p for p in problems if f"valid {vector['name']!r}:" in p]
+            self.assertEqual(len(mine), 1, vector["name"])
+            self.assertIn("TOO_LARGE", mine[0])
+
+    def test_the_fewest_vectors_a_file_may_hold(self):
+        for name in r.CHECKERS:
+            least = 1 if name == r.PROFILE_FILE else 3
+            doc = self.doc(name)
+            doc.update(valid=doc["valid"][:least], invalid=doc["invalid"][:least])
+            with self.subTest(name):
+                self.assertEqual(self.problems(name, doc), [])
+                for group in ("valid", "invalid"):
+                    short = {**doc, group: doc[group][:least - 1]}
+                    self.assertIn(f"{group}: fewer than {least} vectors",
+                                  self.problems(name, short)[0])
+
+    def test_a_group_that_is_not_a_list_is_a_disagreement(self):
+        for value in (0, 5, 1.5, True, None, "abcdef", {"a": 1, "b": 2, "c": 3}):
+            for group in ("valid", "invalid"):
+                doc = self.doc("manifest")
+                doc[group] = value
+                with self.subTest(group=group, value=value):
+                    self.assertIn(f"{group}: fewer than 3 vectors",
+                                  self.problems("manifest", doc)[0])
+
+    def test_no_vector_checked_is_never_ok(self):
+        with mock.patch.object(r, "check_directory", return_value=(0, [])):
+            status, output = run_main(self.dir)
+        self.assertEqual(status, 1)
+        self.assertIn("FAIL: 0 disagreement(s), 0 vector(s) checked", output)
+        self.assertNotIn("ok:", output)
+
+    def test_what_a_failure_says(self):
+        doc = self.doc("manifest")
+        doc["invalid"][0]["error"] = "REJECTED"
+        self.assertIn("unknown error code 'REJECTED'", self.problems("manifest", doc)[0])
+        (self.dir / "manifest.json").write_bytes(b"{")
+        self.assertIn("manifest.json: cannot read:",
+                      r.check_file(self.dir / "manifest.json")[1][0])
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.assertEqual(r.main(["refdecode", "a", "b"]), 2)
+        self.assertIn("python3 -I tools/refdecode.py [VECTOR_DIR]", out.getvalue())
 
     def test_openssl_is_proved_before_any_vector(self):
         with mock.patch.object(r, "check_openssl", side_effect=r.ToolError("no")):
