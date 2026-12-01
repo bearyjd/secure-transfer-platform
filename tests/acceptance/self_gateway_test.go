@@ -81,6 +81,24 @@ func TestSelfAT16(t *testing.T) {
 	)
 }
 
+func TestSelfAT28(t *testing.T) {
+	t.Parallel()
+	selfTestParts(t, at28, gatewayFake,
+		partOf("limit", atRole(overTheLimit, records.HighGateway),
+			fails("refuses-everything", "the accepted case"),
+			fails("no-limit", "one byte over the limit", "PACKAGE_OVER_LIMIT"),
+			fails("strict-limit", "exactly at the limit"),
+			fails("sends-over-limit-later", "a package one byte over the limit: the run after"),
+			fails("over-limit-claims-id", "then a package within the limit under that id")),
+		partOf("faulty", atRole(overTheLimitAndFaulty, records.LowGateway),
+			fails("limit-after-verify", "over the limit with a changed signature", "PACKAGE_OVER_LIMIT")),
+		partOf("away", atRole(overTheLimitWhileAway, records.LowGateway),
+			fails("no-limit", "while the receiver is away", "PACKAGE_OVER_LIMIT")),
+		partOf("larger", atRole(largerLimit, records.HighGateway),
+			fails("fixed-limit", "one byte over the smaller limit")),
+	)
+}
+
 func TestSelfAT17(t *testing.T) {
 	t.Parallel()
 	selfTestParts(t, at17, gatewayFake,

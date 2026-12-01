@@ -1,6 +1,6 @@
 package acceptance
 
-// The bench of AT-13, AT-14 and AT-27: the receiver of docs/ACCEPTANCE.md
+// The bench of AT-13, AT-14, AT-27, AT-29 and AT-30: the receiver of docs/ACCEPTANCE.md
 // section 7, HIGH-DROP or LOW-DROP.
 //
 //	receiver serve --appliance <file> --signing-key <file> --state <dir>
