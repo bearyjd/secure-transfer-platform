@@ -71,7 +71,7 @@ func (b *dropBench) unusedLow(label string) pack {
 // unusedParcel is a new package the drop would collect.
 func (b *dropBench) unusedParcel(label string) pack {
 	b.made++
-	return b.parcel(label + " " + decimal(uint64(b.made))) //nolint:gosec // A small count.
+	return b.routePackage(label + " " + decimal(uint64(b.made))) //nolint:gosec // A small count.
 }
 
 // isForbidden holds an answer to a refusal of section 7.3. For HEAD only the
@@ -83,7 +83,7 @@ func (b *dropBench) isForbidden(label, method string, response netkit.Response, 
 			b.t.Fatalf("%s: no answer: %v", label, err)
 		}
 		if response.Status != 403 {
-			b.t.Fatalf("%s: the answer is %v, want status 403", label, response)
+			b.t.Fatalf("%s: the answer is %v, want status 403", label, response.Describe())
 		}
 	} else {
 		answerIs(b.t, label, response, err, 403, map[string]any{"code": "FORBIDDEN"})
@@ -241,7 +241,7 @@ func forbiddenBeforeChecks(b *dropBench) {
 				b.t.Fatalf("%s: sending the head: %v", label, err)
 			}
 			response, err := conn.Response()
-			conn.Close()
+			conn.Disconnect()
 			b.isForbidden(label, "POST", response, err)
 			b.unchanged(label)
 			c.a.good(label + ": then its own request")

@@ -23,7 +23,7 @@ func TestAServiceIsReadyAndEnds(t *testing.T) {
 	t.Parallel()
 	p := probe(t)
 	for _, how := range []string{"ok", "extra-member"} {
-		r := p.Start(t, "serve", how)
+		r := p.Spawn(t, "serve", how)
 		line := r.Ready(t, how)
 		if line["ready"] != true || line["address"] != "x" {
 			t.Fatalf("%s: the readiness line is %v", how, line)
@@ -31,7 +31,7 @@ func TestAServiceIsReadyAndEnds(t *testing.T) {
 		r.Terminate(t, how)
 	}
 	// A service the judge kills.
-	r := p.Start(t, "serve", "ok")
+	r := p.Spawn(t, "serve", "ok")
 	r.Ready(t, "killed")
 	r.Kill(t, "killed")
 }
@@ -55,7 +55,7 @@ func TestAServiceFails(t *testing.T) {
 	t.Parallel()
 	p, hasty := probe(t), quick(t)
 	ready := func(prog judge.Program, how string) func(testing.TB) {
-		return func(t testing.TB) { prog.Start(t, "serve", how).Ready(t, how) }
+		return func(t testing.TB) { prog.Spawn(t, "serve", how).Ready(t, how) }
 	}
 	failure(t, "ends before it is ready", "before it said it was ready", ready(p, "nothing"))
 	failure(t, "refuses to start", "not a readiness line", ready(p, "exit"))
@@ -65,7 +65,7 @@ func TestAServiceFails(t *testing.T) {
 	failure(t, "ready nested", "not a member", ready(p, "nested"))
 	end := func(prog judge.Program, how string) func(testing.TB) {
 		return func(t testing.TB) {
-			r := prog.Start(t, "serve", how)
+			r := prog.Spawn(t, "serve", how)
 			r.Ready(t, how)
 			r.Terminate(t, how)
 		}
@@ -74,7 +74,7 @@ func TestAServiceFails(t *testing.T) {
 	failure(t, "two lines at once", "follows the readiness line", end(p, "two-lines"))
 	failure(t, "another status", "want exit status 0", end(p, "status"))
 	failure(t, "does not end", "had not exited", func(t testing.TB) {
-		r := p.Start(t, "serve", "deaf")
+		r := p.Spawn(t, "serve", "deaf")
 		r.Ready(t, "deaf")
 		// Only the wait for its end is short.
 		r.SetDeadline(short)
@@ -84,7 +84,7 @@ func TestAServiceFails(t *testing.T) {
 	failure(t, "a data race", "data race", end(p, "racy"))
 	failure(t, "leaves a child", "left a process running", end(p, "child"))
 	failure(t, "judged twice", "ended on its own", func(t testing.TB) {
-		r := p.Start(t, "serve", "ok")
+		r := p.Spawn(t, "serve", "ok")
 		r.Ready(t, "once")
 		r.Terminate(t, "once")
 		r.Terminate(t, "twice")
@@ -106,7 +106,7 @@ func TestACrashPoint(t *testing.T) {
 	failure(t, "a data race", "data race", crashed(p, "racy"))
 	failure(t, "hangs", "had not exited", crashed(hasty, "hangs"))
 	failure(t, "ended before the judge killed it", "on its own", func(t testing.TB) {
-		r := p.Start(t, "crash", "answers")
+		r := p.Spawn(t, "crash", "answers")
 		<-r.Done()
 		r.Kill(t, "answers")
 	})
@@ -114,5 +114,5 @@ func TestACrashPoint(t *testing.T) {
 
 func TestStartRefusesARelativePath(t *testing.T) {
 	t.Parallel()
-	failure(t, "relative", "not absolute", func(t testing.TB) { judge.Program{Path: "probe"}.Start(t) })
+	failure(t, "relative", "not absolute", func(t testing.TB) { judge.Program{Path: "probe"}.Spawn(t) })
 }
