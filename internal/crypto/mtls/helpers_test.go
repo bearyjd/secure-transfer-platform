@@ -166,6 +166,37 @@ func keyUsage(value ...byte) func(*x509.Certificate) {
 	}
 }
 
+// authoritiesAlone returns certificate authorities' certificates of the shape
+// that shape gives them, to be configured both as an authority and as the
+// certificate a peer shows: one that signed itself, and others that did not.
+func authoritiesAlone(t *testing.T, shape func(*x509.Certificate)) map[string]struct {
+	identity
+	accepted bool
+} {
+	t.Helper()
+	authority := func(name string) *x509.Certificate {
+		tmpl := template(t, name)
+		tmpl.IsCA, tmpl.BasicConstraintsValid = true, true
+		tmpl.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature
+		shape(tmpl)
+		return tmpl
+	}
+	someone := &x509.Certificate{Subject: pkix.Name{CommonName: "someone else"}}
+	own, signed, other := newKey(t), newKey(t), newKey(t)
+	self := authority("signed by itself")
+	forged := authority("its own issuer by name")
+	return map[string]struct {
+		identity
+		accepted bool
+	}{
+		"self-signed":                        {certify(t, self, self, own, own), true},
+		"issued by another authority":        {newCA(t).issueFor(t, newKey(t), authority("intermediate")), false},
+		"self-issued, signed by another key": {certify(t, forged, forged, signed, other), false},
+		"signed by its own key under another issuer's name": {
+			certify(t, authority("renamed"), someone, own, own), false},
+	}
+}
+
 // statedUsages are the extended key usages of the cases below: whether each
 // states the usage of side. otherSide is the usage of the other side.
 func statedUsages(side, otherSide x509.ExtKeyUsage) map[string]struct {

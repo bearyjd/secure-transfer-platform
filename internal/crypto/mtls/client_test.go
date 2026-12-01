@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -146,6 +147,67 @@ func TestClientRefusesAnUntrustedServer(t *testing.T) {
 				t.Errorf("%d connections, want 1", n)
 			}
 		})
+	}
+}
+
+// The library asks no signature of a certificate that it finds among its roots.
+// So an authority that is also the pinned certificate is trusted only where it
+// signed itself.
+func TestClientTrustsAnAuthorityAloneOnlyIfSelfSigned(t *testing.T) {
+	gateway := newCA(t).client(t)
+	shape := func(c *x509.Certificate) {
+		addresses("127.0.0.1")(c)
+		named(HighDropName)(c)
+		usage(x509.ExtKeyUsageServerAuth)(c)
+	}
+	for name, tc := range authoritiesAlone(t, shape) {
+		t.Run(name, func(t *testing.T) {
+			dial, results := rawServer(rawConfig(tc.tls), okReply)
+			c, _ := newTestClient(t, testURL, ClientFiles{
+				ServerCA: tc.cert, ServerCert: tc.cert, ClientCert: gateway.cert, ClientKey: gateway.key,
+			}, dial)
+			body, _, err := get(t, c)
+			got := <-results
+			if tc.accepted {
+				if err != nil || body != "ok" {
+					t.Fatalf("got %q, %v", body, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrPeerUntrusted) {
+				t.Errorf("error %v, want ErrPeerUntrusted", err)
+			}
+			if err := beyondRefusal(got.wire); err != nil || got.handshake == nil {
+				t.Errorf("the server received more than a refusal: %v; its handshake: %v", err, got.handshake)
+			}
+		})
+	}
+}
+
+// An authority that another issued still serves for the certificates that it
+// issued itself, whose signatures are checked.
+func TestClientTrustsWhatAnIssuedAuthorityIssued(t *testing.T) {
+	outer := newCA(t)
+	tmpl := template(t, "intermediate")
+	tmpl.IsCA, tmpl.BasicConstraintsValid, tmpl.KeyUsage = true, true, x509.KeyUsageCertSign
+	key := newKey(t)
+	made := outer.issueFor(t, key, tmpl)
+	parsed, err := x509.ParseCertificate(made.tls.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	inner := ca{identity: made, parsed: parsed}
+	inner.tls.PrivateKey = key
+	server, gateway := inner.server(t), inner.client(t)
+	m := serve(t, ServerFiles{
+		Certificate: server.cert, Key: server.key, ClientCA: inner.cert,
+		Roles: map[string][]byte{"gateway": gateway.cert},
+	}, roles(new(atomic.Int32)))
+	c, _ := newTestClient(t, testURL, ClientFiles{
+		ServerCA: inner.cert, ServerCert: server.cert, ClientCert: gateway.cert, ClientKey: gateway.key,
+	}, m.dial)
+	if body, _, err := get(t, c); err != nil || body != "gateway" {
+		t.Fatalf("got %q, %v", body, err)
 	}
 }
 
@@ -365,6 +427,13 @@ func TestPinRefusesWhatWasNotVerified(t *testing.T) {
 			other.DNSNames = []string{string(LowDropName)}
 			s.PeerCertificates = []*x509.Certificate{&other}
 		},
+		"a chain of the certificate alone, not self-signed": func(s *tls.ConnectionState) {
+			s.VerifiedChains = [][]*x509.Certificate{{leaf}}
+		},
+		"such a chain beside a whole one": func(s *tls.ConnectionState) {
+			s.VerifiedChains = [][]*x509.Certificate{{leaf, p.ca.parsed}, {leaf}}
+		},
+		"an empty chain": func(s *tls.ConnectionState) { s.VerifiedChains = [][]*x509.Certificate{{}} },
 		"the pinned bytes, stating no usage": func(s *tls.ConnectionState) {
 			other := *leaf
 			other.ExtKeyUsage = nil
