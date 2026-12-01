@@ -472,9 +472,18 @@ func TestClientReachesItsOwnDropAlone(t *testing.T) {
 		for _, c := range cases {
 			t.Run(own+"/"+c.name, func(t *testing.T) {
 				// The subject's common name is never read as a name.
-				server := a.server(t, named(c.names...), func(t *x509.Certificate) { t.Subject.CommonName = own })
-				dial, results := rawServer(rawConfig(server.tls), okReply)
-				client, err := NewClient(testURL, tc.drop, ClientFiles{
+				server := a.server(t, addresses(remoteAddress), named(c.names...),
+					func(t *x509.Certificate) { t.Subject.CommonName = own })
+				// The server notes the client's certificate as it arrives,
+				// whether or not its handshake then succeeds.
+				config := rawConfig(server.tls)
+				var shown [][]byte
+				config.VerifyPeerCertificate = func(certificates [][]byte, _ [][]*x509.Certificate) error {
+					shown = append(shown, certificates...)
+					return nil
+				}
+				dial, results := rawServer(config, okReply)
+				client, err := NewClient(remoteURL, tc.drop, ClientFiles{
 					ServerCA: a.cert, ServerCert: server.cert,
 					ClientCert: gateway.cert, ClientKey: gateway.key,
 				})
@@ -488,19 +497,24 @@ func TestClientReachesItsOwnDropAlone(t *testing.T) {
 					t.Fatalf("request: %v", err)
 				}
 				body, _, err := send(t, client, request)
-				got := <-results
+				got := <-results // the server is done, so shown is as well
 				if c.trusted {
-					if err != nil || body != "ok" || !bytes.HasPrefix(got.request, []byte("POST /v1/ingest/direct ")) {
-						t.Fatalf("got %q, %v; server saw %q", body, err, got.request)
+					if err != nil || body != "ok" || len(shown) != 1 ||
+						!bytes.HasPrefix(got.request, []byte("POST /v1/ingest/direct ")) {
+						t.Fatalf("got %q, %v; server saw %q and %d certificates", body, err, got.request, len(shown))
 					}
 					return
 				}
 				if !errors.Is(err, ErrPeerUntrusted) {
 					t.Errorf("error %v, want ErrPeerUntrusted", err)
 				}
-				if len(got.request) != 0 || len(got.peer) != 0 || got.handshake == nil {
-					t.Errorf("server received %q and %d certificates, handshake %v; want nothing",
-						got.request, len(got.peer), got.handshake)
+				// The client ended the handshake itself, with an alert.
+				var alert *net.OpError
+				if !errors.As(got.handshake, &alert) || alert.Op != "remote error" {
+					t.Errorf("the server's handshake ended with %v, want the client's alert", got.handshake)
+				}
+				if len(got.request) != 0 || len(shown) != 0 {
+					t.Errorf("server received %q and %d certificates; want nothing", got.request, len(shown))
 				}
 			})
 		}
@@ -842,13 +856,20 @@ func TestClientReturnsNoSwitchedConnection(t *testing.T) {
 }
 
 func TestClientTransport(t *testing.T) {
-	// A proxy in the environment has no effect.
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.2:3128")
-	t.Setenv("HTTP_PROXY", "http://127.0.0.2:3128")
+	// A proxy in the environment has no effect. The server's name is not a
+	// loopback one, which the library would reach without a proxy anyway.
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		t.Setenv(name, "http://proxy.test:3128")
+	}
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
 	p := newPKI(t)
-	dial, results := rawServer(rawConfig(p.server.tls), okReply)
+	server := p.ca.server(t, named("receiver.test", string(HighDropName)))
+	files := p.clientFiles()
+	files.ServerCert = server.cert
+	dial, results := rawServer(rawConfig(server.tls), okReply)
 	var asked []string
-	c, _ := newTestClient(t, testURL, p.clientFiles(), func(ctx context.Context, network, address string) (net.Conn, error) {
+	c, _ := newTestClient(t, "https://receiver.test:8443", files, func(ctx context.Context, network, address string) (net.Conn, error) {
 		asked = append(asked, address)
 		return dial(ctx, network, address)
 	})
@@ -856,7 +877,7 @@ func TestClientTransport(t *testing.T) {
 		t.Fatalf("request: %v", err)
 	}
 	<-results
-	if len(asked) != 1 || asked[0] != testAuthority {
+	if len(asked) != 1 || asked[0] != "receiver.test:8443" {
 		t.Errorf("dialled %q, want the server alone", asked)
 	}
 
@@ -873,7 +894,7 @@ func TestClientTransport(t *testing.T) {
 			t.Errorf("another address: %v, %v", conn, err)
 		}
 	}
-	if conn, err := tr.DialTLSContext(t.Context(), "udp", testAuthority); conn != nil || !errors.Is(err, ErrRequest) {
+	if conn, err := tr.DialTLSContext(t.Context(), "udp", "receiver.test:8443"); conn != nil || !errors.Is(err, ErrRequest) {
 		t.Errorf("another network: %v, %v", conn, err)
 	}
 	if len(asked) != 1 {
