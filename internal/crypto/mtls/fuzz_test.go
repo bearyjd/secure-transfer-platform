@@ -99,6 +99,8 @@ func FuzzNewServer(f *testing.F) {
 	add(HighDropName, p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.gateway.cert)
 	add(HighDropName, p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.server.cert)
 	add("*.synthetic.invalid", p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.management.cert)
+	both := p.ca.server(f, named(string(HighDropName), "*.synthetic.invalid"))
+	add(HighDropName, both.cert, both.key, p.ca.cert, p.gateway.cert, p.management.cert)
 	add(HighDropName, p.server.key, p.server.cert, p.ca.key, p.gateway.key, nil)
 	add("", nil, nil, nil, nil, nil)
 
@@ -125,6 +127,14 @@ func FuzzNewServer(f *testing.F) {
 		own, err := loadCertificate(cert)
 		if err != nil || !slices.Contains(own.DNSNames, drop) {
 			t.Fatalf("accepted a certificate that does not name %q (%v)", drop, err)
+		}
+		// By the library's own reading, wildcards included.
+		other := LowDropName
+		if DropName(drop) == LowDropName {
+			other = HighDropName
+		}
+		if own.VerifyHostname(string(other)) == nil {
+			t.Fatalf("accepted a certificate of %q that is also valid for %q", drop, other)
 		}
 		a, errA := loadCertificate(first)
 		b, errB := loadCertificate(second)

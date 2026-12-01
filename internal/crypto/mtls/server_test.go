@@ -285,11 +285,12 @@ func TestServerIsItsOwnDrop(t *testing.T) {
 		{LowDropName, HighDropName},
 	} {
 		own, other := string(tc.drop), string(tc.other)
-		for _, c := range []struct {
+		type startCase struct {
 			name  string
 			names []string // of the server's certificate
 			ok    bool
-		}{
+		}
+		cases := []startCase{
 			{"its drop", []string{own}, true},
 			{"its drop among other names", []string{"receiver.test", own}, true},
 			{"the other drop", []string{other}, false},
@@ -301,7 +302,15 @@ func TestServerIsItsOwnDrop(t *testing.T) {
 			{"both drops, the other with a final dot", []string{own, other + "."}, false},
 			{"its drop in capitals", []string{strings.ToUpper(own)}, false},
 			{"its drop with a final dot", []string{own + "."}, false},
-		} {
+		}
+		covering, apart := wildcards(tc.drop, tc.other)
+		for _, name := range covering {
+			cases = append(cases, startCase{"its drop and " + name, []string{own, name}, false})
+		}
+		for _, name := range apart {
+			cases = append(cases, startCase{"its drop and " + name, []string{name, own}, true})
+		}
+		for _, c := range cases {
 			t.Run(own+"/"+c.name, func(t *testing.T) {
 				// The subject's common name is never read as a name.
 				server := a.server(t, named(c.names...), func(t *x509.Certificate) { t.Subject.CommonName = own })

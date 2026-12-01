@@ -405,7 +405,8 @@ func TestClientReachesItsOwnDropAlone(t *testing.T) {
 			trusted bool
 		}{
 			{"its drop", []string{own}, true},
-			{"its drop among other names", []string{"receiver.test", own, "*.synthetic.invalid"}, true},
+			{"its drop among other names", []string{"receiver.test", own, "*.test"}, true},
+			{"its drop and a wildcard over both drops", []string{own, "*.synthetic.invalid"}, false},
 			{"the other drop", []string{other}, false},
 			{"no name", nil, false},
 			{"another name", []string{"receiver.test"}, false},
@@ -418,6 +419,21 @@ func TestClientReachesItsOwnDropAlone(t *testing.T) {
 			{"its drop with a final dot", []string{own + "."}, false},
 			{"a name under its drop", []string{"x." + own}, false},
 			{"a name that begins as its drop", []string{own + ".test"}, false},
+		}
+		covering, apart := wildcards(tc.drop, tc.other)
+		for _, name := range covering {
+			cases = append(cases, struct {
+				name    string
+				names   []string
+				trusted bool
+			}{"its drop and " + name, []string{own, name}, false})
+		}
+		for _, name := range apart {
+			cases = append(cases, struct {
+				name    string
+				names   []string
+				trusted bool
+			}{"its drop and " + name, []string{name, own}, true})
 		}
 		for _, c := range cases {
 			t.Run(own+"/"+c.name, func(t *testing.T) {
@@ -453,6 +469,25 @@ func TestClientReachesItsOwnDropAlone(t *testing.T) {
 						got.request, len(got.peer), got.handshake)
 				}
 			})
+		}
+	}
+}
+
+func TestWildcardLabel(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, label string
+		matches        bool
+	}{
+		{"low-drop", "low-drop", true}, {"low-drop", "low-dro", false}, {"", "", true}, {"", "a", false},
+		{"*", "low-drop", true}, {"*", "", true}, {"**", "low-drop", true},
+		{"l*", "low-drop", true}, {"*p", "low-drop", true}, {"l*p", "low-drop", true}, {"low-drop*", "low-drop", true},
+		{"*w*d*", "low-drop", true}, {"l*w*-*p", "low-drop", true},
+		{"h*", "low-drop", false}, {"*q", "low-drop", false}, {"low-*-drop", "low-drop", false},
+		{"low-d*drop", "low-drop", false}, {"*d*w*", "low-drop", false}, {"*o*o*o*", "low-drop", false},
+		{"ab*ba", "aba", false},
+	} {
+		if got := matchesLabel(tc.pattern, tc.label); got != tc.matches {
+			t.Errorf("matchesLabel(%q, %q) = %t", tc.pattern, tc.label, got)
 		}
 	}
 }
