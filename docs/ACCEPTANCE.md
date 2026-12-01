@@ -51,9 +51,13 @@ The tests judge the code from outside.
 - Every `Test_AT_NN` function is in one package, the directory
   `tests/acceptance/` itself. Other packages under that directory may hold
   helpers.
-- Code in those packages imports only the Go standard library and packages
-  under `tests/acceptance/`. It imports no code under test (nothing from
-  `internal/`, `integration/` or `cmd/`) and no third-party module.
+- Code in those packages imports only the Go standard library, packages under
+  `tests/acceptance/` and the package `filippo.io/age`. It imports no code
+  under test (nothing from `internal/`, `integration/` or `cmd/`), no other
+  third-party module and no package below `filippo.io/age`. It uses that
+  package to decrypt packages with keys the test made; the fake programs of the
+  self-tests may also encrypt with it, to make the packages the tests open
+  **(provisional**, requests/T-012.md**)**.
 - The code under test is built with `go build`, run as a separate program,
   and judged by its exit status, its output, the files it writes and, for
   later programs, its network calls.

@@ -25,7 +25,10 @@ You work on exactly one task from `tasks/tasks.toml`. Get its brief with:
    loopback networking.
 7. **No custom cryptography.** Use the wrappers in `internal/crypto`.
    Exception: under `tests/acceptance/`, use the standard library's `crypto/*`
-   instead; the wrappers are code under test.
+   instead; the wrappers are code under test. There the package
+   `filippo.io/age` (none below it) may also be imported, to decrypt packages
+   with keys the test made; the fake programs of the self-tests may encrypt
+   with it to make such packages.
 8. **Fail closed.** On any doubt about route, signature, size or identity,
    reject. A HIGH transfer is never sent by a LOW path for any reason.
 9. **Do not call anything delivered** unless a valid signed receipt says so.

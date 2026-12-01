@@ -33,8 +33,11 @@
 //
 // tests/acceptance/ has two exceptions, approved with the acceptance test
 // design (docs/requests/T-040.md): test-network is not reported there, and
-// the standard library's crypto may be imported. make runs the checks only
-// where loopback is the one network interface; lint does not check addresses.
+// the standard library's crypto may be imported. A third, so that the tests
+// can decrypt packages (docs/requests/T-012.md): filippo.io/age may be
+// imported there too, that package and none below it; lint does not check what
+// a test does with it. make runs the checks only where loopback is the one
+// network interface; lint does not check addresses.
 //
 // judged reports a test the change is judged by, under tests/acceptance/,
 // which compared with the copy of tests/acceptance/ under DIR lost a failing
