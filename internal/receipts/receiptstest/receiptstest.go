@@ -54,6 +54,14 @@ func ID(n byte) receipts.ID {
 func Package(t testing.TB, key crypto.SigningKey, id receipts.ID, route string, recipients []string,
 	ciphertext []byte) []byte {
 	t.Helper()
+	return PackageOfSize(t, key, id, route, recipients, ciphertext, uint64(len(ciphertext)))
+}
+
+// PackageOfSize is Package with a manifest that names this ciphertext_size,
+// which need not be the length of the ciphertext.
+func PackageOfSize(t testing.TB, key crypto.SigningKey, id receipts.ID, route string, recipients []string,
+	ciphertext []byte, size uint64) []byte {
+	t.Helper()
 	digest, err := crypto.Sum(ciphertext)
 	if err != nil {
 		t.Fatalf("digest: %v", err)
@@ -73,7 +81,7 @@ func Package(t testing.TB, key crypto.SigningKey, id receipts.ID, route string, 
 		{Key: uint64(5), Value: authorization},
 		{Key: uint64(6), Value: Now - 100},
 		{Key: uint64(7), Value: digest[:]},
-		{Key: uint64(8), Value: uint64(len(ciphertext))},
+		{Key: uint64(8), Value: size},
 		{Key: uint64(9), Value: list},
 	})
 	envelope, err := wire.Sign(payload, key, receipts.ManifestLimit)

@@ -3,16 +3,20 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts/receiptstest"
@@ -145,6 +149,92 @@ func (b *bench) files(dir string) int {
 	return len(entries)
 }
 
+// held fails the test unless exactly these bytes are held apart under their
+// digest.
+func (b *bench) held(pkg []byte) {
+	b.t.Helper()
+	digest, err := crypto.Sum(pkg)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(b.state, "held", hex.EncodeToString(digest[:])+".pkg"))
+	if err != nil || !bytes.Equal(got, pkg) {
+		b.t.Errorf("the held package: %d bytes, %v; want the %d uploaded", len(got), err, len(pkg))
+	}
+}
+
+// event is what an audit record says. The transfer id is empty when the record
+// names none.
+type event struct {
+	appliance, name, evidence, transfer, reason string
+	sequence, at                                uint64
+}
+
+// audited returns the audit records in the order of their file names.
+func (b *bench) audited() []event {
+	b.t.Helper()
+	dir := filepath.Join(b.state, "audit")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	var events []event
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		item, err := wire.Decode(data, receipts.AuditLimit)
+		if err != nil {
+			b.t.Fatalf("%s: %v", entry.Name(), err)
+		}
+		m, ok := item.(wire.Map)
+		if !ok {
+			b.t.Fatalf("%s: not a record", entry.Name())
+		}
+		text := func(key uint64) string {
+			value, _ := m.Get(key)
+			s, _ := value.(string)
+			return s
+		}
+		number := func(key uint64) uint64 {
+			value, _ := m.Get(key)
+			n, _ := value.(uint64)
+			return n
+		}
+		if number(0) != 9 {
+			b.t.Fatalf("%s: not a record 9", entry.Name())
+		}
+		e := event{
+			appliance: text(3), sequence: number(4), at: number(5), name: text(6), evidence: text(7), reason: text(10),
+		}
+		if value, found := m.Get(8); found {
+			raw, ok := value.([]byte)
+			var id receipts.ID
+			if !ok || len(raw) != len(id) {
+				b.t.Fatalf("%s: the transfer id is %v", entry.Name(), value)
+			}
+			copy(id[:], raw)
+			e.transfer = id.String()
+		}
+		events = append(events, e)
+	}
+	return events
+}
+
+// recorded fails the test unless the records are these, numbered from 1, each
+// something the appliance saw at the time of the check.
+func (b *bench) recorded(appliance string, want []event) {
+	b.t.Helper()
+	for i := range want {
+		want[i].appliance, want[i].evidence = appliance, "LOCAL"
+		want[i].sequence, want[i].at = uint64(i)+1, receiptstest.Now
+	}
+	if got := b.audited(); !slices.Equal(got, want) {
+		b.t.Errorf("the audit records are\n%+v\nwant\n%+v", got, want)
+	}
+}
+
 func TestWhoMayAskWhat(t *testing.T) {
 	high, low := newBench(t, receipts.High), newBench(t, receipts.Low)
 	id := receiptstest.ID(1).String()
@@ -210,20 +300,106 @@ func TestChecksOfTheHead(t *testing.T) {
 	b.receipts(0)
 }
 
+// heldBody is a body that says when it is first asked for, and then ends,
+// cut short, only when it is let go.
+type heldBody struct {
+	asked, release chan struct{}
+	once           *sync.Once
+}
+
+func (h heldBody) Read([]byte) (int, error) {
+	h.once.Do(func() { close(h.asked) })
+	<-h.release
+	return 0, io.ErrUnexpectedEOF
+}
+
+// fill starts uploads of the role whose bodies do not arrive, until one is
+// answered BUSY. It returns how many the receiver was reading by then, and a
+// function that ends one of them, which the test also runs for the rest.
+func (b *bench) fill(role, path string) (int, func()) {
+	b.t.Helper()
+	var ends []func()
+	for len(ends) <= ingestSlots {
+		body := heldBody{asked: make(chan struct{}), release: make(chan struct{}), once: &sync.Once{}}
+		r := request(role, http.MethodPost, path, nil)
+		r.Body, r.ContentLength = io.NopCloser(body), 10
+		w, done := httptest.NewRecorder(), make(chan struct{})
+		go func() {
+			defer close(done)
+			b.handler.ServeHTTP(w, r)
+		}()
+		select {
+		case <-body.asked:
+			end := sync.OnceFunc(func() {
+				close(body.release)
+				<-done
+				if w.Code != 400 {
+					b.t.Errorf("%s: a body cut short was answered %d %s", role, w.Code, w.Body)
+				}
+			})
+			b.t.Cleanup(end)
+			ends = append(ends, end)
+		case <-done:
+			if w.Code != 503 || !strings.Contains(w.Body.String(), busy) {
+				b.t.Fatalf("%s: %d %s, want 503 %s", role, w.Code, w.Body, busy)
+			}
+			next := 0
+			return len(ends), func() { ends[next](); next++ }
+		}
+	}
+	b.t.Fatalf("%s: more than %d uploads were read at once", role, ingestSlots)
+	return 0, nil
+}
+
 func TestBusy(t *testing.T) {
-	b := newBench(t, receipts.High)
-	s, ok := b.handler.(*receiver)
-	if !ok {
-		t.Fatal("not a receiver")
+	b := newBench(t, receipts.Low)
+	held, end := b.fill(Gateway, directPath)
+	if held != ingestSlots {
+		t.Errorf("LOW-DROP reads %d uploads at once, want %d", held, ingestSlots)
 	}
-	for range ingestSlots {
-		s.slots <- struct{}{}
-	}
-	pkg := b.pack(1, receipts.High, []string{receipts.High}, 10)
+	pkg := b.pack(1, receipts.Low, []string{receipts.Low}, 10)
 	b.direct(pkg, 503, "code", busy)
 	b.receipts(0)
-	<-s.slots
+	end()
 	b.direct(pkg, 200, "result", receipts.Collected)
+}
+
+// At HIGH-DROP neither role that uploads can keep the other out, and the two
+// together are read no more than ingestSlots at once.
+func TestBusyIsOfOneRole(t *testing.T) {
+	both := []string{receipts.High, receipts.Low}
+	bundle := func(b *bench) []byte {
+		frame, err := receiptstest.Bundle(b.t, b.manifestKey, b.lowKey, b.promoterKey,
+			b.pack(2, receipts.Low, both, 10)).Encode()
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		return frame
+	}
+	t.Run("the promotion role is busy", func(t *testing.T) {
+		b := newBench(t, receipts.High)
+		if held, _ := b.fill(Promotion, promotionPath); held < 1 {
+			t.Fatal("no bundle is read")
+		}
+		b.direct(b.pack(1, receipts.High, []string{receipts.High}, 10), 200, "result", receipts.Collected)
+	})
+	t.Run("the gateway role is busy", func(t *testing.T) {
+		b := newBench(t, receipts.High)
+		// Two at once, as AT-13 and AT-14 send them.
+		if held, _ := b.fill(Gateway, directPath); held < 2 {
+			t.Fatalf("%d direct uploads are read at once, want at least 2", held)
+		}
+		b.expect(request(Promotion, http.MethodPost, promotionPath, bundle(b)), 200, "result", "RECEIVED")
+	})
+	t.Run("both are busy", func(t *testing.T) {
+		b := newBench(t, receipts.High)
+		promotions, _ := b.fill(Promotion, promotionPath)
+		directs, _ := b.fill(Gateway, directPath)
+		if promotions+directs != ingestSlots {
+			t.Errorf("%d bundles and %d direct uploads are read at once, want %d together",
+				promotions, directs, ingestSlots)
+		}
+	})
 }
 
 func TestDirectUploads(t *testing.T) {
@@ -240,14 +416,22 @@ func TestDirectUploads(t *testing.T) {
 	over[len(over)-1] ^= 1
 	b.direct(over, 422, "code", "INCONSISTENT")
 	b.receipts(0)
-	if got := b.files("audit"); got != 4 {
-		t.Errorf("%d audit records, want 4", got)
+	id := receiptstest.ID(1).String()
+	refused := []event{
+		{name: "TRANSFER_FAILED", reason: "MALFORMED"},
+		{name: "WRONG_ROUTE", reason: wrongRoute, transfer: id},
+		{name: "TRANSFER_FAILED", reason: overLimit, transfer: id},
+		{name: "TRANSFER_FAILED", reason: "INCONSISTENT", transfer: id},
 	}
+	b.recorded(receiptstest.LowDrop, refused)
 	b.direct(changed, 409, "result", receipts.Quarantined)
+	b.held(changed)
 	b.direct(good, 200, "result", receipts.Collected)
 	b.direct(good, 200, "result", receipts.Duplicate)
 	b.direct(b.pack(1, receipts.Low, both, 101), 409, "code", conflict)
 	b.receipts(4)
+	// What is quarantined or collected adds no record.
+	b.recorded(receiptstest.LowDrop, refused)
 	if entries, err := os.ReadDir(b.outbox); err != nil || len(entries) != 1 {
 		t.Errorf("the outbox holds %v, %v", entries, err)
 	}
@@ -292,13 +476,26 @@ func TestBundles(t *testing.T) {
 			b.pack(n, receipts.Low, recipients, size))
 	}
 	both := []string{receipts.High, receipts.Low}
+	id := receiptstest.ID(1).String()
+	// Each refused bundle adds exactly one PROMOTION_FAILED record.
+	var failures []event
+	failed := func(reason, transfer string) {
+		t.Helper()
+		failures = append(failures, event{name: "PROMOTION_FAILED", reason: reason, transfer: transfer})
+		b.recorded(receiptstest.HighDrop, failures)
+	}
 	b.expect(request(Promotion, "POST", promotionPath, []byte("no bundle")), 422, "code", "BAD_BUNDLE")
+	failed("BAD_BUNDLE", "")
 	send(bundle(1, []string{receipts.Low}, 10), 422, "code", "NOT_ELIGIBLE")
+	failed("NOT_ELIGIBLE", id)
 	send(bundle(1, both, limit), 413, "code", overLimit)
+	failed(overLimit, id)
 	tampered := bundle(1, both, 10)
 	tampered.Package = bytes.Clone(tampered.Package)
 	tampered.Package[len(tampered.Package)-1] ^= 1
 	send(tampered, 422, "code", "INCONSISTENT")
+	// A bundle that fails P1 to P9 is recorded without a transfer id.
+	failed("INCONSISTENT", "")
 	b.receipts(0)
 	if got := b.files("held"); got != 0 {
 		t.Errorf("%d refused bundles were kept", got)
@@ -309,6 +506,7 @@ func TestBundles(t *testing.T) {
 	send(good, 200, "result", "RECEIVED")
 	send(bundle(1, both, 11), 200, "result", "RECEIVED")
 	b.receipts(3)
+	b.recorded(receiptstest.HighDrop, failures)
 	if b.files("packages") != 1 || b.files("held") != 1 {
 		t.Error("want one collected package and one held")
 	}

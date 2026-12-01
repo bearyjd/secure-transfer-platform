@@ -82,6 +82,7 @@ func TestCommitAndReopen(t *testing.T) {
 	if got := commit(t, s, other(), "3", Conflict); got != nil {
 		t.Error("a conflict returns a receipt")
 	}
+	held(t, s, other())
 	before := count(t, s, testID, 3)
 	count(t, s, "01a21e97-e201-7b1b-aa7e-000000000000", 0)
 	if err := s.Close(); err != nil {
@@ -147,6 +148,62 @@ func TestFaultClaimsNothing(t *testing.T) {
 	commit(t, s, first(), "1", Collected)
 }
 
+// A receipt is signed and listed only after the package it speaks of is
+// stored: a package that cannot be written leaves no receipt, and a state that
+// opens again.
+func TestNoReceiptWithoutThePackage(t *testing.T) {
+	quarantine := []byte(testID + " quarantined " + manifestB)
+	for name, c := range map[string]struct {
+		unwritable string
+		// before is how many receipts there are when the write fails.
+		before int
+		fail   func(s *Store) error
+		retry  func(t *testing.T, s *Store)
+	}{
+		"a collection": {packagesDir, 0,
+			func(s *Store) error { _, _, err := s.Commit(first(), signer(first(), "1")); return err },
+			func(t *testing.T, s *Store) { commit(t, s, first(), "1", Collected) }},
+		"a conflict": {heldDir, 1,
+			func(s *Store) error { _, _, err := s.Commit(other(), signer(other(), "2")); return err },
+			func(t *testing.T, s *Store) { commit(t, s, other(), "2", Conflict); held(t, s, other()) }},
+		"a quarantine": {heldDir, 0,
+			func(s *Store) error { return s.Hold(other(), quarantine) },
+			func(t *testing.T, s *Store) {
+				if err := s.Hold(other(), quarantine); err != nil {
+					t.Fatal(err)
+				}
+				held(t, s, other())
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := open(t, dir)
+			if c.before == 1 {
+				commit(t, s, first(), "1", Collected)
+			}
+			path := filepath.Join(dir, c.unwritable)
+			if err := os.Chmod(path, 0o500); err != nil { //nolint:gosec // A directory, made unwritable.
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, dirMode) }) //nolint:gosec // A directory.
+			if err := c.fail(s); err == nil {
+				t.Fatal("answered without storing the package")
+			}
+			count(t, s, "", c.before)
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, dirMode); err != nil { //nolint:gosec // A directory.
+				t.Fatal(err)
+			}
+			s = open(t, dir)
+			count(t, s, "", c.before)
+			c.retry(t, s)
+			count(t, s, "", c.before+1)
+		})
+	}
+}
+
 func TestDamagedPackageIsAFault(t *testing.T) {
 	s := open(t, t.TempDir())
 	commit(t, s, first(), "1", Collected)
@@ -167,11 +224,21 @@ func TestDamagedPackageIsAFault(t *testing.T) {
 	count(t, s, "", 1)
 }
 
+// held fails the test unless the package is held apart, byte for byte.
+func held(t *testing.T, s *Store, p Package) {
+	t.Helper()
+	got, err := readFile(s.heldPath(p.Digest), maxPackage)
+	if err != nil || !bytes.Equal(got, p.Bytes) {
+		t.Errorf("the held package is %q, %v; want %q", got, err, p.Bytes)
+	}
+}
+
 func TestHoldNeverCollects(t *testing.T) {
 	s := open(t, t.TempDir())
 	if err := s.Hold(first(), []byte(testID+" quarantined "+manifestA)); err != nil {
 		t.Fatal(err)
 	}
+	held(t, s, first())
 	commit(t, s, first(), "1", Collected)
 	count(t, s, testID, 2)
 }

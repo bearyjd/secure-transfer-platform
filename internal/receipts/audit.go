@@ -31,7 +31,8 @@ type LocalEvent struct {
 	Sequence   uint64
 	OccurredAt uint64
 	Event      string
-	// TransferID is nil when no verified manifest named the transfer.
+	// TransferID is nil when the appliance names no transfer: it never names
+	// one that no verified manifest named.
 	TransferID *ID
 	Reason     string
 }
