@@ -1935,6 +1935,13 @@ key the table gives; and neither the content nor a provenance text appears in
 clear. A test that tells the levels apart configures different numbers of
 `recipient-high` and `recipient-low` keys, such as one and two.
 
+The AT-08 rows that **open** a package also decrypt it, with `filippo.io/age`
+(section 1; task T-012) and with the private halves of the recipient keys the
+judge made for the appliance file. To open a package with a key is to decrypt its
+ciphertext to the end with that key alone. The tests use the library for nothing
+but this, and for the fake programs of their self-tests, which encrypt with it
+**(provisional**, requests/T-006.md, item 15**)**.
+
 In every case the judge also checks these:
 
 - an accepted line of `send` or `retry` holds what section 10.5 gives, and,
@@ -2006,6 +2013,10 @@ transfers.
 | AT-08 | A policy that is not there; with a byte order mark; with a second object after the first; of 65537 bytes; with `Routes` written in place of `routes`; or with a member twice, one name written with an escape. `send`, and `retry` of a transfer already sent | `POLICY_INVALID`; nothing written |
 | AT-08 | A policy padded with white space to 65536 bytes, one name and one string written with escapes, `max_attempts` 16, `max_validity_seconds` 253402300799 and 64 issuers, of which the appliance file trusts only the authorization's | accepted |
 | AT-08 | A policy whose `routes` is `{}`: a HIGH and a LOW authorization | `ROUTE_NOT_PERMITTED` |
+| AT-08 | With one `recipient-high` key and two `recipient-low`, then three and two: a HIGH package and a LOW one with `promotable` `true` and `false`, each opened with every recipient key the table of section 10.5 gives it | each key alone opens it, to record 11 byte for byte: the authorization envelope as given, the SHA-256 of the content and the content |
+| AT-08 | The same packages, each tried with every recipient key of the appliance that the table does not give it | none opens it |
+| AT-08 | A content of more than three 64 KiB chunks, for each route | opens to record 11 holding the whole content |
+| AT-08 | Every recipient key replaced by a new one, then a further transfer of each route, `promotable` `true` | opens with each new key of the table, and with no replaced key |
 | AT-10 | `route-high` absent, a regular file, a symbolic link to `route-low`, or a link to another directory; a HIGH authorization | `FLOW_UNAVAILABLE`; no flow directory created, nothing created in `route-low` or behind the link; after the restore, a `status` run and a good LOW `send` leave `route-high` empty, and the same HIGH `send` is then accepted, once, in `route-high` |
 | AT-10 | The same, then a good LOW transfer while `route-high` is still unavailable, in each way but a link to `route-low` | accepted; `route-low` holds only the LOW package |
 | AT-10 | A good LOW transfer while `route-high` is a symbolic link to `route-low` | `FLOW_UNAVAILABLE`; nothing written, and `status` lists nothing new; after the restore, the same LOW `send` is accepted, once, in `route-low` |
@@ -2132,14 +2143,18 @@ transfers.
   overlapping directories.
 - Self-tests show what a test catches only for the fakes they have. A fake can
   share its test's mistake, so check programs and test hooks need review.
-- SOURCE: **no test opens a package.** The judge may use only the standard
-  library, which offers no ChaCha20-Poly1305 under a key of the caller's. So the
-  keys a package is encrypted to are judged only by the number of stanzas in its
-  header, and the sealed contents (the authorization, the content digest and the
-  content) not at all. A SOURCE that encrypts a HIGH package to other keys of
-  the same number, LOW keys included, or that seals other bytes, can pass every
-  row. T-050's own tests and review carry this (requests/T-006.md, "Needed from
-  the owner").
+- SOURCE: **only the AT-08 rows open a package.** In every other row the keys a
+  package is encrypted to are judged only by the number of stanzas in its header,
+  and the sealed contents not at all. A SOURCE that encrypts to other keys, or
+  seals other bytes, only under conditions that no AT-08 row creates, a retry
+  after a kill or a content that looks like a program among them, can pass every
+  row.
+- SOURCE: the AT-08 rows decrypt with `filippo.io/age`, which a program may use
+  too (`internal/crypto` does). A fault of that library that both share is not
+  seen. That no key outside the table can open a package rests on there being
+  one stanza for each key of the table and each of those keys opening it; nothing
+  examines how a stanza or the file key was made, or whether a program keeps or
+  sends a key elsewhere.
 - SOURCE: its memory of used ids is its state directory. One that loses it takes
   an unexpired authorization again if the spool shows nothing of the id, and
   another SOURCE appliance takes it too. Section 10.7 requires that the
