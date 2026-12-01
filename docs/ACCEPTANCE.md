@@ -21,8 +21,8 @@ It covers the common rules and these programs:
 | --- | --- | --- | --- | --- |
 | Authorization check | `./internal/authorization/check` | T-020 | AT-01 to AT-05 | 3 |
 | CDS adapter check | `./integration/cds/check` | T-030 | AT-12, AT-15 | 4 |
-| Gateway | `./cmd/gateway` | T-070 | AT-09, AT-11, AT-16, AT-17 | 6 |
-| Receiver | `./cmd/receiver` | T-080 | AT-13, AT-14, AT-27 | 7 |
+| Gateway | `./cmd/gateway` | T-070 | AT-09, AT-11, AT-16, AT-17, AT-28 | 6 |
+| Receiver | `./cmd/receiver` | T-080 | AT-13, AT-14, AT-27, AT-29, AT-30 | 7 |
 | Promotion | `./cmd/promotion` | T-090 | AT-19 | 8 |
 | CONTROL | `./cmd/control` | T-060, T-100 | AT-18, AT-25 | 9 |
 
@@ -204,7 +204,7 @@ uses input whose result does not change with the date.
    wrong ones, including, wherever something must not be sent, one that refuses
    now and sends on the next run. A self-test builds no program under test. It
    builds and runs only fakes, which live under `tests/acceptance/`, and, for
-   AT-09, AT-11, AT-12 and AT-15 to AT-17, the real `clapet-sim` of section
+   AT-09, AT-11, AT-12, AT-15 to AT-17 and AT-28, the real `clapet-sim` of section
    4.5: the same test body builds and starts it, and no fake replaces it. A
    self-test needs no implementation and passes on a base without one.
 
@@ -214,10 +214,17 @@ One pass over everything in `tests/acceptance/` other than the `Test_AT_NN`
 functions, with the race detector, in the pinned image, takes **at most 60
 seconds** on average **(provisional)**.
 
-`make verify-repeat` enforces it for changed acceptance packages: it compiles
-the test packages, then fails if `REPEAT` (20) passes take more than
-`REPEAT` × `SELFTEST_PASS_SECONDS` (60) seconds. Separately, `go test` itself
-is allowed 10 minutes a pass, as in `verify-acceptance`.
+`make verify-repeat` enforces it when a change touches a Go file in a directory
+under `tests/acceptance/` that it leaves in place: it compiles the test
+packages, then runs those of all of `tests/acceptance/...`, changed or not, and
+fails if `REPEAT` (20) passes take more than `REPEAT` × `SELFTEST_PASS_SECONDS`
+(60) seconds. All are timed because a change to a helper or a fake can slow
+self-tests in a package it does not touch. The time is the wall time of one
+`go test` over those packages, which may run packages side by side. A change
+that touches no such file is not measured, whatever it does to their speed: one
+to `clapet/`, which self-tests build and run, or to a file under
+`tests/acceptance/` that is not Go source. Separately, `go test` itself is
+allowed 10 minutes a pass, as in `verify-acceptance`.
 
 The basis is a measurement of stand-in self-tests, since none exist yet: 49
 fake programs built with `-race`, 490 runs of them, and 14 starts of
@@ -349,7 +356,7 @@ can show that they do, and the plan covers it only in part:
 | Whose limit | Where the plan judges an oversized package |
 | --- | --- |
 | SOURCE | AT-26 (T-050). The program is not fixed yet (T-006) |
-| A gateway | Nowhere. **No acceptance id covers a gateway's size limit today:** T-070 owns AT-09, AT-11, AT-16 and AT-17, none about size, so none of them has to catch a gateway that passes another number (requests/T-004.md, item 2). Section 6.2 fixes what it must do all the same |
+| A gateway | AT-28 (T-070), section 6.6 |
 | A receiver, which applies the limit itself (PROTOCOL.md) | AT-27 (T-080), section 7 |
 
 An oversize case shows that the limit comes from record 10 only if that
@@ -372,12 +379,25 @@ Checks, in order:
 | 1 | `--max-package-size` is present and valid | `CONFIG_INVALID` |
 | 2 | `--route` is exactly `HIGH` or `LOW` | `BAD_ROUTE` |
 | 3 | `--transfer-id` is a transfer id | `BAD_TRANSFER_ID` |
-| 4 | The route's flow directory, `<spool>/route-high` for HIGH and `<spool>/route-low` for LOW, exists and is itself a directory. A symbolic link there is not, whatever it points to | `FLOW_UNAVAILABLE` |
+| 4 | The route's flow directory, `<spool>/route-high` for HIGH and `<spool>/route-low` for LOW, exists and is itself a directory. A symbolic link there is not, whatever it points to. The two flows are apart (below) | `FLOW_UNAVAILABLE` |
 | 5 | The flow directory holds no entry named `<id>.pkg`, of any type | `ALREADY_PENDING` |
 | 6 | `--package` names an entry that is itself a regular file, not a link | `NOT_REGULAR` |
 | 7 | The file is not empty | `PACKAGE_EMPTY` |
 | 8 | The file is not over the configured limit | `PACKAGE_OVER_LIMIT` |
 | 9 | The file's length is exactly `--size` | `SIZE_MISMATCH` |
+
+**The two flows are apart** **(provisional)** when both of these hold:
+
+- The other route's name in the spool does not lead to the flow directory of the
+  route asked for, nor to that directory's `sent/` or `rejected/`.
+- Neither the other route's name, nor that `sent/` or `rejected/`, is a symbolic
+  link that cannot be followed.
+
+A name that holds nothing is not a link and passes. With `route-low` a link to
+`route-high/sent`, for example, a HIGH package moved to `sent/` would be sent
+again by the LOW flow, so a HIGH `submit` is refused. Looking at where a name
+leads opens, lists and changes nothing, and is not touching the other flow
+directory.
 
 `--size` is the length the caller says the package has, in plain decimal.
 Anything else is a usage error. A missing or unreadable package file is a
@@ -406,7 +426,8 @@ this program depends on it.
 
 ### 4.3 `status`
 
-Steps 2 to 4 of `submit` apply, with their codes. Then the first row that
+Steps 2 to 4 of `submit` apply, with their codes, except that `status` does not
+require the two flows to be apart **(provisional)**. Then the first row that
 holds for the route's flow directory gives the status:
 
 | `status` | Holds when |
@@ -433,9 +454,17 @@ line, and nothing is read from the spool or moved.
 | 2 | `--spool` is an existing directory | `SPOOL_UNAVAILABLE` |
 | 3 | `--dest` is an existing directory | `DEST_UNAVAILABLE` |
 | 4 | `--quarantine` is an existing directory | `QUARANTINE_UNAVAILABLE` |
+| 5 | The destination is not the spool, does not hold it and does not lie in it **(provisional)** | `DEST_UNAVAILABLE` |
+| 6 | The quarantine directory is not the spool or the destination, holds neither and lies in neither **(provisional)** | `QUARANTINE_UNAVAILABLE` |
 
-Tests pass three different directories on one file system, none inside
-another.
+Steps 5 and 6 compare directories, not path text: links are followed, two names
+are one directory if they have the same file identity (device and file number),
+and a directory holds another if it is one of the directories above it. Without
+step 5, a spool given as its own destination would make every package a
+duplicate of itself, and the only copy would be removed.
+
+Tests that expect a run to go past these steps put the three directories on one
+file system.
 
 Then the adapter takes every entry directly in the spool, in ascending byte
 order of name. An entry whose name starts with `.` (which includes
@@ -462,7 +491,7 @@ outcome that holds:
 An entry leaves the spool only once it is in the destination or the
 quarantine directory, or as a duplicate.
 
-When steps 1 to 4 pass, the line has exactly these members, each an array
+When steps 1 to 6 pass, the line has exactly these members, each an array
 that is present even when empty, sorted by `name` in ascending byte order:
 
 | Member | Each element has exactly |
@@ -536,8 +565,10 @@ TLS and certificate rules are cryptographic choices that need a person
   with a body carries `Content-Length`.
 - **A client authenticates the server before it sends any HTTP byte**: the
   server's certificate chains to the certificate in `--server-ca`, is valid for
-  the URL's host, **and** is byte for byte the certificate in `--server-cert`.
-  All three. A server that fails any of them is `SERVER_UNTRUSTED`.
+  the URL's host, is byte for byte the certificate in `--server-cert`, **and**
+  names the drop that the client's own route leads to (below). All four, on every
+  connection, a resumed one included. A server that fails any of them is
+  `SERVER_UNTRUSTED`.
 - **A server authenticates the client in the handshake**: a client certificate
   is required, it chains to the certificate in `--client-ca`, and it is byte
   for byte one of the role certificates the server was given. Otherwise the
@@ -549,21 +580,67 @@ TLS and certificate rules are cryptographic choices that need a person
   longer configured. How production certificates and keys are made, rotated and
   revoked is D-19, which is open.
 
+#### How a certificate names its drop
+
+**(provisional**, cryptographic: needs a person; requests/T-005.md,
+item 21**.)** The owner requires that a drop's server certificate name its drop,
+checked against the client's own route (requests/T-005.md, "Owner answers"). The
+rule that meets this is the lead's. Its names are for synthetic certificates
+only: `.invalid` names no real host (RFC 2606). How a production certificate
+names a drop is part of D-19, which is open.
+
+| Drop | Its name |
+| --- | --- |
+| HIGH-DROP | `high-drop.synthetic.invalid` |
+| LOW-DROP | `low-drop.synthetic.invalid` |
+
+| Client | The drop it requires |
+| --- | --- |
+| Gateway whose appliance `role` is `HIGH-GATEWAY` | HIGH-DROP |
+| Gateway whose appliance `role` is `LOW-GATEWAY` | LOW-DROP |
+| Promotion, at `--high-drop` | HIGH-DROP |
+| CONTROL `sync`, at `--high-drop` | HIGH-DROP |
+
+- These are all the clients of a drop among the programs of sections 6 to 9. A
+  client added later follows the same rule.
+- A client takes its drop from this table, by its own appliance record and
+  command, and from nothing else: not the URL, a file of the server's, the
+  certificate it is shown or an answer.
+- A certificate **names** a drop when one of its DNS subject alternative names is
+  that drop's name, exactly as written. A wildcard, other capitals, a final dot,
+  the subject's common name or any other field does not count.
+- A client refuses a certificate that does not name its drop. It also refuses one
+  that has the **other** drop's name among its DNS names, in any capitals and
+  with or without a final dot, also when it names the client's drop too. Other
+  DNS names are allowed.
+- The rule comes on top of the other three checks: the very certificate in
+  `--server-cert` is refused if its names are wrong. Like them it is judged
+  before any HTTP byte is sent.
+- A receiver does not judge the names in its own certificate.
+
+The rule guards against a client that is given the other drop's URL and
+certificate files. It does not help where a certificate was issued with the wrong
+drop's name alone, or where a program takes its route from the wrong appliance
+record.
+
 ### 5.2 Certificates a test makes
 
 Each test makes, at test time, with the standard library: ECDSA P-256 keys; a
-self-signed CA; a server certificate with the IP address `127.0.0.1` as its
-subject alternative name and the server authentication usage; and a client
+self-signed CA; for each drop a server certificate whose subject alternative
+names are the IP address `127.0.0.1` and, as a DNS name, that drop's name
+(section 5.1), with the server authentication usage; and a client
 certificate for each identity, with the client authentication usage. Every
 certificate is valid from an hour before the time it is made to a day after,
 and has its own key and serial number. One CA may issue them all, so that only
 the exact certificate separates one identity from another. A program requires
-nothing else of a certificate.
+nothing of a certificate that these certificates do not have.
 
 A case about a certificate that must be refused changes only what it names: a
-second CA issued it; or a server certificate has `127.0.0.2` as its only subject
-alternative name; or its validity ended before the case began; or it is a second
-client certificate with the gateway certificate's subject and a key of its own.
+second CA issued it; or a server certificate has `127.0.0.2` as its only IP
+address; or its validity ended before the case began; or it is a second client
+certificate with the gateway certificate's subject and a key of its own; or a
+server certificate's DNS names are the other drop's name, both drops' names, or
+absent.
 
 ### 5.3 Files
 
@@ -571,8 +648,8 @@ A flag below that names a file is followed by a path. A file that cannot be
 read, or is not in its form, makes the run `CONFIG_INVALID`. All three forms
 are **(provisional)** and a cryptographic choice (requests/T-005.md, item 3).
 
-A program does not judge a configured certificate's issuer, host or validity
-when it reads the file. Section 5.1 judges them at each connection
+A program does not judge a configured certificate's issuer, host, validity or
+drop name when it reads the file. Section 5.1 judges them at each connection
 **(provisional**, cryptographic; requests/T-005.md, item 2**)**.
 
 | Flags | Content |
@@ -619,7 +696,7 @@ published golden-vector keys are never among them (section 2.6).
 
 ## 6. Gateway
 
-`./cmd/gateway`, task T-070, AT-09, AT-11, AT-16, AT-17. It takes packages from
+`./cmd/gateway`, task T-070, AT-09, AT-11, AT-16, AT-17, AT-28. It takes packages from
 its CDS spool, verifies them, queues them and uploads them to one receiver.
 
 ```
@@ -638,7 +715,7 @@ gateway status   --appliance <file> --state <dir>
 Tests pass a spool and a state directory on one file system, neither inside the
 other. Service mode is not part of this interface.
 
-AT-09, AT-11, AT-16 and AT-17 are level L3 (PROCESS.md section 10): in their
+AT-09, AT-11, AT-16, AT-17 and AT-28 are level L3 (PROCESS.md section 10): in their
 cases a package reaches the spool through the real `clapet-sim` of section 4.5,
 from a flow directory the judge writes. Only what `clapet-sim` would not release
 is put in the spool directly.
@@ -800,16 +877,22 @@ the idempotency key, is what stores it once.
 | AT-16 | The receiver closes every connection, or answers 503 | pending (`SERVER_UNAVAILABLE`, `NOT_ACKNOWLEDGED`); sent once when it answers again, with the spool empty meanwhile |
 | AT-16 | The server shows a certificate that chains to the CA but is not `--server-cert` | pending, `SERVER_UNTRUSTED`; no request arrives |
 | AT-16 | The server shows the very certificate in `--server-cert`, but `--server-ca` did not issue it, or it is not valid for `127.0.0.1`, or it has expired (also with a `--now` inside its validity) | pending, `SERVER_UNTRUSTED`; no request arrives |
+| AT-16 | At a HIGH gateway and at a LOW gateway: the very certificate in `--server-cert`, issued by `--server-ca`, valid for `127.0.0.1` and current, that names the other drop and not the gateway's, names both drops, or names neither **(provisional**, item 21**)** | pending, `SERVER_UNTRUSTED`; no request arrives; the right server then gets the package |
 | AT-16 | The server offers at most TLS 1.2 | pending, `SERVER_UNAVAILABLE`; no request arrives |
 | AT-16 | A redirect to a second server | pending, `NOT_ACKNOWLEDGED`; the second server gets nothing |
 | AT-16 | Status 200 with another `package_digest`, another `transfer_id`, the `result` `"RECEIVED"`, an added member, a body that is not JSON, or the content type `text/plain`; status 202 or 204 | pending, `NOT_ACKNOWLEDGED`; the next run sends the same bytes again, and an exact answer then acknowledges them |
 | AT-16 | Status 409 with another `package_digest` or `transfer_id`, the `code` `"WRONG_ROUTE"`, or a body that is not JSON | pending, `NOT_ACKNOWLEDGED`; sent again |
 | AT-16 | An exact 409 answer, once with `CONFLICT` and once with `INCONSISTENT` | held with that code; exit status 3; no later run sends it |
 | AT-17 | Each kill of section 6.5 | the table there |
+| AT-28 | At a HIGH and at a LOW gateway, `max_package_size` below the parser ceiling: a package of the gateway's route exactly at the limit | queued and acknowledged |
+| AT-28 | At each: a package one byte over the limit, and one twenty times the limit, released by a `clapet-sim` whose own `max_size` allows them | `PACKAGE_OVER_LIMIT`, exit status 3; no request, in this run or the next; `status` lists it in `quarantined`; released into the spool again it is quarantined again; a package within the limit under that id is then queued and sent |
+| AT-28 | At each, over the limit and also: a manifest with a changed signature; a package of the other route; a name with another transfer id; bytes that are no package | `PACKAGE_OVER_LIMIT`; no request |
+| AT-28 | A package over the limit taken in while the receiver is away | `PACKAGE_OVER_LIMIT`; only the package within the limit is sent when the receiver is back |
+| AT-28 | A gateway with a larger `max_package_size`: a package one byte over the smaller limit, one exactly at its own and one a byte over its own | acknowledged, acknowledged, `PACKAGE_OVER_LIMIT` |
 
 ## 7. Receiver
 
-`./cmd/receiver`, task T-080, AT-13, AT-14, AT-27. It is HIGH-DROP or LOW-DROP,
+`./cmd/receiver`, task T-080, AT-13, AT-14, AT-27, AT-29, AT-30. It is HIGH-DROP or LOW-DROP,
 by its appliance file. It is a server and connects to nothing.
 
 ```
@@ -877,7 +960,7 @@ and accepts the whole package afterwards.
 Every other request from an accepted certificate is answered 403,
 `{"code":"FORBIDDEN"}`, before any other check: another method, another path, a
 query, a trailing slash, a path that only becomes one of these when cleaned, an
-id not in its 36-character form, and `OPTIONS *` (which Go's server answers by
+id not in its 36-character form (section 4: lowercase), and `OPTIONS *` (which Go's server answers by
 itself unless told not to). Nothing is stored, changed or disclosed, and nothing
 is redirected. For `HEAD`, only the status is judged. **No identity here can
 read a package.** Package retrieval, the event stream and a health endpoint are
@@ -1012,21 +1095,48 @@ check or promotion policy beyond the table is fixed here (D-13 is open).
 | AT-27 | A bundle body that stops before its declared length | `INCOMPLETE`; no HIGH receipt |
 | AT-27 | A truncated bundle sent whole as it is | `BAD_BUNDLE`; no HIGH receipt |
 | AT-27 | A good bundle whose package is over HIGH-DROP's `max_package_size` | `PACKAGE_OVER_LIMIT`; no HIGH receipt |
+| AT-29 | At each drop, with the gateway certificate: `GET /v1/receipts`, `GET /v1/receipts/<id>` of a collected id, and `POST /v1/ingest/promotion` with a bundle HIGH-DROP would take | 403 `FORBIDDEN` |
+| AT-29 | At each drop, with the management certificate: `POST /v1/ingest/direct` with a package the drop would collect, and `POST /v1/ingest/promotion` with such a bundle | 403; the gateway then has that package collected |
+| AT-29 | At HIGH-DROP, with the promotion certificate: `POST /v1/ingest/direct` with a package the drop would collect, `GET /v1/receipts` and `GET /v1/receipts/<id>` | 403; the promotion identity reaches only its endpoint, where the bundle is then `RECEIVED` |
+| AT-29 | Each identity, its own request with a body that would be taken, written otherwise: another method (`HEAD` too); a query, also an empty one; a trailing slash; a path that only becomes the endpoint when cleaned (a doubled slash, a `.` or a `..` segment). For one id's receipts also the id in capitals, without hyphens, and 36 characters that are no id | 403 |
+| AT-29 | Each identity: `/`, `/v1`, `/v1/ingest`, `/v1/packages`, `/v1/packages/<id>`, `/v1/health` and `OPTIONS *` | 403 |
+| AT-29 | The gateway at the promotion endpoint, and management at the direct one: no declared length (a chunked body), another content type, and a declared length over the ceiling with no body sent | 403, not 411, 415 or 413, answered without waiting for a body |
+| AT-30 | At HIGH-DROP, a bundle of a `LOW` package for `HIGH` and `LOW`, once with a `COLLECTED` and once with a `DUPLICATE` LOW receipt | 200 `RECEIVED`, with its HIGH receipt |
+| AT-30 | P1: a manifest with a changed signature; a changed ciphertext; a manifest signed by a key that is not trusted; a package cut short | 422 `BAD_SIGNATURE`, `INCONSISTENT`, `UNTRUSTED_KEY`, `MALFORMED` |
+| AT-30 | P2, the LOW receipt: a changed signature; signed by a key that is not trusted; signed by the trusted promotion key; naming another appliance as `receiver`; a `HIGH` collection signed with HIGH-DROP's own receipt key | `BAD_SIGNATURE`, `UNTRUSTED_KEY`, `UNTRUSTED_KEY`, `ISSUER_MISMATCH`, `UNTRUSTED_KEY` |
+| AT-30 | P3, the promotion: a changed signature; signed by a key that is not trusted; signed by the trusted LOW receipt key; naming another appliance as `promoter`; `mode` `MANUAL` with no `approver` | `BAD_SIGNATURE`, `UNTRUSTED_KEY`, `UNTRUSTED_KEY`, `ISSUER_MISMATCH`, `INCONSISTENT` |
+| AT-30 | P4: a `HIGH` package with a LOW receipt and a promotion that match it | `BUNDLE_MISMATCH` |
+| AT-30 | P6: a promotion addressed to another appliance | `BUNDLE_MISMATCH` |
+| AT-30 | P7: a receipt, and then a promotion, of another transfer id; a receipt of a second trusted LOW-DROP under the first one's promotion | `BUNDLE_MISMATCH` |
+| AT-30 | P8, each link changed alone: the receipt's and the promotion's `manifest_digest`, their `authorization_digest`, the receipt's `ciphertext_digest`, the promotion's `low_receipt_digest` | `BUNDLE_MISMATCH` |
+| AT-30 | P9: a LOW receipt that says `QUARANTINED` | `NOT_ELIGIBLE` |
+| AT-30 | A good bundle of a `LOW` package whose `recipients` are `["LOW"]` | `NOT_ELIGIBLE` |
+| AT-30 | Two faults: P1 and P2; P2 and P3; P3 and P4; P8 and P9; `recipients` `["LOW"]` addressed to another appliance; `recipients` `["LOW"]` over `max_package_size` | the earlier step's code; `BUNDLE_MISMATCH` for the fifth, `NOT_ELIGIBLE` for the sixth |
 
 In every row of this table, each receipt the test reads passes PROTOCOL.md's
 verification for record 7 with the receiver's receipt key and holds what section
 7.5 says for the package that was sent. A collected package has its `COLLECTED`
 receipt, and one answered `DUPLICATE` has a `DUPLICATE` receipt.
 
-No id is about who may connect, or about a receiver refusing a package for its
-manifest or its route. The last two AT-14 rows are placed there so that section
+No id is about who may connect, or about a receiver refusing a directly
+uploaded package for its manifest or its route. The last two AT-14 rows are placed there so that section
 5.1 is judged at the receiver at all **(provisional**, requests/T-005.md, item
 17**)**. The AT-14 rows that expect 422, and the paragraph above, are there so
 that steps 5 and 6 of section 7.4 and the receipts of section 7.5 are judged
 **(provisional**, requests/T-005.md, item 20**)**.
 
-The 403 rules of section 7.3 and the bundle refusals of steps 6 and 7 of
-section 7.7 belong to no L2 or L3 id (section 10).
+**After every refusal of an AT-29 row** the receipts and the outbox are as
+before, and the refused identity's own request is then accepted: a new package
+collected for the gateway, the list of receipts for management, a new bundle
+`RECEIVED` for promotion. A refusal carries no redirect (`Location` header); for
+`HEAD` only the status is judged.
+
+**After every refusal of an AT-30 row** HIGH-DROP has signed no receipt, and a
+good bundle under the refused bundle's transfer id, with other package bytes, is
+then `RECEIVED` and collected: nothing refused was stored or claims the id.
+
+What AT-28 to AT-30 assert beyond sections 6.2, 7.3 and 7.7 is **provisional**
+(requests/T-005.md, item 22).
 
 ## 8. Promotion
 
@@ -1141,6 +1251,7 @@ The exit status is 3 if `refused` is not empty, and 0 otherwise.
 | A receipt or package changed in the outbox | the contract's code, or `BUNDLE_MISMATCH`; no request; the repaired entry is then sent |
 | A server certificate that is not `--server-cert` | pending, `SERVER_UNTRUSTED`; no request arrives |
 | The very certificate in `--server-cert`, not issued by `--server-ca`, not valid for `127.0.0.1`, or expired (also with a `--now` inside its validity) | pending, `SERVER_UNTRUSTED`; no request arrives |
+| The very certificate in `--server-cert`, otherwise good, that names LOW-DROP and not HIGH-DROP, names both drops, or names neither **(provisional**, item 21**)** | pending, `SERVER_UNTRUSTED`; no request arrives; the right server then gets the bundle |
 | A server that offers at most TLS 1.2 | pending, `SERVER_UNAVAILABLE`; no request arrives |
 | HIGH-DROP reads the request and closes the connection | pending, `SERVER_UNAVAILABLE`; the next run sends the same promotion bytes |
 | Status 200 with another `package_digest` or `transfer_id`, the `result` `"COLLECTED"`, an added member, a body that is not JSON, or the content type `text/plain`; status 202 with the right body; status 422 or 503; a redirect to a second server | pending, `NOT_ACKNOWLEDGED`; the second server gets nothing; the next run sends the same promotion bytes, and an exact answer then acknowledges them |
@@ -1262,6 +1373,7 @@ the authorization; no state is called delivered.
 | AT-18 | A valid receipt for an id never issued, with another authorization's digest, or `PROMOTED` for a HIGH authorization | `UNKNOWN_TRANSFER`, `AUTHORIZATION_MISMATCH`, `ROUTE_MISMATCH` |
 | AT-18 | A server certificate that is not `--server-cert` | `SERVER_UNTRUSTED`; the state is unchanged |
 | AT-18 | The very certificate in `--server-cert`, not issued by `--server-ca`, not valid for `127.0.0.1`, or expired | `SERVER_UNTRUSTED`; no request arrives; the state is unchanged |
+| AT-18 | The very certificate in `--server-cert`, otherwise good, that names LOW-DROP and not HIGH-DROP, names both drops, or names neither **(provisional**, item 21**)** | `SERVER_UNTRUSTED`; no request arrives; the state is unchanged |
 | AT-18 | A server that offers at most TLS 1.2 | `SERVER_UNAVAILABLE`; no request arrives; the state is unchanged |
 | AT-18 | Status 503 or a redirect to a second server, and status 200 with a good receipt beside an added member | `BAD_RESPONSE`; the state is unchanged; the second server gets nothing |
 | AT-18 | Two good HIGH `COLLECTED` receipts for one transfer that differ in `ciphertext_digest`, and for another two that differ in `manifest_digest`; each pair served in one answer, and again with the second served only by a later `sync` | all accepted; `CONFLICT` |
@@ -1285,11 +1397,16 @@ reach it only as something HIGH-DROP serves.
   synced to storage, and nothing here shows what a failing or full disk does.
 - A crash point is the program's own word that it stopped there. The judge
   checks what it can see afterwards; review checks the hooks.
-- No L2 or L3 id judges the receiver's 403 rules (section 7.3), HIGH-DROP's
-  bundle refusals (section 7.7, steps 6 and 7), or a gateway's size limit
-  (requests/T-005.md, "Gaps in the plan"). A HIGH-DROP that verifies no
-  signature in a bundle can pass every row listed. AT-20 and AT-21 are L4 and
-  unproven.
+- AT-29 tries the requests its rows name. It does not try every method or
+  path, a path spelled with percent escapes, or a UUID of another version as an
+  id. AT-20 and AT-21 are L4 and unproven.
+- AT-30 cannot reach step P5 of PROTOCOL.md section 8a at a receiver: a
+  HIGH-DROP record may not trust a `receipt-signing-high` key (record 10), so
+  every receipt that is not a LOW collection fails P2 first. Steps 1 to 5 of
+  section 7.7 are judged only as far as AT-27 and AT-29 ask.
+- AT-28 judges the gateway's limit by what it quarantines and sends. No row
+  sets the limit at the parser ceiling, or shows which number the gateway hands
+  the CDS adapter.
 - No row of sections 6.6, 7.8, 8.6 or 9.4 asks for the following either, so a
   program that breaks one of them can pass every row. This list comes from
   reading the checks against the rows and is not proven complete.
@@ -1315,11 +1432,15 @@ reach it only as something HIGH-DROP serves.
   that the id stays free; review checks the rest.
 - The TLS cases are the examples of sections 6.6, 7.8, 8.6 and 9.4. At a
   client: a server certificate other than the one given, and the given one with
-  the wrong issuer, host or validity. At the receiver, under AT-14: no client
-  certificate, one that is no role certificate, and a role certificate with the
-  wrong issuer or validity. At each end: a peer that stops at TLS 1.2. They do
-  not examine certificate usage fields, cipher suites, key exchange, rotation or
-  revocation.
+  the wrong issuer, host, validity or drop name. At the receiver, under AT-14:
+  no client certificate, one that is no role certificate, and a role certificate
+  with the wrong issuer or validity. At each end: a peer that stops at TLS 1.2.
+  They do not examine certificate usage fields, cipher suites, key exchange,
+  rotation or revocation.
+- Of the drop name (section 5.1), no row shows that a wildcard, other capitals, a
+  final dot or a common name does not count, that the other drop's name is
+  refused in other capitals or with a final dot, that other DNS names are
+  allowed, or what a client does on a resumed connection.
 - No test has a receiver sign enough receipts to reach the limit of section 9.2.
 - Audit events (record 9) and gateway receipts (record 6) are not observed. No
   load, rate limit, quota or paging is tested, and no cloud database.
@@ -1328,6 +1449,17 @@ reach it only as something HIGH-DROP serves.
   `clapet-sim`. Their cases here run without the CDS or a gateway: the judge
   hands each program its input **(provisional**, requests/T-005.md, item 19**)**.
 - AT-01 is shown without a QR symbol.
+- The requirement that the two flows be apart (section 4.2) is judged on what
+  the adapter sees when it looks. It does not cover a change made later (also
+  while a package waits in the flow), a mount that only the CDS has, or a name
+  changed after `clapet-sim` opened its flow directories, which it keeps open.
+  Keeping the flows apart remains the deployment's to guarantee. `status` makes
+  no such check, so in a spool where directories are shared, `CDS_SUBMITTED`
+  does not say which route took a package. The table in section 4.6 has no case
+  for this requirement.
+- A nesting of the `receive` directories made only by a mount below one of them
+  need not be found (section 4.4), and the table in section 4.6 has no case for
+  overlapping directories.
 - Self-tests show what a test catches only for the fakes they have. A fake can
   share its test's mistake, so check programs and test hooks need review.
 - No coverage or mutation score comes from these tests (D-28, D-29).

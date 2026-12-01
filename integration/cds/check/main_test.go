@@ -239,3 +239,30 @@ func FuzzPlainDecimal(f *testing.F) {
 		}
 	})
 }
+
+// An entry in sent/ or rejected/ neither refuses a submit nor is changed by it
+// (docs/ACCEPTANCE.md section 4.2).
+func TestSubmitBesideEarlierCopies(t *testing.T) {
+	b := newBench(t)
+	put(t, filepath.Join(b.packages, "package"), "package")
+	flow := filepath.Join(b.spool, "route-high")
+	for _, place := range []string{"sent", "rejected"} {
+		if err := os.Mkdir(filepath.Join(flow, place), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending := `{"status":"PENDING","transfer_id":"` + id + `","flow":"route-high","size":7}`
+	expect(t, exitDone, pending, b.submit()...)
+	for _, place := range []string{"sent", "rejected"} {
+		moved := filepath.Join(flow, place, id+".pkg")
+		if err := os.Rename(filepath.Join(flow, id+".pkg"), moved); err != nil {
+			t.Fatal(err)
+		}
+		put(t, moved, "the earlier copy")
+		expect(t, exitDone, pending, b.submit()...)
+		got, err := os.ReadFile(moved) //nolint:gosec // A file the test made.
+		if err != nil || string(got) != "the earlier copy" {
+			t.Errorf("%s holds %q, %v", place, got, err)
+		}
+	}
+}

@@ -24,9 +24,10 @@ const (
 	CodeConflict              Code = "CONFLICT"
 )
 
-// Codes that docs/ACCEPTANCE.md does not fix: it leaves open what a submit does
-// when the flow's rejected/ or sent/ directory already holds the transfer.
-// Refusing is PROVISIONAL (docs/requests/T-030.md).
+// Codes that docs/ACCEPTANCE.md does not fix. Submit gives them when the flow's
+// rejected/ or sent/ directory already holds the transfer and the Submission
+// does not allow that directory. Refusing by default is PROVISIONAL
+// (docs/requests/T-030.md).
 const (
 	CodeAlreadyRejected  Code = "ALREADY_REJECTED"
 	CodeAlreadySubmitted Code = "ALREADY_SUBMITTED"

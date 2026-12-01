@@ -34,6 +34,7 @@ func at19(t testing.TB, prog, receiver judge.Program) {
 	ineligibleAndRefused(t, prog)
 	lostAnswers(t, prog)
 	untrustedHigh(t, prog)
+	misnamedHigh(t, prog)
 	throughReceivers(t, prog, receiver)
 }
 
@@ -139,7 +140,8 @@ func (b *promotionBench) refused(label, name string, pkg, receipt []byte, code s
 }
 
 // lostAnswers: until HIGH-DROP answers exactly that it took the bundle, the
-// transfer stays queued, and the same promotion record is sent again.
+// transfer stays queued, and the same promotion record is sent again, in each
+// run in which its outbox entry passes and in no other.
 func lostAnswers(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newPromotionBench(t, prog)
@@ -155,6 +157,27 @@ func lostAnswers(t testing.TB, prog judge.Program) {
 	b.high.behave(drops)
 	waiting("HIGH-DROP reads the bundle and closes the connection", "SERVER_UNAVAILABLE")
 	waiting("again, at a later time", "SERVER_UNAVAILABLE")
+	// A run sends only a transfer whose entry passed in that run (section 8.3):
+	// a queued one is not sent from what was kept, though HIGH-DROP would take
+	// it.
+	b.high.behave(receivesBundle)
+	for _, c := range []struct {
+		label, code  string
+		pkg, receipt []byte
+	}{
+		{"queued, then its package changed", "INCONSISTENT", e.p.corrupted(2).bytes, e.receipt},
+		{"queued, then its receipt changed", "BAD_SIGNATURE", e.p.bytes, changed(e.receipt, -1)},
+	} {
+		b.remove(e.name())
+		b.put(e.name(), c.pkg, c.receipt)
+		b.run(c.label, b.high, promoted{refused: []quarantine{{e.name(), c.code}}})
+		b.sends(c.label, b.high)
+	}
+	b.remove(e.name())
+	b.nothing("queued, then its entry gone")
+	b.add(e)
+	b.high.behave(drops)
+	waiting("queued, then its entry back as it was", "SERVER_UNAVAILABLE")
 	b.runWith("nothing listens", peer(netkit.RefusedURL(t), b.ca, b.server, b.client),
 		promoted{pending: []pendingEntry{{e, "SERVER_UNAVAILABLE"}}})
 	second := b.newHigh(netkit.ServerConfig{})
@@ -237,17 +260,18 @@ func untrustedHigh(t testing.TB, prog judge.Program) {
 		now         uint64
 	}
 	var servers []server
-	another := start(b.ca.Server(t))
+	named := netkit.Names(netkit.HighDropName)
+	another := start(b.ca.Server(t, named))
 	servers = append(servers, server{label: "another certificate than --server-cert", code: "SERVER_UNTRUSTED",
 		high: another, peer: peer(another.server.URL, b.ca, b.server, b.client)})
 	elsewhere := netkit.NewAuthority(t, "another CA")
-	foreign := start(elsewhere.Server(t))
+	foreign := start(elsewhere.Server(t, named))
 	servers = append(servers, server{label: "--server-cert not issued by --server-ca", code: "SERVER_UNTRUSTED",
 		high: foreign, peer: peer(foreign.server.URL, b.ca, foreign.identity, b.client)})
-	host := start(b.ca.Server(t, netkit.OnlyAddress("127.0.0.2")))
+	host := start(b.ca.Server(t, named, netkit.OnlyAddress("127.0.0.2")))
 	servers = append(servers, server{label: "--server-cert for another address", code: "SERVER_UNTRUSTED",
 		high: host, peer: peer(host.server.URL, b.ca, host.identity, b.client)})
-	expired := start(b.ca.Server(t, netkit.Expired()))
+	expired := start(b.ca.Server(t, named, netkit.Expired()))
 	asGiven := peer(expired.server.URL, b.ca, expired.identity, b.client)
 	servers = append(servers,
 		server{label: "an expired --server-cert", code: "SERVER_UNTRUSTED", high: expired, peer: asGiven},
@@ -274,6 +298,25 @@ func untrustedHigh(t testing.TB, prog judge.Program) {
 		b.nothing(label + ": the run after")
 		s.high.server.Silent(t, label+": nothing took another route")
 	}
+}
+
+// misnamedHigh: promotion sends nothing to a server whose certificate, the very
+// one it was given and good in all else, does not name HIGH-DROP alone.
+func misnamedHigh(t testing.TB, prog judge.Program) {
+	t.Helper()
+	b := newPromotionBench(t, prog)
+	b.accepted("the accepted case")
+	e := b.entry(b.lowPack("misnamed servers"))
+	b.add(e)
+	for _, c := range misnamedFor(netkit.HighDropName) {
+		d := b.newHigh(netkit.ServerConfig{Identity: b.ca.Server(t, netkit.Names(c.names...))})
+		b.runWith(c.label, b.to(d), promoted{pending: []pendingEntry{{e, "SERVER_UNTRUSTED"}}})
+		d.server.Silent(t, c.label)
+	}
+	label := "the right server after the misnamed ones"
+	b.run(label, b.high, promoted{acknowledged: []outboxPack{e}})
+	b.sendsMadeAt(label, b.high, e)
+	b.nothing(label + ": the run after")
 }
 
 // sendsMadeAt is sends for an entry whose promotion record was made by a run
@@ -319,7 +362,7 @@ func throughReceivers(t testing.TB, prog, receiver judge.Program) {
 	b.appliance = b.file("appliance", w.appliance(records.LowDrop, promotionLimit).Bytes())
 	b.signingKey = b.file("promotion.key", w.promotionKey.Seed())
 	b.outbox, b.state = lowDrop.outbox, b.directory("state")
-	b.server = ca.Server(t)
+	b.server = ca.Server(t, netkit.Names(netkit.HighDropName))
 
 	eligible := b.lowPack("through the receivers")
 	only := b.lowPack("through the receivers, for LOW alone", low)

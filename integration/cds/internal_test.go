@@ -372,3 +372,46 @@ func TestLockExcludes(t *testing.T) {
 		t.Errorf("a closed directory is still locked: %v", err)
 	}
 }
+
+// publish looks again with what the submission allows: an allowed directory that
+// gets the transfer meanwhile does not stop it, the other one does.
+func TestPublishAllowsOnlyWhatWasNamed(t *testing.T) {
+	for _, c := range []struct {
+		appears        string
+		sent, rejected bool
+		code           Code
+	}{
+		{"sent", true, false, ""},
+		{"rejected", false, true, ""},
+		{"rejected", true, false, CodeAlreadyRejected},
+		{"sent", false, true, CodeAlreadySubmitted},
+	} {
+		spool := t.TempDir()
+		path := filepath.Join(spool, "route-high")
+		if err := os.MkdirAll(filepath.Join(path, c.appears), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		flow := open(t, path)
+		name := internalID + ".pkg"
+		if _, err := flow.writeTemporary(name, strings.NewReader("package"), 16, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(path, c.appears, name), "another")
+		s := Submission{
+			Spool: spool, Route: RouteHigh, TransferID: internalID, Size: 7, MaxPackageSize: 16,
+			AllowSent: c.sent, AllowRejected: c.rejected,
+		}
+		err := publish(flow, s, name, 7)
+		var refusal *Refusal
+		switch {
+		case c.code == "" && err != nil:
+			t.Errorf("%s, allowed: %v", c.appears, err)
+		case c.code != "" && (!errors.As(err, &refusal) || refusal.Code != c.code):
+			t.Errorf("%s, not allowed: got %v, want %s", c.appears, err, c.code)
+		}
+		_, err = os.Lstat(filepath.Join(path, name))
+		if published := err == nil; published != (c.code == "") {
+			t.Errorf("%s, sent %t, rejected %t: published %t", c.appears, c.sent, c.rejected, published)
+		}
+	}
+}

@@ -73,6 +73,8 @@ type state struct {
 	Acknowledged map[string]entry `json:"acknowledged"`
 	Held         map[string]entry `json:"held"`
 	Quarantined  []entry          `json:"quarantined"`
+	// Claimed marks ids a faulty gateway treats as taken.
+	Claimed map[string]bool `json:"claimed,omitempty"`
 }
 
 type gateway struct {
@@ -125,7 +127,11 @@ func runOnce(f map[string]string) int {
 		}
 		now = &n
 	}
-	peer, ok := kit.NewPeer(f, "--receiver", now)
+	drop := kit.HighDropName
+	if a.Role == records.LowGateway {
+		drop = kit.LowDropName
+	}
+	peer, ok := kit.NewPeer(f, "--receiver", drop, now)
 	if !ok {
 		return kit.Refuse("CONFIG_INVALID")
 	}
@@ -307,8 +313,23 @@ func (g *gateway) check(path, name string) (id, digest, code string, err error) 
 		return "", "", "NOT_REGULAR", nil
 	case info.Size() == 0:
 		return "", "", "PACKAGE_EMPTY", nil
-	case uint64(info.Size()) > g.limit:
+	case g.over(info.Size()) && kit.Faulty("sends-over-limit-later"):
+		// Reported as refused, and queued for a later run all the same.
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return "", "", "", err
+		}
+		return id, hex.EncodeToString(records.Digest(content)), "PACKAGE_OVER_LIMIT", nil
+	case g.over(info.Size()) && !kit.Faulty("limit-after-verify"):
+		if kit.Faulty("over-limit-claims-id") {
+			if g.state.Claimed == nil {
+				g.state.Claimed = map[string]bool{}
+			}
+			g.state.Claimed[id] = true
+		}
 		return "", "", "PACKAGE_OVER_LIMIT", nil
+	case g.state.Claimed[id]:
+		return "", "", "CONFLICT", nil
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -333,6 +354,10 @@ func (g *gateway) check(path, name string) (id, digest, code string, err error) 
 	default:
 		return "", "", got, nil
 	}
+	if g.over(int64(len(content))) {
+		// Only a faulty gateway comes here with such a package.
+		return "", "", "PACKAGE_OVER_LIMIT", nil
+	}
 	wrongID := manifest.TransferID.String() != id
 	wrongRoute := manifest.Route != g.route
 	switch {
@@ -349,6 +374,20 @@ func (g *gateway) check(path, name string) (id, digest, code string, err error) 
 		return "", "", "CONFLICT", nil
 	}
 	return id, digest, "", nil
+}
+
+// over reports whether a file of this size is over the gateway's limit.
+func (g *gateway) over(size int64) bool {
+	limit := g.limit
+	switch {
+	case kit.Faulty("no-limit"):
+		return false
+	case kit.Faulty("fixed-limit"):
+		limit = 4096 // A number of its own in place of the record's.
+	case kit.Faulty("strict-limit"):
+		limit--
+	}
+	return uint64(size) > limit //nolint:gosec // A file's size.
 }
 
 // known is the package recorded under an id as queued, acknowledged or held.
