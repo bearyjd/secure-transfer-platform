@@ -1,6 +1,6 @@
 package acceptance
 
-// The bench of AT-09, AT-11, AT-16 and AT-17: the gateway of
+// The bench of AT-09, AT-11, AT-16, AT-17 and AT-28: the gateway of
 // docs/ACCEPTANCE.md section 6.
 //
 //	gateway run-once --appliance <file> --spool <dir> --state <dir> --receiver <url>
