@@ -155,6 +155,35 @@ func usage(u ...x509.ExtKeyUsage) func(*x509.Certificate) {
 	return func(c *x509.Certificate) { c.ExtKeyUsage = u }
 }
 
+// emptyUsage gives a certificate an extended key usage extension that is
+// present and lists nothing, which the library's template cannot say: the value
+// is an empty DER sequence.
+func emptyUsage(c *x509.Certificate) {
+	c.ExtKeyUsage, c.UnknownExtKeyUsage = nil, nil
+	c.ExtraExtensions = append(c.ExtraExtensions, pkix.Extension{
+		Id: asn1.ObjectIdentifier{2, 5, 29, 37}, Value: []byte{0x30, 0x00},
+	})
+}
+
+// intermediate issues, under a, the certificate of another authority for key,
+// then applies the changes. Two of one key are two certificates of one
+// authority.
+func (a ca) intermediate(t testing.TB, key *ecdsa.PrivateKey, changes ...func(*x509.Certificate)) ca {
+	t.Helper()
+	tmpl := template(t, "intermediate")
+	tmpl.IsCA, tmpl.BasicConstraintsValid = true, true
+	tmpl.KeyUsage = x509.KeyUsageCertSign
+	for _, change := range changes {
+		change(tmpl)
+	}
+	made := a.issueFor(t, key, tmpl)
+	parsed, err := x509.ParseCertificate(made.tls.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse intermediate: %v", err)
+	}
+	return ca{identity: made, parsed: parsed}
+}
+
 // keyUsage gives a certificate a key usage extension with exactly this value,
 // which the library's template cannot say for a usage of no bits.
 func keyUsage(value ...byte) func(*x509.Certificate) {

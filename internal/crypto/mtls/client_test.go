@@ -260,6 +260,132 @@ func TestAnAuthoritysUsagesBindWhatItIssued(t *testing.T) {
 	}
 }
 
+// judgedBySides runs, for each side, one exchange in which that side's peer
+// shows chain, its own certificate first, under the configured authority root.
+// accepted says whether the exchange must succeed; if not, it must be refused
+// on the certificate, with no byte of HTTP.
+func judgedBySides(t *testing.T, side x509.ExtKeyUsage, root ca, leaf identity, above []identity, accepted bool) {
+	t.Helper()
+	shown := tls.Certificate{PrivateKey: leaf.tls.PrivateKey, Certificate: [][]byte{leaf.tls.Certificate[0]}}
+	for _, authority := range above {
+		shown.Certificate = append(shown.Certificate, authority.tls.Certificate[0])
+	}
+	if side == x509.ExtKeyUsageServerAuth {
+		gateway := newCA(t).client(t)
+		dial, results := rawServer(rawConfig(shown), okReply)
+		c, _ := newTestClient(t, testURL, ClientFiles{
+			ServerCA: root.cert, ServerCert: leaf.cert, ClientCert: gateway.cert, ClientKey: gateway.key,
+		}, dial)
+		body, _, err := get(t, c)
+		got := <-results
+		if accepted {
+			if err != nil || body != "ok" {
+				t.Errorf("the server's certificate: got %q, %v; want it accepted", body, err)
+			}
+			return
+		}
+		if !errors.Is(err, ErrPeerUntrusted) {
+			t.Errorf("the server's certificate: error %v, want ErrPeerUntrusted", err)
+		}
+		if err := beyondRefusal(got.wire); err != nil || got.handshake == nil {
+			t.Errorf("the server received more than a refusal: %v; its handshake: %v", err, got.handshake)
+		}
+		return
+	}
+	server := newCA(t).server(t)
+	var count atomic.Int32
+	m := serve(t, ServerFiles{
+		Certificate: server.cert, Key: server.key, ClientCA: root.cert,
+		Roles: map[string][]byte{"gateway": leaf.cert},
+	}, roles(&count))
+	got := talk(t, m, &tls.Config{
+		MinVersion: tls.VersionTLS13, ServerName: "127.0.0.1",
+		Certificates: []tls.Certificate{shown},
+		// This client of the test's own judges nothing of the server.
+		InsecureSkipVerify: true, //nolint:gosec // The server's check of the client is under test.
+	}, plainGet)
+	switch {
+	case accepted && (!bytes.HasSuffix(got.answer, []byte("gateway")) || count.Load() != 1):
+		t.Errorf("the client's certificate: answered %q, %v; want it accepted", got.answer, got.handshake)
+	case !accepted && (len(got.answer) != 0 || count.Load() != 0):
+		t.Errorf("the client's certificate: answered %q, %d requests handled; want it refused",
+			got.answer, count.Load())
+	}
+}
+
+// sides are the two usages a peer's certificate can be judged for, each with the
+// other one and with the certificate that an authority issues for it.
+var sides = []struct {
+	name        string
+	side, other x509.ExtKeyUsage
+	issue       func(ca, *testing.T) identity
+}{
+	{"server", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth,
+		func(a ca, t *testing.T) identity { return a.server(t) }},
+	{"client", x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth,
+		func(a ca, t *testing.T) identity { return a.client(t) }},
+}
+
+// An authority with an extended key usage extension that lists neither the
+// peer's usage nor any purpose issues nothing that is accepted, an extension
+// that lists nothing included. That holds for the configured authority and for
+// one that a peer presents.
+func TestAnAuthoritysUsageExtensionMustAllowThePeersSide(t *testing.T) {
+	for _, s := range sides {
+		for name, tc := range map[string]struct {
+			change   func(*x509.Certificate)
+			accepted bool
+		}{
+			"absent":            {usage(), true},
+			"present and empty": {emptyUsage, false},
+			"the other side's":  {usage(s.other), false},
+			"its side's":        {usage(s.side), true},
+			"any purpose":       {usage(x509.ExtKeyUsageAny), true},
+		} {
+			t.Run(s.name+"/configured, the issuer/"+name, func(t *testing.T) {
+				root := newCA(t, tc.change)
+				judgedBySides(t, s.side, root, s.issue(root, t), nil, tc.accepted)
+			})
+			t.Run(s.name+"/configured, above a presented one/"+name, func(t *testing.T) {
+				root := newCA(t, tc.change)
+				mid := root.intermediate(t, newKey(t))
+				judgedBySides(t, s.side, root, s.issue(mid, t), []identity{mid.identity}, tc.accepted)
+			})
+			t.Run(s.name+"/presented/"+name, func(t *testing.T) {
+				root := newCA(t)
+				mid := root.intermediate(t, newKey(t), tc.change)
+				judgedBySides(t, s.side, root, s.issue(mid, t), []identity{mid.identity}, tc.accepted)
+			})
+		}
+	}
+}
+
+// One path whose authorities allow the peer's side is enough: a peer that
+// presents two certificates of one authority, in either order, is accepted if
+// one of the two allows its side.
+func TestAnotherPathThatAllowsThePeersSideIsEnough(t *testing.T) {
+	for _, s := range sides {
+		for name, refused := range map[string]func(*x509.Certificate){
+			"present and empty": emptyUsage,
+			"the other side's":  usage(s.other),
+		} {
+			t.Run(s.name+"/"+name, func(t *testing.T) {
+				root := newCA(t)
+				key := newKey(t)
+				bad := root.intermediate(t, key, refused)
+				good := root.intermediate(t, key, usage(s.side))
+				leaf := s.issue(good, t)
+				judgedBySides(t, s.side, root, leaf, []identity{bad.identity, good.identity}, true)
+				judgedBySides(t, s.side, root, leaf, []identity{good.identity, bad.identity}, true)
+				judgedBySides(t, s.side, root, leaf, []identity{bad.identity}, false)
+				// Another that allows nothing makes no allowed path.
+				another := root.intermediate(t, key, emptyUsage)
+				judgedBySides(t, s.side, root, leaf, []identity{bad.identity, another.identity}, false)
+			})
+		}
+	}
+}
+
 // A server's certificate states the server authentication usage. One that names
 // no usage, or any purpose alone, does not. The authority names none: the rule
 // is for the certificate that a peer shows.

@@ -100,9 +100,10 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 
 	// role names the holder of a verified connection, from which certificate it
 	// showed and from nothing written in it. The certificate states the client
-	// authentication usage.
+	// authentication usage, which the authorities of a verified chain allow.
 	role := func(state tls.ConnectionState) (string, bool) {
-		if !checked(state) || !states(state.PeerCertificates[0], x509.ExtKeyUsageClientAuth) {
+		if !checked(state, x509.ExtKeyUsageClientAuth) ||
+			!states(state.PeerCertificates[0], x509.ExtKeyUsageClientAuth) {
 			return "", false
 		}
 		name, ok := roles[string(state.PeerCertificates[0].Raw)]

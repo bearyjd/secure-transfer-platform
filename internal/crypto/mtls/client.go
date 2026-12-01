@@ -218,12 +218,13 @@ func NewClient(serverURL string, drop DropName, files ClientFiles) (*Client, err
 }
 
 // pinned returns the check that a server's certificate is the configured one,
-// states the server authentication usage and names the drop, on top of the
-// library's verification of it.
+// chains through authorities that allow server authentication, states that usage
+// and names the drop, on top of the library's verification of it.
 func pinned(certificate []byte, drop DropName) func(tls.ConnectionState) error {
 	return func(state tls.ConnectionState) error {
-		if !checked(state) {
-			return fmt.Errorf("connection was not verified in this handshake: %w", ErrPeerUntrusted)
+		if !checked(state, x509.ExtKeyUsageServerAuth) {
+			return fmt.Errorf("connection was not verified in this handshake for server authentication: %w",
+				ErrPeerUntrusted)
 		}
 		if !bytes.Equal(state.PeerCertificates[0].Raw, certificate) {
 			return fmt.Errorf("server certificate is not the pinned one: %w", ErrPeerUntrusted)
