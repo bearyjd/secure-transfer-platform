@@ -22,7 +22,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -198,7 +200,7 @@ func (r *receiver) serve(address string, pair tls.Certificate, ca *x509.Certific
 	server := &http.Server{
 		Handler:                      r,
 		TLSConfig:                    r.tlsConfig(pair, ca, pinned),
-		DisableGeneralOptionsHandler: true,
+		DisableGeneralOptionsHandler: !kit.Faulty("answers-options"),
 		ReadHeaderTimeout:            time.Minute,
 		TLSNextProto:                 map[string]func(*http.Server, *tls.Conn, http.Handler){},
 		ConnState:                    r.gate.state,
@@ -313,21 +315,78 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	gateway := bytes.Equal(peer, r.gateway) || (unknown && request.Method == http.MethodPost)
 	manager := bytes.Equal(peer, r.manager) || (unknown && request.Method == http.MethodGet)
 	promotion := r.promotion != nil && bytes.Equal(peer, r.promotion)
-	target := request.RequestURI
+	target := r.target(request)
+	if target != request.RequestURI && kit.Faulty("redirects-cleaned") {
+		// Any redirect is wrong, so where it leads does not matter.
+		http.Redirect(w, request, "/v1/ingest/direct", http.StatusTemporaryRedirect)
+		return
+	}
+	method := request.Method
+	if kit.Faulty("any-method") && method != http.MethodGet && method != http.MethodHead {
+		if strings.HasPrefix(target, "/v1/ingest/") {
+			method = http.MethodPost
+		}
+	}
+	if kit.Faulty("head-as-get") && method == http.MethodHead {
+		method = http.MethodGet
+	}
+	mayDirect := gateway || kit.Faulty("management-may-ingest") && manager ||
+		kit.Faulty("promotion-may-ingest") && promotion
+	mayPromote := promotion || (unknown && r.high) || kit.Faulty("gateway-may-promote") && gateway ||
+		kit.Faulty("management-may-promote") && manager
+	mayList := manager || kit.Faulty("gateway-may-list") && gateway || kit.Faulty("promotion-may-list") && promotion
+	id, one := strings.CutPrefix(target, "/v1/receipts/")
 	switch {
-	case gateway && request.Method == http.MethodPost && target == "/v1/ingest/direct":
+	case kit.Faulty("checks-request-first") && method == http.MethodPost && strings.HasPrefix(target, "/v1/ingest/") &&
+		request.Header.Get("Content-Type") == "text/plain":
+		r.reply(w, refusal(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE"))
+	case mayDirect && method == http.MethodPost && target == "/v1/ingest/direct":
 		r.upload(w, request, false)
-	case (promotion || (unknown && r.high)) && request.Method == http.MethodPost && target == "/v1/ingest/promotion":
+	case mayPromote && method == http.MethodPost && target == "/v1/ingest/promotion":
 		r.upload(w, request, true)
-	case manager && request.Method == http.MethodGet && target == "/v1/receipts":
+	case mayList && method == http.MethodGet && target == "/v1/receipts":
 		r.list(w, "")
-	case manager && request.Method == http.MethodGet && strings.HasPrefix(target, "/v1/receipts/") &&
-		len(target) == len("/v1/receipts/")+36:
-		r.list(w, strings.TrimPrefix(target, "/v1/receipts/"))
+	case mayList && method == http.MethodGet && one && (canonicalID.MatchString(id) ||
+		kit.Faulty("loose-id") && id != "" && !strings.ContainsAny(id, "/?")):
+		r.list(w, id)
+	case manager && method == http.MethodPost && target == "/v1/ingest/direct" && kit.Faulty("acts-then-forbids"):
+		// It takes the package in and then answers that it may not.
+		r.upload(discard{}, request, false)
+		r.reply(w, refusal(http.StatusForbidden, "FORBIDDEN"))
+	case kit.Faulty("unknown-not-found") && !strings.HasPrefix(target, "/v1/ingest/") &&
+		!strings.HasPrefix(target, "/v1/receipts"):
+		r.reply(w, refusal(http.StatusNotFound, "FORBIDDEN"))
+	case kit.Faulty("forbidden-discloses"):
+		r.reply(w, outcome{http.StatusForbidden, map[string]any{"code": "FORBIDDEN", "receipts": []any{}}})
 	default:
 		r.reply(w, refusal(http.StatusForbidden, "FORBIDDEN"))
 	}
 }
+
+// canonicalID is a transfer id in its 36-character lowercase form.
+var canonicalID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// target is what the request asks for: exactly as written, unless the receiver
+// is faulty.
+func (r *receiver) target(request *http.Request) string {
+	switch {
+	case kit.Faulty("ignores-query"):
+		return request.URL.EscapedPath()
+	case kit.Faulty("trailing-slash"):
+		return strings.TrimSuffix(request.RequestURI, "/")
+	case (kit.Faulty("cleans-paths") || kit.Faulty("redirects-cleaned")) && request.RequestURI != "*" &&
+		!strings.HasSuffix(request.RequestURI, "/"):
+		return path.Clean("/" + request.RequestURI)
+	}
+	return request.RequestURI
+}
+
+// discard takes an answer nobody is to see.
+type discard struct{}
+
+func (discard) Header() http.Header         { return http.Header{} }
+func (discard) Write(b []byte) (int, error) { return len(b), nil }
+func (discard) WriteHeader(int)             {}
 
 func (r *receiver) list(w http.ResponseWriter, id string) {
 	r.mu.Lock()
@@ -763,6 +822,42 @@ func (r *receiver) writeOutbox(id string, data, receipt []byte, replace bool) er
 }
 
 // promoted handles a bundle. The lock is held.
+// tolerated reports whether a faulty receiver lets the bundle's failure pass.
+func tolerated(b contract.Bundle, err error) bool {
+	says := func(text string) bool { return strings.Contains(err.Error(), text) }
+	packagePassed, receiptPassed := b.Package.Manifest.Source != "", b.Receipt.Receiver != ""
+	promotionPassed := b.Promotion.Promoter != ""
+	switch {
+	case !packagePassed:
+		return kit.Faulty("bundle-skips-package")
+	case !receiptPassed:
+		return kit.Faulty("bundle-skips-receipt")
+	case !promotionPassed:
+		return kit.Faulty("bundle-skips-promotion")
+	}
+	return kit.Faulty("bundle-any-route") && says("route is not LOW") ||
+		kit.Faulty("bundle-any-destination") && says("addressed to another") ||
+		kit.Faulty("bundle-any-transfer") && (says("transfer ids differ") || says("promoter is not")) ||
+		kit.Faulty("bundle-any-digest") && says("digests differ") ||
+		kit.Faulty("bundle-quarantined-eligible") && contract.Code(err) == "NOT_ELIGIBLE"
+}
+
+// refusedBundle answers a refused bundle. A faulty receiver signs a receipt for
+// it, lets it claim its id, or gives every failure one code.
+func (r *receiver) refusedBundle(m contract.Manifest, promotion []byte, code string) outcome {
+	known := m.TransferID != records.TransferID{}
+	if known && kit.Faulty("bundle-receipts-refused") {
+		r.sign(m, records.Quarantined, code, promotion)
+	}
+	if known && kit.Faulty("bundle-claims-refused") {
+		r.book.Collected[m.TransferID.String()] = "refused"
+	}
+	if kit.Faulty("bundle-one-code") {
+		code = "BUNDLE_MISMATCH"
+	}
+	return refusal(http.StatusUnprocessableEntity, code)
+}
+
 func (r *receiver) promoted(body []byte, seen map[string]string) (outcome, error) {
 	data, lowReceipt, promotion, err := contract.ParseBundle(body)
 	if err != nil {
@@ -781,12 +876,33 @@ func (r *receiver) promoted(body []byte, seen map[string]string) (outcome, error
 		return refusal(http.StatusUnprocessableEntity, "BAD_BUNDLE"), nil
 	}
 	b, err := contract.VerifyBundle(data, lowReceipt, promotion, r.appliance.ID, r.appliance.Trusted)
-	if err != nil {
+	m := b.Package.Manifest
+	if err != nil && m.Source == "" {
+		// A package that fails step P1: what a faulty receiver reads of it all
+		// the same.
+		if lenient, ok := unverified(data); ok {
+			m, m.Recipients = lenient, []string{records.High, records.Low}
+		}
+	}
+	known := m.TransferID != records.TransferID{}
+	notHigh := known && !slices.Contains(m.Recipients, records.High) && !kit.Faulty("bundle-any-recipients")
+	if notHigh && kit.Faulty("bundle-recipients-first") {
+		return refusal(http.StatusUnprocessableEntity, "NOT_ELIGIBLE"), nil
+	}
+	if notHigh && kit.Faulty("bundle-limit-first") && uint64(len(data)) > r.appliance.MaxPackageSize {
+		return refusal(http.StatusRequestEntityTooLarge, "PACKAGE_OVER_LIMIT"), nil
+	}
+	if err == nil && b.Receipt.Outcome == records.Duplicate && kit.Faulty("bundle-refuses-duplicate") {
+		return refusal(http.StatusUnprocessableEntity, "NOT_ELIGIBLE"), nil
+	}
+	if err != nil && !tolerated(b, err) {
+		return r.refusedBundle(m, promotion, contract.Code(err)), nil
+	}
+	if !known {
 		return refusal(http.StatusUnprocessableEntity, contract.Code(err)), nil
 	}
-	m := b.Package.Manifest
-	if !slices.Contains(m.Recipients, records.High) {
-		return refusal(http.StatusUnprocessableEntity, "NOT_ELIGIBLE"), nil
+	if notHigh {
+		return r.refusedBundle(m, promotion, "NOT_ELIGIBLE"), nil
 	}
 	if uint64(len(data)) > r.appliance.MaxPackageSize && !kit.Faulty("no-bundle-limit") {
 		if kit.Faulty("bundle-over-limit-receipted") {

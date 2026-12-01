@@ -89,7 +89,7 @@ func newControlBench(t testing.TB, prog judge.Program) *controlBench {
 		`{"who":"Synthetic originator","what":"Synthetic test package","when":1795809600,`+
 			`"where":"Test environment","why":"Integration testing"}`))
 	b.ca = netkit.NewAuthority(t, "control test CA")
-	b.server, b.client = b.ca.Server(t), b.ca.Client(t, "management")
+	b.server, b.client = b.ca.Server(t, netkit.Names(netkit.HighDropName)), b.ca.Client(t, "management")
 	b.high = b.newList(netkit.ServerConfig{})
 	return b
 }

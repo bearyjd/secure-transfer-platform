@@ -235,6 +235,8 @@ EVENT_CHECK = ('python3 -c \'import json, sys; print("gate-check: rejected"); '
                'print(json.dumps({"Action": "fail", "Test": "Test_AT_990"})); sys.exit(3)\'')
 GATE_REJECT_EVENT = ("known-good", {"stage": "gate", "outcome": "reject", "lines": ["gate-check: rejected"],
                                     "events": [{"action": "fail", "test": "Test_AT_990"}]})
+# The verify-red stage on the known-good change.
+RED_CASE = ("known-good", {"stage": "verify-red", "outcome": "accept", "lines": ["verify-red: PASS"]})
 CHECKOUT_LINE = "      - uses: actions/checkout@v4\n"
 LATER_CHECKOUT = ("      - name: Another checkout\n"
                   "        if: false\n"
@@ -642,6 +644,11 @@ CHECKS = [
      "PASS", "acceptance would run: make verify-acceptance IDS=AT-990"),
     ("deleted-test runs acceptance with BASE's required ids and the ratchet", "deleted-test", None,
      "PASS", "acceptance would run: make verify-acceptance IDS=AT-990 AT-991"),
+    ("a verify-red case runs make verify-red against the case's BASE", RED_CASE, None,
+     "PASS", "verify-red would run: make verify-red BASE="),
+    ("a verify-red case whose Gate step is disabled",
+     RED_CASE, workflow_edit(GATE_IF, "      - name: Gate\n        if: false\n"),
+     "FAIL", "never reached Gate"),
     # The invocation log and the workflow are size-checked before they are
     # read or parsed.
     ("invocation log over the size limit, in small records (decision case)",

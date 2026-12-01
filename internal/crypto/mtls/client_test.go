@@ -1,0 +1,568 @@
+package mtls
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func get(t *testing.T, c *Client) (string, int, error) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.URL()+"/v1/receipts", nil)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	return send(t, c, request)
+}
+
+func send(t *testing.T, c *Client, request *http.Request) (string, int, error) {
+	t.Helper()
+	response, err := c.Do(request)
+	if err != nil {
+		if response != nil {
+			t.Errorf("an answer came with the error %v", err)
+		}
+		return "", 0, err
+	}
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close body: %v", err)
+		}
+	}()
+	body, err := io.ReadAll(response.Body)
+	return string(body), response.StatusCode, err
+}
+
+// The baseline of every refusal below: the pinned server gets the request and
+// the client's certificate, and its answer comes back.
+func TestClientReachesThePinnedServer(t *testing.T) {
+	p := newPKI(t)
+	dial, results := rawServer(rawConfig(p.server.tls), okReply)
+	c, _ := newTestClient(t, testURL, p.clientFiles(), dial)
+
+	body, status, err := get(t, c)
+	if err != nil || status != 200 || body != "ok" {
+		t.Fatalf("got %q, %d, %v", body, status, err)
+	}
+	got := <-results
+	if got.handshake != nil || !bytes.HasPrefix(got.request, []byte("GET /v1/receipts HTTP/1.1\r\n")) {
+		t.Fatalf("server saw %q, handshake %v", got.request, got.handshake)
+	}
+	if len(got.peer) != 1 || !bytes.Equal(got.peer[0], p.gateway.tls.Certificate[0]) {
+		t.Fatalf("server saw %d client certificates, want the gateway's", len(got.peer))
+	}
+	if bytes.Contains(got.request, []byte("Accept-Encoding")) {
+		t.Errorf("the client asked for compression: %q", got.request)
+	}
+}
+
+func TestClientAcceptsOtherForms(t *testing.T) {
+	a := newCA(t)
+	gateway := a.client(t)
+	selfSigned := newCA(t, addresses("127.0.0.1"), named(HighDropName), usage(x509.ExtKeyUsageServerAuth))
+	cases := []struct {
+		name, url, address string
+		authority, server  identity
+	}{
+		{"a DNS name", "https://Receiver.test:8443", "Receiver.test:8443", a.identity,
+			a.server(t, func(c *x509.Certificate) {
+				c.IPAddresses, c.DNSNames = nil, []string{"receiver.test", string(HighDropName)}
+			})},
+		{"an IPv6 address", "https://[::1]:9/", "[::1]:9", a.identity, a.server(t, addresses("::1"))},
+		{"a certificate that names no usage", testURL, testAuthority, a.identity, a.server(t, usage())},
+		{"a certificate that is its own authority", testURL, testAuthority, selfSigned.identity, selfSigned.identity},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dial, results := rawServer(rawConfig(tc.server.tls), okReply)
+			var asked string
+			c, _ := newTestClient(t, tc.url, ClientFiles{
+				ServerCA: tc.authority.cert, ServerCert: tc.server.cert,
+				ClientCert: gateway.cert, ClientKey: gateway.key,
+			}, func(ctx context.Context, network, address string) (net.Conn, error) {
+				asked = network + " " + address
+				return dial(ctx, network, address)
+			})
+			if body, _, err := get(t, c); err != nil || body != "ok" {
+				t.Fatalf("got %q, %v", body, err)
+			}
+			if asked != "tcp "+tc.address {
+				t.Errorf("dialled %q, want tcp %s", asked, tc.address)
+			}
+			<-results
+		})
+	}
+}
+
+func TestClientRefusesAnUntrustedServer(t *testing.T) {
+	p := newPKI(t)
+	other := newCA(t)
+	oldCA := newCA(t, expired)
+	underOldCA := oldCA.server(t)
+	elsewhere := p.ca.server(t, addresses("127.0.0.2"))
+	old := p.ca.server(t, expired)
+	early := p.ca.server(t, notYetValid)
+	forClients := p.ca.server(t, usage(x509.ExtKeyUsageClientAuth))
+
+	cases := []struct {
+		name              string
+		shown             identity // what the server presents
+		authority, pinned []byte   // --server-ca and --server-cert
+	}{
+		{"another certificate of the same authority", p.ca.server(t), p.ca.cert, p.server.cert},
+		{"another authority's certificate", other.server(t), p.ca.cert, p.server.cert},
+		{"the pinned certificate, another authority configured", p.server, other.cert, p.server.cert},
+		{"the pinned certificate, for another address", elsewhere, p.ca.cert, elsewhere.cert},
+		{"the pinned certificate, expired", old, p.ca.cert, old.cert},
+		{"the pinned certificate, not yet valid", early, p.ca.cert, early.cert},
+		{"the pinned certificate, for client authentication only", forClients, p.ca.cert, forClients.cert},
+		{"the pinned certificate, its authority expired", underOldCA, oldCA.cert, underOldCA.cert},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dial, results := rawServer(rawConfig(tc.shown.tls), okReply)
+			files := p.clientFiles()
+			files.ServerCA, files.ServerCert = tc.authority, tc.pinned
+			c, dials := newTestClient(t, testURL, files, dial)
+
+			_, _, err := get(t, c)
+			if !errors.Is(err, ErrPeerUntrusted) {
+				t.Fatalf("error %v, want ErrPeerUntrusted", err)
+			}
+			got := <-results
+			if len(got.request) != 0 || got.handshake == nil {
+				t.Errorf("server received %q, handshake %v; want nothing", got.request, got.handshake)
+			}
+			if n := dials.Load(); n != 1 {
+				t.Errorf("%d connections, want 1", n)
+			}
+		})
+	}
+}
+
+// Failures that are not about the three certificate checks do not match
+// ErrPeerUntrusted, and still send nothing.
+func TestClientOtherHandshakeFailures(t *testing.T) {
+	p := newPKI(t)
+	older := rawConfig(p.server.tls)
+	older.MinVersion, older.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+	olderAndUntrusted := rawConfig(newCA(t).server(t).tls)
+	olderAndUntrusted.MinVersion, olderAndUntrusted.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+	// The pinned certificate is public: showing it takes no key.
+	stolen := p.server.tls
+	stolen.PrivateKey = newKey(t)
+	otherProtocol := rawConfig(p.server.tls)
+	// crypto/tls lets an HTTP/1.1 client pass an HTTP/2-only server, so the
+	// protocol here is neither.
+	otherProtocol.NextProtos = []string{"synthetic"}
+
+	for name, config := range map[string]*tls.Config{
+		"TLS 1.2 at most":                         older,
+		"TLS 1.2 at most and another certificate": olderAndUntrusted,
+		"the pinned certificate without its key":  rawConfig(stolen),
+		"another protocol only":                   otherProtocol,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dial, results := rawServer(config, okReply)
+			c, _ := newTestClient(t, testURL, p.clientFiles(), dial)
+			_, _, err := get(t, c)
+			if err == nil || errors.Is(err, ErrPeerUntrusted) {
+				t.Fatalf("error %v, want one that is not ErrPeerUntrusted", err)
+			}
+			if got := <-results; len(got.request) != 0 {
+				t.Errorf("server received %q, want nothing", got.request)
+			}
+		})
+	}
+}
+
+func TestClientSendsNoPlaintext(t *testing.T) {
+	p := newPKI(t)
+	received := make(chan []byte, 1)
+	c, _ := newTestClient(t, testURL, p.clientFiles(), func(context.Context, string, string) (net.Conn, error) {
+		client, server := pipe()
+		go func() {
+			first := make([]byte, 4096)
+			n, _ := server.Read(first)
+			_, _ = io.WriteString(server, okReply) // a server that speaks no TLS
+			_ = server.Close()
+			received <- first[:n]
+		}()
+		return client, nil
+	})
+	_, _, err := get(t, c)
+	if err == nil || errors.Is(err, ErrPeerUntrusted) {
+		t.Fatalf("error %v, want one that is not ErrPeerUntrusted", err)
+	}
+	if got := <-received; len(got) == 0 || got[0] != 22 || bytes.Contains(got, []byte("/v1/receipts")) {
+		t.Errorf("the first bytes sent were %q, want a TLS handshake record", got)
+	}
+}
+
+func TestClientConnectionFailure(t *testing.T) {
+	p := newPKI(t)
+	down := errors.New("synthetic: connection refused")
+	c, _ := newTestClient(t, testURL, p.clientFiles(),
+		func(context.Context, string, string) (net.Conn, error) { return nil, down })
+	if _, _, err := get(t, c); !errors.Is(err, down) || errors.Is(err, ErrPeerUntrusted) {
+		t.Fatalf("error %v, want the dialler's", err)
+	}
+}
+
+func TestClientEndsWithItsContext(t *testing.T) {
+	p := newPKI(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c, _ := newTestClient(t, testURL, p.clientFiles(), func(context.Context, string, string) (net.Conn, error) {
+		client, server := pipe()
+		go func() {
+			_, _ = server.Read(make([]byte, 1)) // a server that never answers
+			cancel()
+			_, _ = io.Copy(io.Discard, server)
+			_ = server.Close()
+		}()
+		return client, nil
+	})
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, testURL+"/", nil)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	if _, _, err := send(t, c, request); !errors.Is(err, context.Canceled) || errors.Is(err, ErrPeerUntrusted) {
+		t.Fatalf("error %v, want context.Canceled", err)
+	}
+}
+
+func TestClientFollowsNoRedirect(t *testing.T) {
+	p := newPKI(t)
+	for _, status := range []string{"301 Moved Permanently", "302 Found", "303 See Other",
+		"307 Temporary Redirect", "308 Permanent Redirect"} {
+		dial, results := rawServer(rawConfig(p.server.tls), "HTTP/1.1 "+status+
+			"\r\nLocation: "+testURL+"/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		c, dials := newTestClient(t, testURL, p.clientFiles(), dial)
+		_, got, err := get(t, c)
+		if err != nil || got < 300 || got > 399 || dials.Load() != 1 {
+			t.Errorf("%s: status %d, error %v, %d connections", status, got, err, dials.Load())
+		}
+		<-results
+	}
+}
+
+// A server that takes a request and closes without an answer gets it once,
+// also when net/http would consider the request safe to send again.
+func TestClientSendsARequestOnce(t *testing.T) {
+	p := newPKI(t)
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		dial, results := rawServer(rawConfig(p.server.tls), "")
+		c, dials := newTestClient(t, testURL, p.clientFiles(), dial)
+		var body io.Reader
+		if method == http.MethodPost {
+			body = strings.NewReader("synthetic")
+		}
+		request, err := http.NewRequestWithContext(t.Context(), method, testURL+"/", body)
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		request.Header.Set("Idempotency-Key", "synthetic")
+		if _, _, err := send(t, c, request); err == nil || errors.Is(err, ErrPeerUntrusted) {
+			t.Fatalf("%s: error %v, want one that is not ErrPeerUntrusted", method, err)
+		}
+		if got := <-results; !bytes.HasPrefix(got.request, []byte(method+" / ")) {
+			t.Errorf("%s: server saw %q", method, got.request)
+		}
+		if n := dials.Load(); n != 1 {
+			t.Errorf("%s: %d connections, want 1", method, n)
+		}
+	}
+}
+
+// Every request has a new connection and a whole handshake, also with a server
+// that offers to resume.
+func TestClientResumesNothing(t *testing.T) {
+	p := newPKI(t)
+	config := rawConfig(p.server.tls) // session tickets are on
+	dial, results := rawServer(config, strings.Replace(okReply, "Connection: close\r\n", "", 1))
+	c, dials := newTestClient(t, testURL, p.clientFiles(), dial)
+	for i := range 3 {
+		if _, _, err := get(t, c); err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		if got := <-results; got.resumed || len(got.peer) != 1 {
+			t.Errorf("request %d: resumed %t, %d certificates", i, got.resumed, len(got.peer))
+		}
+	}
+	if n := dials.Load(); n != 3 {
+		t.Errorf("%d connections for 3 requests", n)
+	}
+}
+
+func TestPinRefusesWhatWasNotVerified(t *testing.T) {
+	p := newPKI(t)
+	leaf, err := loadCertificate(p.server.cert)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	good := tls.ConnectionState{
+		Version:          tls.VersionTLS13,
+		PeerCertificates: []*x509.Certificate{leaf},
+		VerifiedChains:   [][]*x509.Certificate{{leaf, p.ca.parsed}},
+	}
+	check := pinned(leaf.Raw, HighDropName)
+	if err := check(good); err != nil {
+		t.Fatalf("the pinned certificate: %v", err)
+	}
+	for name, change := range map[string]func(*tls.ConnectionState){
+		"resumed":        func(s *tls.ConnectionState) { s.DidResume = true },
+		"TLS 1.2":        func(s *tls.ConnectionState) { s.Version = tls.VersionTLS12 },
+		"no certificate": func(s *tls.ConnectionState) { s.PeerCertificates = nil },
+		"not verified":   func(s *tls.ConnectionState) { s.VerifiedChains = nil },
+		"resumed, and the other drop's": func(s *tls.ConnectionState) {
+			other := *leaf
+			other.DNSNames = []string{string(LowDropName)}
+			s.DidResume, s.PeerCertificates = true, []*x509.Certificate{&other}
+		},
+		"the pinned bytes, naming the other drop": func(s *tls.ConnectionState) {
+			other := *leaf
+			other.DNSNames = []string{string(LowDropName)}
+			s.PeerCertificates = []*x509.Certificate{&other}
+		},
+		"another certificate first": func(s *tls.ConnectionState) {
+			s.PeerCertificates = []*x509.Certificate{p.ca.parsed, leaf}
+		},
+	} {
+		state := good
+		change(&state)
+		if err := check(state); !errors.Is(err, ErrPeerUntrusted) {
+			t.Errorf("%s: %v, want ErrPeerUntrusted", name, err)
+		}
+	}
+}
+
+// A server certificate names its drop (the owner's answer 3). A client whose
+// URL and certificate files are all another drop's sends it nothing.
+func TestClientReachesItsOwnDropAlone(t *testing.T) {
+	a := newCA(t)
+	gateway := a.client(t)
+	for _, tc := range []struct{ drop, other DropName }{
+		{HighDropName, LowDropName},
+		{LowDropName, HighDropName},
+	} {
+		own, other := string(tc.drop), string(tc.other)
+		cases := []struct {
+			name    string
+			names   []string // of the pinned certificate the server shows
+			trusted bool
+		}{
+			{"its drop", []string{own}, true},
+			{"its drop among other names", []string{"receiver.test", own, "*.synthetic.invalid"}, true},
+			{"the other drop", []string{other}, false},
+			{"no name", nil, false},
+			{"another name", []string{"receiver.test"}, false},
+			{"a wildcard", []string{"*.synthetic.invalid"}, false},
+			{"both drops", []string{own, other}, false},
+			{"both drops, the other first", []string{other, own}, false},
+			{"both drops, the other in capitals", []string{own, strings.ToUpper(other)}, false},
+			{"both drops, the other with a final dot", []string{own, other + "."}, false},
+			{"its drop in capitals", []string{strings.ToUpper(own)}, false},
+			{"its drop with a final dot", []string{own + "."}, false},
+			{"a name under its drop", []string{"x." + own}, false},
+			{"a name that begins as its drop", []string{own + ".test"}, false},
+		}
+		for _, c := range cases {
+			t.Run(own+"/"+c.name, func(t *testing.T) {
+				// The subject's common name is never read as a name.
+				server := a.server(t, named(c.names...), func(t *x509.Certificate) { t.Subject.CommonName = own })
+				dial, results := rawServer(rawConfig(server.tls), okReply)
+				client, err := NewClient(testURL, tc.drop, ClientFiles{
+					ServerCA: a.cert, ServerCert: server.cert,
+					ClientCert: gateway.cert, ClientKey: gateway.key,
+				})
+				if err != nil {
+					t.Fatalf("NewClient: %v", err)
+				}
+				client.dial = dial
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+					client.URL()+"/v1/ingest/direct", strings.NewReader("synthetic package"))
+				if err != nil {
+					t.Fatalf("request: %v", err)
+				}
+				body, _, err := send(t, client, request)
+				got := <-results
+				if c.trusted {
+					if err != nil || body != "ok" || !bytes.HasPrefix(got.request, []byte("POST /v1/ingest/direct ")) {
+						t.Fatalf("got %q, %v; server saw %q", body, err, got.request)
+					}
+					return
+				}
+				if !errors.Is(err, ErrPeerUntrusted) {
+					t.Errorf("error %v, want ErrPeerUntrusted", err)
+				}
+				if len(got.request) != 0 || len(got.peer) != 0 || got.handshake == nil {
+					t.Errorf("server received %q and %d certificates, handshake %v; want nothing",
+						got.request, len(got.peer), got.handshake)
+				}
+			})
+		}
+	}
+}
+
+// A resumed connection is refused by the library's own state as well, whatever
+// the certificate names.
+func TestPinRefusesAResumedSession(t *testing.T) {
+	p := newPKI(t)
+	leaf, err := loadCertificate(p.server.cert)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	config := p.peer(p.gateway.tls)
+	config.ClientSessionCache = tls.NewLRUClientSessionCache(1)
+	var states []tls.ConnectionState
+	config.VerifyConnection = func(state tls.ConnectionState) error {
+		states = append(states, state)
+		return pinned(leaf.Raw, HighDropName)(state)
+	}
+	dial, results := rawServer(rawConfig(p.server.tls), okReply) // session tickets are on
+	for i, resumed := range []bool{false, true} {
+		raw, err := dial(t.Context(), "tcp", testAuthority)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		conn := tls.Client(raw, config)
+		err = conn.HandshakeContext(t.Context())
+		if err == nil {
+			// Reading the answer takes the session ticket as well.
+			if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\n\r\n"); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if _, err := io.ReadAll(conn); err != nil {
+				t.Fatalf("read: %v", err)
+			}
+		}
+		_ = conn.Close()
+		<-results
+		if len(states) != i+1 || states[i].DidResume != resumed {
+			t.Fatalf("connection %d: %d states", i, len(states))
+		}
+		if resumed != errors.Is(err, ErrPeerUntrusted) {
+			t.Errorf("connection %d, resumed %t: %v", i, resumed, err)
+		}
+	}
+}
+
+// trackedBody records that a refused request's body was closed.
+type trackedBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *trackedBody) Close() error { b.closed = true; return nil }
+
+func TestClientRefusesOtherRequests(t *testing.T) {
+	p := newPKI(t)
+	c, dials := newTestClient(t, testURL, p.clientFiles(),
+		func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("dialled") })
+
+	for name, change := range map[string]func(*http.Request){
+		"another scheme":       func(r *http.Request) { r.URL.Scheme = "http" },
+		"another host":         func(r *http.Request) { r.URL.Host, r.Host = "127.0.0.2:8443", "" },
+		"another port":         func(r *http.Request) { r.URL.Host, r.Host = "127.0.0.1:8444", "" },
+		"no port":              func(r *http.Request) { r.URL.Host, r.Host = "127.0.0.1", "" },
+		"another Host header":  func(r *http.Request) { r.Host = "127.0.0.2:8443" },
+		"user information":     func(r *http.Request) { r.URL.User = url.User("someone") },
+		"an opaque URL":        func(r *http.Request) { r.URL.Opaque = "//127.0.0.2:8443/" },
+		"a transfer encoding":  func(r *http.Request) { r.TransferEncoding = []string{"chunked"} },
+		"a trailer":            func(r *http.Request) { r.Trailer = http.Header{"X-Synthetic": nil} },
+		"a body of no length":  func(r *http.Request) { r.ContentLength = 0 },
+		"a body of any length": func(r *http.Request) { r.ContentLength = -1 },
+		"no URL":               func(r *http.Request) { r.URL = nil },
+	} {
+		body := &trackedBody{Reader: strings.NewReader("synthetic")}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, testURL+"/", body)
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		request.ContentLength = 9
+		change(request)
+		if _, _, err := send(t, c, request); !errors.Is(err, ErrRequest) {
+			t.Errorf("%s: %v, want ErrRequest", name, err)
+		}
+		if !body.closed {
+			t.Errorf("%s: the body was not closed", name)
+		}
+	}
+	// A client that was not constructed sends nothing, and no request is
+	// refused as well.
+	whole, err := http.NewRequestWithContext(t.Context(), http.MethodGet, testURL+"/", nil)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		client  *Client
+		request *http.Request
+	}{
+		"a nil client":    {nil, whole},
+		"the zero client": {&Client{}, whole},
+		"no request":      {c, nil},
+	} {
+		response, err := tc.client.Do(tc.request)
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		if !errors.Is(err, ErrRequest) {
+			t.Errorf("%s: %v, want ErrRequest", name, err)
+		}
+	}
+	if n := dials.Load(); n != 0 {
+		t.Errorf("%d connections for refused requests, want none", n)
+	}
+	if got := (*Client)(nil).URL(); got != "" {
+		t.Errorf("URL of a nil client = %q", got)
+	}
+}
+
+func TestClientTransport(t *testing.T) {
+	// A proxy in the environment has no effect.
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.2:3128")
+	t.Setenv("HTTP_PROXY", "http://127.0.0.2:3128")
+	p := newPKI(t)
+	dial, results := rawServer(rawConfig(p.server.tls), okReply)
+	var asked []string
+	c, _ := newTestClient(t, testURL, p.clientFiles(), func(ctx context.Context, network, address string) (net.Conn, error) {
+		asked = append(asked, address)
+		return dial(ctx, network, address)
+	})
+	if _, _, err := get(t, c); err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	<-results
+	if len(asked) != 1 || asked[0] != testAuthority {
+		t.Errorf("dialled %q, want the server alone", asked)
+	}
+
+	tr := c.transport
+	if tr.Proxy != nil || !tr.DisableKeepAlives || !tr.DisableCompression || tr.TLSClientConfig != nil {
+		t.Errorf("transport allows a proxy, reuse, compression or a second configuration")
+	}
+	if !tr.Protocols.HTTP1() || tr.Protocols.HTTP2() || tr.Protocols.UnencryptedHTTP2() {
+		t.Errorf("transport protocols %v, want HTTP/1 only", tr.Protocols)
+	}
+	// Neither of the transport's diallers reaches anything else.
+	for _, d := range []func(context.Context, string, string) (net.Conn, error){tr.DialContext, tr.DialTLSContext} {
+		if conn, err := d(t.Context(), "tcp", "127.0.0.2:8443"); conn != nil || !errors.Is(err, ErrRequest) {
+			t.Errorf("another address: %v, %v", conn, err)
+		}
+	}
+	if conn, err := tr.DialTLSContext(t.Context(), "udp", testAuthority); conn != nil || !errors.Is(err, ErrRequest) {
+		t.Errorf("another network: %v, %v", conn, err)
+	}
+	if len(asked) != 1 {
+		t.Errorf("dialled %q", asked)
+	}
+}
