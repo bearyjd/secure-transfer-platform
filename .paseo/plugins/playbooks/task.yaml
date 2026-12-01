@@ -24,6 +24,9 @@ inputs:
 
 outputs:
   pr_url: { type: string, value: "{{ steps.deliver.outputs.pr_url }}" }
+  # T-231: factory checks this commit. It means something only beside pr_url: a
+  # run that ends blocked after a passed gate has it too.
+  commit: { type: string, value: "{{ steps.gate.outputs.commit }}" }
 
 steps:
   - id: spec_tests

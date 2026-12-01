@@ -23,6 +23,10 @@
 // replaced by a scripted stub and make and scripts/gate.sh by stand-ins. A
 // person's decision at a gate is given by the test.
 //
+// T-231: runs factory itself, in its own worktree, with its real scripts and
+// the real harness block, and stand-ins for npm, node, make and the task
+// playbook, whose child runs the plugin's fan-out starts.
+//
 // No polling and no sleeps: each wait resolves on the RunStore's own change
 // notifications, and a hang is caught by the runner's test timeout.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -79,17 +83,24 @@ afterAll(async () => {
   if (scratch) await rm(scratch, { recursive: true, force: true });
 });
 
-/** Just enough of the daemon API: one workspace, and no agent ever runs. */
-function fakePaseo(dir: string) {
+/**
+ * Just enough of the daemon API: workspaces that all show one directory, and no
+ * agent ever runs. created counts the workspaces a fan-out asked for.
+ */
+function fakePaseo(dir: string, created: unknown[] = []) {
   const ref = () => {
     throw new Error("a run asked for an agent");
   };
-  const workspace = { id: "ws", projectId: "p", workspaceDirectory: dir };
-  return { agents: { ref }, workspaces: { ref: () => ({ refresh: async () => workspace }) } };
+  const workspace = (id: string) => ({ id, projectId: "p", workspaceDirectory: dir });
+  const create = async (input: unknown) => {
+    created.push(input);
+    return { id: `wt${created.length}`, agents: { create: ref } };
+  };
+  return { agents: { ref }, workspaces: { ref: (id: string) => ({ refresh: async () => workspace(id) }), create } };
 }
 
 /** Runs a playbook until it ends or opens a gate, and prints its history. */
-async function run(id: string, inputs: Record<string, unknown> = {}, given?: { playbook: Playbook; dir: string }): Promise<Run> {
+async function run(id: string, inputs: Record<string, unknown> = {}, given?: { playbook: Playbook; dir: string; created?: unknown[]; pollMs?: number }): Promise<Run> {
   const entry = entries.get(id)!;
   expect(entry.errors).toEqual([]);
   const { playbook, dir } = given ?? { playbook: entry.playbook!, dir: repo };
@@ -97,9 +108,10 @@ async function run(id: string, inputs: Record<string, unknown> = {}, given?: { p
   await store.init();
   let wake = () => {};
   store.onChange(() => wake());
-  const runtime = new Runtime(store, { autoStartAgents: false });
+  // pollMs: how often the plugin looks at a fan-out's child runs; unset, its own.
+  const runtime = new Runtime(store, { autoStartAgents: false, pollMs: given?.pollMs });
   runtimes.push(runtime);
-  await runtime.attach(fakePaseo(dir));
+  await runtime.attach(fakePaseo(dir, given?.created));
   const started = await runtime.startPlaybook({ id: "", workspaceId: "ws", cwd: dir }, id, inputs, { playbook });
   const settled = (after?: string) =>
     new Promise<Run>((resolve) => {
@@ -160,6 +172,8 @@ describe("loading", () => {
     expect(Object.fromEntries([...entries].filter(([, e]) => e.errors.length).map(([id, e]) => [id, e.errors]))).toEqual({});
     for (const id of ["harness", "spec_tests", "units", "quality", "gate", "review", "deliver", "toy_spec_tests", "toy_units", "toy_spec_units", "toy_quality", "toy_gate", "toy_review", "toy_deliver", "toy_task"]) expect(entries.get(id)?.hidden, id).toBe(true);
     expect(entries.get("task")?.hidden).toBe(false);
+    expect(entries.get("factory")?.hidden).toBe(false);
+    expect(entries.get("milestone")?.hidden).toBe(true);
   });
 
   it.each(["spec_tests", "units", "quality", "gate", "review", "deliver", "task"])("the toy of %s keeps its steps, outcomes, outputs and routes", (id) => {
@@ -282,6 +296,9 @@ describe("the composed task playbook", () => {
     expect(sources("deliver.unchanged")).toEqual({ commit });
     expect(sources("deliver.open_pr")).toEqual({ task_id: TASK_ID, commit });
     expect(task().outputs.pr_url?.source).toBe("{{ steps.deliver.open_pr.outputs.pr_url }}");
+    // What factory checks: the commit the gate passed, which deliver then publishes.
+    expect(task().outputs.commit?.source).toBe(commit);
+    expect(entries.get("toy_task")!.playbook!.outputs.commit?.source).toBe(commit);
   });
 
   it("puts every step after the one before it, so none runs past a rejection", () => {
@@ -656,6 +673,7 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
       expect(steps(seen)).toEqual([...BUILD, "read", "open_pr"]);
       expect(seen.at(-1)!.inputs).toEqual({ task_id: "T-020", commit: passed });
       expect(runOutcomes(r)).toEqual([]);
+      expect((r as Run & { outputs: Record<string, string> }).outputs.commit).toBe(passed);
     });
 
     it.each([
@@ -1077,5 +1095,281 @@ describe("validate.mjs, with the plugin's own loader", () => {
     await edit(root, "harness.yaml", from, to);
     const out = validate(root);
     expect(out.status, out.said).toBe(0);
+  });
+});
+
+/** Stands in for npm, node and make as the factory's scripts call them. */
+const FACTORY_TOOLS = `#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+name = pathlib.Path(sys.argv[0]).name
+target = next((a for a in sys.argv[1:] if a.startswith(("verify", "gate-selftest"))), "")
+if name == "make":
+    tracked = subprocess.run(["git", "ls-files", "internal"], capture_output=True, text=True).stdout.split()
+    with open(os.environ["FACTORY_LOG"], "a") as log:
+        log.write(json.dumps({"made": target, "tracked": tracked}) + "\\n")
+if os.environ.get("STUB_FAILS") in (name, target):
+    sys.exit(1)
+if name == "node":
+    files = len(list((pathlib.Path(sys.argv[3]) / ".paseo/plugins/playbooks").glob("*.yaml")))
+    print(json.dumps({"valid": True, "playbooks": files, "errors": 0}))
+if target == "gate-selftest":
+    print("gate-selftest-check: PASS: stand-in")
+    print("gate-selftest: 31 of 31 case(s): 31 pass, 0 pending, 0 fail")
+`;
+
+/** Stands in for the task playbook: its inputs, outcomes and outputs, and two script steps. */
+const STUB_TASK = `title: Stand-in for task
+manager: { mode: none }
+outcomes: [success, blocked]
+inputs:
+  task_id: { type: string, required: true }
+outputs:
+  pr_url: { type: string, value: "{{ steps.open.outputs.pr_url }}" }
+  commit: { type: string, value: "{{ steps.gate.outputs.commit }}" }
+steps:
+  - id: gate
+    script: { run: stub-task }
+    inputs: [task_id]
+    outputs: { commit: { type: string } }
+    outcomes: [passed, blocked]
+    on:
+      blocked: { end: blocked }
+  - id: open
+    needs: [gate]
+    script: { run: stub-task }
+    inputs: [task_id]
+    outputs: { pr_url: { type: string } }
+`;
+
+/** Pushes one commit for its task from a clone of its own, as STUB_TASKS says: pr (default), blocked, fail or conflict. */
+const STUB_TASK_SCRIPT = `#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys, tempfile
+task, step = os.environ["PLAYBOOK_INPUT_TASK_ID"], os.environ["PLAYBOOK_STEP_ID"]
+mode = json.loads(os.environ.get("STUB_TASKS", "{}")).get(task, "pr")
+if step == "open":
+    print(json.dumps({"outputs": {"pr_url": "https://example.invalid/pr/" + task}}))
+    sys.exit(0)
+with open(os.environ["FACTORY_LOG"], "a") as log:
+    log.write(json.dumps({"task": task}) + "\\n")
+if mode == "fail":
+    sys.exit(1)
+origin = subprocess.run(["git", "remote", "get-url", "origin"], check=True, capture_output=True, text=True).stdout.strip()
+clone = tempfile.mkdtemp(dir=os.environ["FACTORY_SCRATCH"])
+def git(*args):
+    return subprocess.run(["git", "-C", clone, *args], check=True, capture_output=True, text=True).stdout.strip()
+subprocess.run(["git", "clone", "-q", origin, clone], check=True, capture_output=True)
+path = pathlib.Path(clone) / ("internal/shared.txt" if mode == "conflict" else f"internal/{task.lower()}/code.go")
+path.parent.mkdir(parents=True, exist_ok=True)
+path.write_text(task + "\\n")
+git("add", "-A")
+git("commit", "-q", "-m", task + ": stub")
+git("push", "-q", "origin", "HEAD:refs/heads/pr/" + task)
+print(json.dumps({"outcome": "blocked" if mode == "blocked" else "passed", "outputs": {"commit": git("rev-parse", "HEAD")}}))
+`;
+
+describe("the factory playbook", () => {
+  const factory = () => entries.get("factory")!.playbook!;
+  const STEPS = ["harness.validate", "harness.selftest", "plan", "build", "integrate"];
+
+  it("is harness, plan, build, integrate, each after the one before, with no agent of its own", () => {
+    expect(factory().steps.map((s) => [s.id, s.needs, s.role])).toEqual(STEPS.map((id, i) => [id, i ? [STEPS[i - 1]] : [], undefined]));
+    expect([factory().managerMode, factory().outcomes]).toEqual(["none", ["success", "incomplete"]]);
+    expect(JSON.stringify(factory().isolation)).toContain("worktree");
+    for (const id of ["plan", "integrate"]) {
+      const found = factory().steps.find((s) => s.id === id)!;
+      expect(found.outcomes[0], id).toBe("no_verdict");
+      expect((found.on as Record<string, unknown>).no_verdict).toMatchObject({ kind: "fail" });
+    }
+    const sources = (id: string) => Object.fromEntries(Object.entries(factory().steps.find((s) => s.id === id)!.inputs).map(([name, input]) => [name, input.source]));
+    expect(sources("build")).toEqual({ items: "{{ steps.plan.outputs.items }}" });
+    expect(sources("integrate")).toEqual({
+      items: "{{ steps.plan.outputs.items }}",
+      results: "{{ steps.build.outputs.results }}",
+      left: "{{ steps.plan.outputs.left }}",
+    });
+  });
+
+  it("keeps the name milestone only as a hidden way to run factory", () => {
+    const milestone = entries.get("milestone")!.playbook!;
+    expect(milestone.steps.map((s) => s.id)).toEqual(STEPS.map((id) => `factory.${id}`));
+    expect(JSON.stringify(milestone.isolation)).toContain("worktree");
+  });
+
+  describe("run with its real scripts, and the task playbook, make, npm and node stubbed", () => {
+    const saved = { ...process.env };
+    let dir = "";
+    let log = "";
+    let start = "";
+    let created: unknown[] = [];
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    const put = async (name: string, text: string, mode?: number) => {
+      await mkdir(path.dirname(name), { recursive: true });
+      await writeFile(name, text);
+      if (mode) await chmod(name, mode);
+    };
+    const toml = (tasks: Array<[string, string]>) =>
+      'protected = ["tasks/", "tools/", "scripts/", ".paseo/", "Makefile"]\n' +
+      tasks.map(([id, role]) => `[[task]]\nid = "${id}"\ntitle = "t"\nrole = "${role}"\ndepends = []\npaths = ["internal/${id.toLowerCase()}/", "internal/shared.txt"]\nacceptance = []\ndone = "d"\n`).join("");
+    const BOTH: Array<[string, string]> = [["T-020", "implementer"], ["T-021", "implementer"]];
+
+    beforeAll(async () => {
+      const root = path.join(scratch, "factory");
+      dir = path.join(root, "repo");
+      log = path.join(root, "factory.log");
+      await mkdir(path.join(root, "clones"), { recursive: true });
+      Object.assign(process.env, {
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@invalid",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@invalid",
+        FACTORY_LOG: log,
+        FACTORY_SCRATCH: path.join(root, "clones"),
+        PATH: `${path.join(root, "bin")}${path.delimiter}${saved.PATH}`,
+      });
+      const plugin = path.join(root, "plugin");
+      await put(path.join(plugin, "loader"), "stand-in\n");
+      git(plugin, "init", "-q", "-b", "main");
+      git(plugin, "add", "-A");
+      git(plugin, "commit", "-q", "-m", "start");
+      const folder = path.join(dir, ".paseo/plugins/playbooks");
+      await cp(path.join(repo, ".paseo/plugins/playbooks"), folder, {
+        recursive: true,
+        filter: (from) => !["node_modules", "__pycache__"].includes(path.basename(from)),
+      });
+      await writeFile(path.join(folder, "validate/pin.json"), JSON.stringify({ repository: `file://${plugin}`, commit: git(plugin, "rev-parse", "HEAD") }));
+      await writeFile(path.join(folder, "task.yaml"), STUB_TASK);
+      await put(path.join(folder, "scripts/stub-task"), STUB_TASK_SCRIPT, 0o755);
+      for (const name of ["npm", "node", "make"]) await put(path.join(root, "bin", name), FACTORY_TOOLS, 0o755);
+      await mkdir(path.join(dir, "tools"), { recursive: true });
+      await cp(path.join(repo, "tools/plan.py"), path.join(dir, "tools/plan.py"));
+      await put(path.join(dir, "tasks/tasks.toml"), toml(BOTH));
+      await put(path.join(dir, "acceptance/matrix.toml"), "");
+      await put(path.join(dir, "Makefile"), "");
+      await put(path.join(dir, "internal/shared.txt"), "start\n");
+      git(dir, "init", "-q", "-b", "main");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", "start");
+      start = git(dir, "rev-parse", "HEAD");
+      const origin = path.join(root, "origin.git");
+      git(root, "init", "-q", "--bare", "-b", "main", origin);
+      git(dir, "remote", "add", "origin", origin);
+      git(dir, "push", "-q", "origin", "main");
+      git(dir, "fetch", "-q", "origin");
+    });
+
+    afterAll(() => {
+      for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+      Object.assign(process.env, saved);
+    });
+
+    /** Runs factory on a fresh origin holding the given plan, with the given stubs. */
+    async function start_(tasks = BOTH, stubs: Record<string, string> = {}, script?: [string, string]): Promise<Run> {
+      const origin = path.join(scratch, "factory/origin.git");
+      for (const ref of git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/pr").split("\n").filter(Boolean)) git(origin, "update-ref", "-d", ref);
+      git(dir, "reset", "-q", "--hard", start);
+      await writeFile(path.join(dir, "tasks/tasks.toml"), toml(tasks));
+      // A script of the run's worktree comes from origin/main, so a broken one is committed there.
+      if (script) await writeFile(path.join(dir, ".paseo/plugins/playbooks/scripts", script[0]), `#!/bin/sh\n${script[1]}\n`);
+      git(dir, "commit", "-q", "--allow-empty", "-a", "-m", "plan: this run");
+      git(origin, "update-ref", "refs/heads/main", start);
+      git(dir, "push", "-q", "origin", "HEAD:main");
+      git(dir, "fetch", "-q", "origin");
+      await rm(log, { force: true });
+      for (const name of ["STUB_TASKS", "STUB_FAILS"]) delete process.env[name];
+      Object.assign(process.env, stubs);
+      created = [];
+      const entry = (await loadPlaybooks(dir)).entries.find((e) => e.id === "factory")!;
+      expect(entry.errors).toEqual([]);
+      return run("factory", {}, { playbook: entry.playbook!, dir, created, pollMs: 100 });
+    }
+
+    const logged = async (): Promise<Array<{ made?: string; task?: string; tracked?: string[] }>> =>
+      (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    const made = async () => (await logged()).flatMap((l) => (l.made === undefined ? [] : [l.made]));
+    const asked = async () => (await logged()).flatMap((l) => (l.task === undefined ? [] : [l.task])).sort();
+    const reason = (r: Run) => String(r.steps.integrate!.outputs?.reason);
+    const attempts = (r: Run) => STEPS.map((id) => r.steps[id]!.attempts.length);
+
+    it("runs the four steps in order, builds each ready task and checks the merged commits", async () => {
+      const r = await start_();
+      expect([r.status, r.failure ?? "", r.gates.length]).toEqual(["completed", "", 0]);
+      // The run had a worktree of its own, under the test's directory.
+      expect((r as Run & { worktree?: { path: string } }).worktree?.path.startsWith(scratch)).toBe(true);
+      expect(r.history.filter((e) => e.type === "step_started").map((e) => e.stepId)).toEqual(STEPS);
+      expect([outcome(r, "plan"), outcome(r, "build"), outcome(r, "integrate")]).toEqual(["ready", "all_completed", "integrated"]);
+      expect(runOutcomes(r)).toEqual([expect.stringMatching(/^integrate .*\bsuccess\b/)]);
+      expect(created).toHaveLength(2);
+      expect(await asked()).toEqual(["T-020", "T-021"]);
+      expect(await made()).toEqual(["gate-selftest", "verify"]);
+      expect((await logged()).at(-1)!.tracked).toEqual(["internal/shared.txt", "internal/t-020/code.go", "internal/t-021/code.go"]);
+      expect(reason(r)).toContain("https://example.invalid/pr/T-021");
+      // The checkout the factory was started in is as it was.
+      expect(git(dir, "status", "--porcelain")).toBe("");
+    });
+
+    it.each(["npm", "node", "gate-selftest"])("stops before any task starts when the harness fails (%s)", async (broken) => {
+      const r = await start_(BOTH, { STUB_FAILS: broken });
+      expect(r.status).toBe("failed");
+      expect(attempts(r).slice(2)).toEqual([0, 0, 0]);
+      expect([created.length, await asked()]).toEqual([0, []]);
+      expect(await made()).not.toContain("verify");
+    });
+
+    it.each([
+      ["validate-playbooks", "exit 0"],
+      ["harness-selftest", "exit 0"],
+      ["factory-plan", "exit 0"],
+      ["factory-plan", `echo '{"outputs": {"items": [{"id": "T-020"}], "left": "none"}}'`],
+      ["factory-plan", `echo '{"outcome": "ready", "outputs": {"items": [{"id": "T-020"}], "left": "none"}}'; exit 1`],
+    ])("starts no task when %s only does: %s", async (script, body) => {
+      const r = await start_(BOTH, {}, [script, body]);
+      expect(r.status).toBe("failed");
+      expect([r.steps.build!.attempts.length, created.length, await asked()]).toEqual([0, 0, []]);
+    });
+
+    // Without its outputs the step fails; with them and no outcome it takes no_verdict.
+    it.each([
+      ["exit 0", "failure"],
+      [`echo '{"outputs": {"reason": "x"}}'`, "no_verdict"],
+      [`echo '{"outcome": "integrated", "outputs": {"reason": "x"}}'; exit 1`, "failure"],
+    ])("fails the run when integrate only does: %s", async (body, found) => {
+      const r = await start_(BOTH, {}, ["factory-integrate", body]);
+      expect([r.status, outcome(r, "integrate")]).toEqual(["failed", found]);
+    });
+
+    it.each(["blocked", "fail"])("ends incomplete, checking the other, when a task's run ends %s", async (mode) => {
+      const r = await start_(BOTH, { STUB_TASKS: JSON.stringify({ "T-021": mode }) });
+      expect([r.status, outcome(r, "build"), outcome(r, "integrate")]).toEqual(["completed", mode === "fail" ? "some_failed" : "all_completed", "incomplete"]);
+      expect(runOutcomes(r)).toEqual([expect.stringMatching(/^integrate .*\bincomplete\b/)]);
+      expect(reason(r)).toContain(mode === "fail" ? "T-021: its run was failed" : "T-021: its run reported no pull request");
+      expect((await logged()).at(-1)!.tracked).toEqual(["internal/shared.txt", "internal/t-020/code.go"]);
+    });
+
+    it("ends incomplete when a ready task was left for a person", async () => {
+      const r = await start_([...BOTH, ["T-022", "lead"]]);
+      expect([r.status, outcome(r, "integrate"), created.length]).toEqual(["completed", "incomplete", 2]);
+      expect(reason(r)).toContain("T-022 (lead)");
+    });
+
+    it.each([
+      ["verify", {}, /make verify on the merged tree failed/],
+      ["two commits conflict", { "T-020": "conflict", "T-021": "conflict" }, /conflicts .*internal\/shared\.txt/],
+    ])("fails the run when the merged tree does not pass: %s", async (what, tasks, said) => {
+      const r = await start_(BOTH, { STUB_TASKS: JSON.stringify(tasks), ...(what === "verify" ? { STUB_FAILS: "verify" } : {}) });
+      expect([r.status, outcome(r, "integrate")]).toEqual(["failed", "broken"]);
+      expect(r.history.map((e) => e.detail).join("\n")).toMatch(said);
+    });
+
+    it.each([
+      ["nothing is ready", [["T-040", "human"]] as Array<[string, string]>, "nothing_ready", /\bsuccess\b/],
+      ["only tasks it does not build are ready", [["T-022", "lead"]] as Array<[string, string]>, "none_buildable", /\bincomplete\b/],
+    ])("builds nothing when %s", async (_, tasks, found, ended) => {
+      const r = await start_(tasks);
+      expect([r.status, outcome(r, "plan"), created.length]).toEqual(["completed", found, 0]);
+      expect([r.steps.build!.attempts.length, r.steps.integrate!.attempts.length]).toEqual([0, 0]);
+      expect(runOutcomes(r)).toEqual([expect.stringMatching(ended)]);
+    });
   });
 });
