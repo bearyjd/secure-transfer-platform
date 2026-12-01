@@ -317,23 +317,20 @@ func TestPNGStatesThePhysicalWidth(t *testing.T) {
 	}
 }
 
-// read reads back the characters of a line from the picture, by the font,
+// read reads back the characters of a line from the picture, by the font sheet,
 // looking at the first height rows of each character.
 func read(t testing.TB, img *image.Paletted, line textLine, height int) string {
 	t.Helper()
+	font := sheet(t)
 	var text strings.Builder
 	for i := range len(line.text) {
 		var found []rune
-		for r := rune(' '); r < 0x7f; r++ {
-			rows, ok := glyph(r)
-			if !ok {
-				continue
-			}
+		for r, rows := range font {
 			same := true
 			for y := 0; y < height*line.scale && same; y++ {
 				for x := 0; x < advance*line.scale && same; x++ {
 					column, row := x/line.scale, y/line.scale
-					want := row < len(rows) && column < glyphWidth && rows[row][column] == '#'
+					want := column < glyphWidth && rows[row][column] == '#'
 					// A dot of the character has the line's ink, any other the
 					// opposite.
 					px, py := line.x+i*advance*line.scale+x, line.y+y
