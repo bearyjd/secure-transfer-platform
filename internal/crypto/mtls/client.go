@@ -144,8 +144,8 @@ type Client struct {
 // file that is not in its form, is ErrConfig.
 //
 // files.ServerCA is the certificate of a certificate authority: its basic
-// constraints say so, and a key usage, if it names one, includes certificate
-// signing.
+// constraints say so, and a key usage extension, if it has one, includes
+// certificate signing.
 //
 // The files are copied or parsed; the caller may overwrite them afterwards.
 // Whether the server's certificate is trusted, and names the drop, is judged at

@@ -43,6 +43,7 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
@@ -120,21 +121,30 @@ func loadCertificate(data []byte) (*x509.Certificate, error) {
 	return certificate, nil
 }
 
+// keyUsageExtension identifies the key usage extension (RFC 5280, section
+// 4.2.1.3).
+var keyUsageExtension = asn1.ObjectIdentifier{2, 5, 29, 15}
+
 // loadAuthority reads the certificate file of an authority. The certificate
 // says by its basic constraints that it is a certificate authority's, and a key
-// usage, if it names one, includes certificate signing. The library asks neither
-// of a certificate that it finds among its roots, so a leaf configured as its
-// own authority would be trusted with no issuer at all. A self-signed
+// usage extension, if it has one, includes certificate signing. The library asks
+// neither of a certificate that it finds among its roots, so a leaf configured
+// as its own authority would be trusted with no issuer at all. A self-signed
 // authority may still be the certificate that is pinned.
 func loadAuthority(data []byte) (*x509.Certificate, error) {
 	certificate, err := loadCertificate(data)
 	if err != nil {
 		return nil, err
 	}
+	// The library gives the same usages, none, for an extension that names no
+	// usage and for no extension, and restricts neither.
+	hasKeyUsage := slices.ContainsFunc(certificate.Extensions, func(e pkix.Extension) bool {
+		return e.Id.Equal(keyUsageExtension)
+	})
 	switch {
 	case !certificate.BasicConstraintsValid || !certificate.IsCA:
 		return nil, fmt.Errorf("not the certificate of a certificate authority: %w", ErrConfig)
-	case certificate.KeyUsage != 0 && certificate.KeyUsage&x509.KeyUsageCertSign == 0:
+	case hasKeyUsage && certificate.KeyUsage&x509.KeyUsageCertSign == 0:
 		return nil, fmt.Errorf("the authority's key usage does not sign certificates: %w", ErrConfig)
 	}
 	return certificate, nil

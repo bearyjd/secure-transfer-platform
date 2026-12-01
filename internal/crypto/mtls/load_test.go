@@ -248,6 +248,48 @@ func TestTheAuthorityMustBeOne(t *testing.T) {
 	}
 }
 
+// A key usage extension that is there and does not include certificate signing
+// refuses an authority, also one that decodes to no usage at all, which the
+// library takes for no extension.
+func TestAnAuthorityKeyUsageThatSignsNothing(t *testing.T) {
+	for name, value := range map[string][]byte{
+		"an empty bit string":          {0x03, 0x01, 0x00},
+		"one byte of zeros":            {0x03, 0x02, 0x00, 0x00},
+		"two bytes of zeros":           {0x03, 0x03, 0x00, 0x00, 0x00},
+		"only a bit that has no usage": {0x03, 0x03, 0x06, 0x00, 0x40},
+		"only the digital signature":   {0x03, 0x02, 0x07, 0x80},
+		"every usage but cert signing": {0x03, 0x03, 0x07, 0xfb, 0x80},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newCA(t, keyUsage(value...))
+			server, gateway := a.server(t), a.client(t)
+			if c, err := NewClient(testURL, HighDropName, ClientFiles{
+				ServerCA: a.cert, ServerCert: server.cert, ClientCert: gateway.cert, ClientKey: gateway.key,
+			}); c != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("client %t, error %v; want ErrConfig", c != nil, err)
+			}
+			if s, err := NewServer(HighDropName, ServerFiles{
+				Certificate: server.cert, Key: server.key, ClientCA: a.cert,
+				Roles: map[string][]byte{"gateway": gateway.cert},
+			}); s != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("server %t, error %v; want ErrConfig", s != nil, err)
+			}
+		})
+	}
+	// With certificate signing, alone or among others, it is an authority's.
+	p := newPKI(t)
+	for name, value := range map[string][]byte{
+		"certificate signing":            {0x03, 0x02, 0x02, 0x04},
+		"certificate signing and others": {0x03, 0x03, 0x07, 0x86, 0x00},
+	} {
+		files := p.clientFiles()
+		files.ServerCA = newCA(t, keyUsage(value...)).cert
+		if _, err := NewClient(testURL, HighDropName, files); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // An authority need not name a key usage.
 func TestAnAuthorityWithoutKeyUsage(t *testing.T) {
 	a := newCA(t, func(c *x509.Certificate) { c.KeyUsage = 0 })
