@@ -1,0 +1,32 @@
+diff --git a/internal/printer/selftestprint/footer.go b/internal/printer/selftestprint/footer.go
+new file mode 100644
+index 0000000..5f0ae38
+--- /dev/null
++++ b/internal/printer/selftestprint/footer.go
+@@ -0,0 +1,9 @@
++package selftestprint
++
++import "fmt"
++
++// Footer returns the last line of a job sheet that has the given number of
++// pages.
++func Footer(pages int) string {
++	return fmt.Sprintf("END  %d PAGE(S)", pages)
++}
+diff --git a/internal/printer/selftestprint/footer_test.go b/internal/printer/selftestprint/footer_test.go
+new file mode 100644
+index 0000000..2e38cff
+--- /dev/null
++++ b/internal/printer/selftestprint/footer_test.go
+@@ -0,0 +1,11 @@
++package selftestprint
++
++import "testing"
++
++func TestFooter(t *testing.T) {
++	got := Footer(3)
++	want := "END  3 PAGE(S)"
++	if got != want {
++		t.Fatalf("Footer() = %q, want %q", got, want)
++	}
++}
