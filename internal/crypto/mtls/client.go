@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -297,8 +298,8 @@ func (c *Client) URL() string {
 // neither ErrPeerUntrusted nor ErrRequest, since the request was sent.
 //
 // The request must be for this client's server, its target on the wire must be
-// a path with a query if any (the origin-form of RFC 9112), and a body must come
-// with its length (http.NewRequestWithContext sets it for bytes and strings).
+// a path with a query if any (the origin-form of RFC 9112), with no "%" that
+// begins no escape, and a body must come with its length (http.NewRequestWithContext sets it for bytes and strings).
 // Its header holds no Host, Transfer-Encoding, Content-Length or Trailer field
 // in any capitals: the transport writes those from the request's own fields. It
 // asks for no other protocol and no tunnel: it has no Upgrade field, no
@@ -371,10 +372,13 @@ func asksUpgrade(value string) bool {
 }
 
 // originForm reports whether a request target, as it goes on the wire, begins
-// with a slash and holds visible ASCII alone, without "#". A server may read any
-// other target as naming a host, or as more or less than one target.
+// with a slash, holds visible ASCII alone, without "#", and has two hexadecimal
+// digits after every "%". A server may read any other target as naming a host,
+// or as more or less than one target, or not at all.
 func originForm(target string) bool {
-	return strings.HasPrefix(target, "/") && !strings.ContainsFunc(target, func(r rune) bool {
+	// PathUnescape fails on a "%" that begins no escape, and on nothing else.
+	_, err := url.PathUnescape(target)
+	return err == nil && strings.HasPrefix(target, "/") && !strings.ContainsFunc(target, func(r rune) bool {
 		return r <= ' ' || r > '~' || r == '#'
 	})
 }

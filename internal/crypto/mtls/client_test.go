@@ -805,6 +805,29 @@ func TestClientSendsAnOriginFormTargetAlone(t *testing.T) {
 	}
 }
 
+// A "%" in a request target begins an escape of two hexadecimal digits
+// (RFC 3986, section 2.1). The library escapes a path itself, and writes a query
+// as it is given one.
+func TestClientRefusesAMalformedEscape(t *testing.T) {
+	for _, query := range []string{
+		"%", "a=%", "a=%2", "a=%zz", "a=%2g", "a=%g2", "a=%%20", "%&a=b", "a=%20&b=%", "a=% 20", "%u0041",
+	} {
+		refusedUnopened(t, "query "+query, func(r *http.Request) { r.URL.RawQuery = query })
+	}
+	for target, change := range map[string]func(*http.Request){
+		"/v1/receipts?a=%2F%2f%aA&b=%25": func(r *http.Request) { r.URL.RawQuery = "a=%2F%2f%aA&b=%25" },
+		"/v1/receipts?%00":               func(r *http.Request) { r.URL.RawQuery = "%00" },
+		// The path is escaped by the library, whatever the caller wrote.
+		"/v1/100%25": func(r *http.Request) { r.URL.Path = "/v1/100%" },
+		"/v1/a%25zz": func(r *http.Request) { r.URL.Path, r.URL.RawPath = "/v1/a%zz", "/v1/a%zz" },
+	} {
+		_, wire, err := sendChanged(t, change)
+		if err != nil || !bytes.HasPrefix(wire, []byte("GET "+target+" HTTP/1.1\r\n")) {
+			t.Errorf("%s: error %v, server received %q", target, err, wire)
+		}
+	}
+}
+
 // The transport writes Host and the framing fields itself, and leaves them out
 // of a header map only where they are spelled canonically. In any other spelling
 // they would go out as well, as a second Host or another framing.
