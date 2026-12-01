@@ -478,8 +478,10 @@ func TestClientReachesItsOwnDropAlone(t *testing.T) {
 				// whether or not its handshake then succeeds.
 				config := rawConfig(server.tls)
 				var shown [][]byte
-				config.VerifyPeerCertificate = func(certificates [][]byte, _ [][]*x509.Certificate) error {
-					shown = append(shown, certificates...)
+				config.VerifyConnection = func(state tls.ConnectionState) error {
+					for _, certificate := range state.PeerCertificates {
+						shown = append(shown, certificate.Raw)
+					}
 					return nil
 				}
 				dial, results := rawServer(config, okReply)
@@ -655,9 +657,9 @@ func TestClientRefusesOtherRequests(t *testing.T) {
 }
 
 // sendChanged sends a request, after change, to a server of the test's own, and
-// returns the error and the bytes that the server received: nil if no
-// connection was opened.
-func sendChanged(t *testing.T, change func(*http.Request)) (error, []byte) {
+// returns the bytes that the server received, nil if no connection was opened,
+// and the error.
+func sendChanged(t *testing.T, change func(*http.Request)) ([]byte, error) {
 	t.Helper()
 	p := newPKI(t)
 	dial, results := rawServer(rawConfig(p.server.tls), okReply)
@@ -669,9 +671,9 @@ func sendChanged(t *testing.T, change func(*http.Request)) (error, []byte) {
 	change(request)
 	_, _, err = send(t, c, request)
 	if dials.Load() == 0 {
-		return err, nil
+		return nil, err
 	}
-	return err, (<-results).request
+	return (<-results).request, err
 }
 
 // The request target on the wire is origin-form (RFC 9112, section 3.2.1): a
@@ -689,7 +691,7 @@ func TestClientSendsAnOriginFormTargetAlone(t *testing.T) {
 		"a query beyond ASCII":        func(r *http.Request) { r.URL.RawQuery = "a=\u00e9" },
 		"a line end in the query":     func(r *http.Request) { r.URL.RawQuery = "a=b\r\nX: y" },
 	} {
-		if err, wire := sendChanged(t, change); !errors.Is(err, ErrRequest) || wire != nil {
+		if wire, err := sendChanged(t, change); !errors.Is(err, ErrRequest) || wire != nil {
 			t.Errorf("%s: error %v, server received %q; want ErrRequest and no connection", name, err, wire)
 		}
 	}
@@ -702,7 +704,7 @@ func TestClientSendsAnOriginFormTargetAlone(t *testing.T) {
 		"/v1/receipts?a=b%20c&d=": func(r *http.Request) { r.URL.RawQuery = "a=b%20c&d=" },
 		"/v1/https://elsewhere":   func(r *http.Request) { r.URL.Path = "/v1/https://elsewhere" },
 	} {
-		err, wire := sendChanged(t, change)
+		wire, err := sendChanged(t, change)
 		if err != nil || !bytes.HasPrefix(wire, []byte("GET "+target+" HTTP/1.1\r\n")) {
 			t.Errorf("%s: error %v, server received %q", target, err, wire)
 		}
@@ -720,7 +722,7 @@ func TestClientRefusesReservedHeaders(t *testing.T) {
 		}
 		for _, spelled := range []string{name, strings.ToLower(name), strings.ToUpper(name), string(alternating)} {
 			for _, values := range [][]string{{"synthetic"}, nil} {
-				err, wire := sendChanged(t, func(r *http.Request) { r.Header[spelled] = values })
+				wire, err := sendChanged(t, func(r *http.Request) { r.Header[spelled] = values })
 				if !errors.Is(err, ErrRequest) || wire != nil {
 					t.Errorf("%s %q: error %v, server received %q; want ErrRequest and no connection",
 						spelled, values, err, wire)
@@ -729,7 +731,7 @@ func TestClientRefusesReservedHeaders(t *testing.T) {
 		}
 	}
 	// Names that only resemble them are ordinary fields.
-	err, wire := sendChanged(t, func(r *http.Request) {
+	wire, err := sendChanged(t, func(r *http.Request) {
 		r.Header["X-Host"] = []string{"synthetic"}
 		r.Header["content-type"] = []string{"synthetic"}
 		r.Header["Trailers"] = []string{"synthetic"}
@@ -755,11 +757,11 @@ func TestClientRefusesUpgradeAndTunnelRequests(t *testing.T) {
 		"CONNECT with a path":  func(r *http.Request) { r.Method = http.MethodConnect },
 		"CONNECT in lowercase": func(r *http.Request) { r.Method = "connect" },
 	} {
-		if err, wire := sendChanged(t, change); !errors.Is(err, ErrRequest) || wire != nil {
+		if wire, err := sendChanged(t, change); !errors.Is(err, ErrRequest) || wire != nil {
 			t.Errorf("%s: error %v, server received %q; want ErrRequest and no connection", name, err, wire)
 		}
 	}
-	err, wire := sendChanged(t, func(r *http.Request) { r.Header.Set("Connection", "close, x-upgrade") })
+	wire, err := sendChanged(t, func(r *http.Request) { r.Header.Set("Connection", "close, x-upgrade") })
 	if err != nil || !bytes.HasPrefix(wire, []byte("GET /v1/receipts ")) {
 		t.Errorf("another option: error %v, server received %q", err, wire)
 	}
@@ -824,11 +826,11 @@ func TestClientReturnsNoSwitchedConnection(t *testing.T) {
 				t.Fatalf("Do returned only once its context had ended")
 			}
 			if response != nil {
-				// What a caller does next: read the body, for a short time.
+				// What a caller does next: read the body, here under a context
+				// that has just ended.
 				defer func() { _ = response.Body.Close() }()
+				cancel()
 				read := make(chan error, 1)
-				short := time.AfterFunc(100*time.Millisecond, cancel)
-				defer short.Stop()
 				go func() {
 					_, err := io.ReadAll(response.Body)
 					read <- err
