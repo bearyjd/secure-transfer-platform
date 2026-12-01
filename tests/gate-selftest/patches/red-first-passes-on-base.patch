@@ -1,0 +1,17 @@
+diff --git a/internal/printer/selftestprint/trim_test.go b/internal/printer/selftestprint/trim_test.go
+new file mode 100644
+index 0000000..eb0b175
+--- /dev/null
++++ b/internal/printer/selftestprint/trim_test.go
+@@ -0,0 +1,11 @@
++package selftestprint
++
++import "testing"
++
++func TestHeaderTrimsTitle(t *testing.T) {
++	got := Header(1, "  a  ")
++	want := "JOB 000001  A"
++	if got != want {
++		t.Fatalf("Header() = %q, want %q", got, want)
++	}
++}

@@ -1,0 +1,149 @@
+#!/usr/bin/env -S python3 -I
+"""Step pick of the units playbook: the next function to build, within D-30.
+
+Inputs: task_id, spec_commit (the tests author's commit, as spec-check passed
+it). Outcomes:
+
+  item   build the function named by the outputs
+  empty  make next-unit finds every unit finished (feedback, not the gate)
+  stop   no function is handed out: D-30's attempts are spent, a file the tests
+         author committed or a file that judges the loop was changed, or
+         make next-unit gave no judgement. The reason output says which.
+"""
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+# What judges the loop: the playbooks and their scripts, make next-unit and all
+# it runs. A change to any of these after the tests author's commit stops it.
+JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.work")
+
+
+def stop(reason):
+    lib.report("stop", reason, item="none", package="none", function="none", tests="none", attempt=0,
+               reason=lib.one_line(reason))
+
+
+def compiled(root):
+    """The __pycache__ folders among what judges the loop. Python runs what it
+    finds there in place of a module's source, also for a script that writes no
+    such file, as scripts/unit-input.py does for the one it loads."""
+    found = []
+    for top in JUDGE:
+        for folder, folders, files in os.walk(root / top):
+            found += [os.path.relpath(os.path.join(folder, n), root)
+                      for n in (*folders, *files) if n == "__pycache__"]
+    return sorted(found)
+
+
+def tampered(root, task, spec_commit):
+    """Why the loop can no longer be trusted to judge, or None."""
+    now = lib.head(root)
+    if lib.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", spec_commit, now],
+               root).returncode != 0:
+        return f"the tests author's commit {spec_commit} is not in the history of HEAD"
+    shadow = lib.shadowing(root)
+    if shadow:
+        return shadow
+    caches = compiled(root)
+    if caches:
+        return f"compiled Python files among what judges the loop, to be deleted: {', '.join(caches)}"
+    request = lib.REQUEST.format(task)
+    authored = [p for _, p in lib.changed(root, lib.fork_point(root, spec_commit), spec_commit) if p != request]
+    if lib.UNIT_SPEC.format(task) not in authored:
+        return f"the tests author's commit does not add {lib.UNIT_SPEC.format(task)}"
+    guarded = [*authored, *JUDGE]
+    different = lib.names(lib.git(root, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+                                  spec_commit, now, "--", *guarded))
+    if different:
+        return f"changed since the tests author's commit: {' '.join(different)}"
+    # Ignored files too: go builds them.
+    dirty = lib.uncommitted(root, guarded)
+    if dirty:
+        return f"uncommitted changes to files the loop depends on: {', '.join(dirty)}"
+    return None
+
+
+def unit_input(root):
+    spec = importlib.util.spec_from_file_location("unit_input", root / "scripts" / "unit-input.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_report(stdout, units):
+    """The unit make next-unit names, None when it finds all finished. units is
+    the spec's, by id. Raises Refused on anything else: the output comes from a
+    process that ran the change's own code."""
+    lines = stdout.rstrip(b"\n").split(b"\n")
+    try:
+        got = json.loads(lines[-1].decode("utf-8"))
+        outcome, item = got["outcome"], got["outputs"]["item"]
+    except (ValueError, KeyError, TypeError, RecursionError) as e:
+        raise lib.Refused("make next-unit ended with no report") from e
+    if outcome == "empty" and item == "none":
+        return None
+    if outcome == "item" and isinstance(item, str) and item in units:
+        return item
+    raise lib.Refused("make next-unit reported neither a unit of the spec nor empty")
+
+
+def step():
+    root = lib.checkout()
+    task = lib.env("PLAYBOOK_INPUT_TASK_ID", lib.TASK)
+    spec_commit = lib.env("PLAYBOOK_INPUT_SPEC_COMMIT", lib.COMMIT_ID)
+    # Before anything that can stop: the record starts with the first attempt.
+    attempts = lib.Attempts(root)
+    why = tampered(root, task, spec_commit)
+    if why:
+        return stop(why)
+    path = lib.UNIT_SPEC.format(task)
+    ui = unit_input(root)
+    try:
+        spec = ui.read_spec(root, spec_commit, path)
+    except ui.InputError as e:
+        return stop(f"cannot read the unit spec: {e}")
+    if spec["task"] != task:
+        return stop(f"the unit spec is for {spec['task']}, not {task}")
+    units = {f"{u['package']}:{u['function']}": u for u in spec["units"]}
+    out = lib.run([*lib.MAKE, "-s", "--no-print-directory", "next-unit", f"SPEC={path}",
+                   f"SPEC_COMMIT={spec_commit}"], root)
+    # Shown in the step's log, indented so that no line of it reads as a report.
+    for line in (out.stdout + out.stderr).decode("utf-8", errors="replace").splitlines():
+        print("  | " + line)
+    if out.returncode != 0:
+        said = out.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        return stop(f"make next-unit gave no judgement (status {out.returncode}): {said[-1] if said else ''}")
+    try:
+        item = read_report(out.stdout, units)
+    except lib.Refused as e:
+        return stop(str(e))
+    # The run of make next-unit ran the change's code, which may have written.
+    why = tampered(root, task, spec_commit)
+    if why:
+        return stop(why)
+    if item is None:
+        return lib.report("empty", f"all {len(units)} unit(s) of {task} are finished", item="none",
+                          package="none", function="none", tests="none", attempt=0, reason="none")
+    number = attempts.record(item)
+    if number is None:
+        return stop(f"D-30: {item} is not finished after {lib.MAX_ATTEMPTS} attempts")
+    unit = units[item]
+    lib.report("item", f"next unit {item}, attempt {number} of {lib.MAX_ATTEMPTS}", item=item,
+               package=unit["package"], function=unit["function"], tests=",".join(unit["tests"]),
+               attempt=number, reason="none")
+
+
+if __name__ == "__main__":
+    lib.main(step)
