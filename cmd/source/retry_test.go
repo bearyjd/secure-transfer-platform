@@ -104,6 +104,17 @@ func TestRetryRefusesAStalePackage(t *testing.T) {
 			b.rule(lowRoute, "promotable", false)
 			return func() { b.rule(lowRoute, "promotable", true) }
 		}},
+		// The same keys would be used, so only the recipient sets differ: the
+		// recorded manifest names HIGH, which this run would not.
+		{"the HIGH keys moved to LOW and promotable switched off", lowRoute, func(b *bench) func() {
+			high, low := b.high, b.low
+			b.high, b.low = nil, append(slices.Clone(low), high...)
+			b.rule(lowRoute, "promotable", false)
+			return func() {
+				b.high, b.low = high, low
+				b.rule(lowRoute, "promotable", true)
+			}
+		}},
 	} {
 		t.Run(c.label, func(t *testing.T) {
 			b := newBench(t)

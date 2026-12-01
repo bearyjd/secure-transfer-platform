@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -96,6 +97,20 @@ func breakFlow(t testing.TB, dir, flow, how string) {
 func unavailable() []string {
 	return []string{"absent", "a file", "a link to the other flow", "a relative link to the other flow",
 		"a link to itself held aside", "a link to nothing", "a link to itself", "a named pipe"}
+}
+
+// The names are those of the spool and of every place in it a package of a flow
+// is put or moved to. The spool's own text is kept as it is.
+func TestDirectoriesNamesTheSpoolAndEveryPlaceOfEachFlow(t *testing.T) {
+	got := routing.Directories("a/link/../s")
+	want := []string{
+		"a/link/../s",
+		"a/link/../s/route-high", "a/link/../s/route-high/sent", "a/link/../s/route-high/rejected",
+		"a/link/../s/route-low", "a/link/../s/route-low/sent", "a/link/../s/route-low/rejected",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
 }
 
 func TestOpenFlowTakesOnlyADirectoryItself(t *testing.T) {

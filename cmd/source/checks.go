@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"syscall"
@@ -84,10 +85,18 @@ func prepare(a arguments, sys system) (setup, error) {
 	if err := directory(a.spool, spoolUnavailable); err != nil {
 		return setup{}, err
 	}
+	apart := routing.Directories(a.spool)
 	if a.command == commandSend {
 		if err := directory(a.ingest, ingestUnavailable); err != nil {
 			return setup{}, err
 		}
+		apart = append(apart, a.ingest)
+	}
+	// Beyond the table of section 10.2 (provisional, docs/requests/T-050.md):
+	// nothing SOURCE keeps may land in the spool, where the adapter alone puts a
+	// package, or in the ingest directory, which SOURCE only reads.
+	if err := stateApart(a.state, apart); err != nil {
+		return setup{}, err
 	}
 	return s, nil
 }
@@ -189,6 +198,70 @@ func directory(path string, refusal wire.Code) error {
 		return wire.Refusef(refusal, "not a directory")
 	}
 	return nil
+}
+
+// stateApart refuses, with STATE_UNAVAILABLE, a state directory that is one of
+// the others, lies under one or holds one, as the system resolves their names:
+// links followed, and ".." taken from where they lead. A name among the others
+// that leads to no directory shares nothing. Where it cannot be told, that is a
+// fault. Nothing is created.
+//
+// It follows directories upwards. It does not see that a directory under one of
+// them is mounted somewhere else as well, and it speaks of this moment only.
+func stateApart(state string, others []string) error {
+	own, err := os.Stat(state)
+	if err != nil {
+		return fmt.Errorf("look at the state directory: %w", err)
+	}
+	for _, other := range others {
+		info, err := os.Stat(other)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("look at %q: %w", other, err)
+		}
+		if !info.IsDir() {
+			continue
+		}
+		under, err := within(state, info)
+		if err != nil {
+			return err
+		}
+		holds, err := within(other, own)
+		if err != nil {
+			return err
+		}
+		if under || holds {
+			return wire.Refusef(stateUnavailable, "the state directory is not apart from %q", other)
+		}
+	}
+	return nil
+}
+
+// within reports whether the directory at path is dir or lies under it.
+func within(path string, dir fs.FileInfo) (bool, error) {
+	here, err := os.Stat(path)
+	if err != nil {
+		return false, fmt.Errorf("look at %q: %w", path, err)
+	}
+	for {
+		if os.SameFile(here, dir) {
+			return true, nil
+		}
+		// The path is not cleaned: the system, not the text, says what is above
+		// a directory. One too long to be followed ends the walk with an error.
+		path += "/.."
+		above, err := os.Stat(path)
+		if err != nil {
+			return false, fmt.Errorf("look at %q: %w", path, err)
+		}
+		// Only the root is above itself.
+		if os.SameFile(above, here) {
+			return false, nil
+		}
+		here = above
+	}
 }
 
 // openState opens and locks the state directory.

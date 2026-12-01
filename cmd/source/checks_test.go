@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -370,4 +371,151 @@ func FuzzParseArguments(f *testing.F) {
 			t.Fatalf("accepted the time %v", a.now)
 		}
 	})
+}
+
+// The state directory is apart from the spool, from each flow and its sent/ and
+// rejected/, and for send from the ingest directory, however any of them is
+// reached: SOURCE puts nothing of a transfer into the spool but through the
+// adapter (docs/ACCEPTANCE.md section 10.7). Nothing is created or changed.
+func TestStateIsApart(t *testing.T) {
+	// mkdir makes the directory and its parents.
+	mkdir := func(b *bench, path string) string {
+		check(b.t, os.MkdirAll(path, 0o700))
+		return path
+	}
+	link := func(b *bench, target, path string) string {
+		check(b.t, os.Symlink(target, path))
+		return path
+	}
+	// moved replaces the name in the spool with a link to the directory.
+	moved := func(b *bench, target, path string) {
+		check(b.t, os.RemoveAll(path))
+		link(b, target, path)
+	}
+	// chdir makes the directory the working directory until the test ends.
+	chdir := func(b *bench, path string) {
+		old, err := os.Getwd()
+		check(b.t, err)
+		check(b.t, os.Chdir(path))
+		b.t.Cleanup(func() { check(b.t, os.Chdir(old)) })
+	}
+	for _, c := range []struct {
+		label string
+		// sendOnly says that only send is given the directory in question.
+		sendOnly bool
+		// place arranges the directories and returns the --state of the runs.
+		place func(b *bench) string
+	}{
+		{label: "the spool", place: func(b *bench) string { return b.spool }},
+		{label: "the LOW flow", place: func(b *bench) string { return b.flow(lowRoute) }},
+		{label: "the HIGH flow", place: func(b *bench) string { return b.flow(highRoute) }},
+		{label: "the LOW sent/", place: func(b *bench) string { return b.flow(lowRoute, "sent") }},
+		{label: "the HIGH rejected/", place: func(b *bench) string { return b.flow(highRoute, "rejected") }},
+		{label: "under a flow", place: func(b *bench) string {
+			return mkdir(b, b.flow(lowRoute, "sent", "a", "state"))
+		}},
+		{label: "in the spool, in no flow", place: func(b *bench) string {
+			return mkdir(b, filepath.Join(b.spool, "state"))
+		}},
+		{label: "a link to a flow", place: func(b *bench) string {
+			return link(b, b.flow(lowRoute), filepath.Join(b.root, "linked"))
+		}},
+		{label: "a link into a flow", place: func(b *bench) string {
+			inner := mkdir(b, b.flow(lowRoute, "inner"))
+			return link(b, inner, filepath.Join(b.root, "linked"))
+		}},
+		// The system takes ".." from where the link leads: this is the flow.
+		{label: "through a link and ..", place: func(b *bench) string {
+			return link(b, b.flow(lowRoute, "sent"), filepath.Join(b.root, "linked")) + "/.."
+		}},
+		{label: "a relative path in a flow", place: func(b *bench) string {
+			chdir(b, b.flow(lowRoute, "sent"))
+			return "."
+		}},
+		{label: "where a flow's link leads", place: func(b *bench) string {
+			elsewhere := mkdir(b, filepath.Join(b.root, "elsewhere"))
+			moved(b, elsewhere, b.flow(lowRoute))
+			return elsewhere
+		}},
+		{label: "under where a sent/ link leads", place: func(b *bench) string {
+			elsewhere := mkdir(b, filepath.Join(b.root, "elsewhere"))
+			moved(b, elsewhere, b.flow(lowRoute, "sent"))
+			return mkdir(b, filepath.Join(elsewhere, "state"))
+		}},
+		{label: "holding the spool", place: func(b *bench) string { return b.root }},
+		{label: "holding where a flow's link leads", place: func(b *bench) string {
+			moved(b, mkdir(b, filepath.Join(b.state, "inner")), b.flow(lowRoute))
+			return b.state
+		}},
+		{label: "holding where a rejected/ link leads", place: func(b *bench) string {
+			moved(b, mkdir(b, filepath.Join(b.state, "inner")), b.flow(highRoute, "rejected"))
+			return b.state
+		}},
+		{label: "the ingest directory", sendOnly: true, place: func(b *bench) string { return b.ingest }},
+		{label: "under the ingest directory", sendOnly: true, place: func(b *bench) string {
+			return mkdir(b, filepath.Join(b.ingest, "state"))
+		}},
+		{label: "holding the ingest directory", sendOnly: true, place: func(b *bench) string {
+			b.ingest = mkdir(b, filepath.Join(b.state, "ingest"))
+			return b.state
+		}},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			b := newBench(t)
+			b.state = c.place(b)
+			high, low := b.parcel(highRoute), b.parcel(lowRoute)
+			runs := [][]string{b.args(commandSend, high), b.args(commandSend, low)}
+			if !c.sendOnly {
+				runs = append(runs, b.args(commandRetry, high), b.args(commandStatus, shipment{}))
+			}
+			before := b.tree(b.root)
+			for _, args := range runs {
+				b.refused(args, "STATE_UNAVAILABLE")
+				if after := b.tree(b.root); !maps.Equal(before, after) {
+					t.Fatalf("%s changed something: %d entries, then %d", args[0], len(before), len(after))
+				}
+			}
+		})
+	}
+}
+
+// What cannot be told apart from the state directory, because it cannot be
+// looked at, is a fault, and nothing is created.
+func TestStateApartThatCannotBeToldIsAFault(t *testing.T) {
+	b := newBench(t)
+	p := b.parcel(highRoute)
+	sent := b.flow(lowRoute, "sent")
+	check(t, os.Remove(sent))
+	check(t, os.Symlink(strings.Repeat("n", 300), sent))
+	runs := [][]string{b.args(commandSend, p), b.args(commandRetry, p), b.args(commandStatus, shipment{})}
+	before := b.tree(b.root)
+	for _, args := range runs {
+		b.faults(args)
+		if !maps.Equal(before, b.tree(b.root)) {
+			t.Fatalf("%s changed something", args[0])
+		}
+	}
+}
+
+// A name in the spool that leads to nothing holds no state directory: what the
+// run is then refused for is the flow check's to say.
+func TestStateApartFromWhatLeadsNowhere(t *testing.T) {
+	b := newBench(t)
+	p := b.parcel(highRoute)
+	sent := b.flow(lowRoute, "sent")
+	check(t, os.Remove(sent))
+	check(t, os.Symlink("nowhere", sent))
+	rejected := b.flow(lowRoute, "rejected")
+	check(t, os.Remove(rejected))
+	check(t, os.WriteFile(rejected, nil, 0o600))
+	b.accepted(b.args(commandSend, p))
+	// So do a loop of links and a link that goes through a file. The status of a
+	// HIGH transfer looks into neither of these two.
+	check(t, os.Remove(sent))
+	check(t, os.Symlink("sent", sent))
+	check(t, os.Remove(rejected))
+	check(t, os.Symlink(b.write("file", nil)+"/below", rejected))
+	if got := b.transfers(); !slices.Equal(got, []string{b.listed(p, "PENDING", 1)}) {
+		t.Errorf("status: %q", got)
+	}
 }
