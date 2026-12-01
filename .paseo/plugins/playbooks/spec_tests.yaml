@@ -1,0 +1,48 @@
+# T-212: the tests of a task, written before its code, by an agent on another
+# provider than the one that implements (roles/tests-writer).
+title: Write a task's unit spec and tests
+description: >-
+  A tests writer lists the functions of one task in docs/units/<task>.toml and
+  writes their tests. A script checks the commit; its id is the result, and the
+  units playbook reads the spec from that commit.
+hidden: true
+outcomes: [success, blocked]
+
+inputs:
+  task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+
+outputs:
+  spec_commit: { type: string, value: "{{ steps.check.outputs.spec_commit }}" }
+
+steps:
+  - id: write
+    role:
+      name: tests-writer
+      prompt: >-
+        Your task is {{ inputs.task_id }}. Run
+        `python3 tools/plan.py prompt {{ inputs.task_id }}` to read the brief;
+        you write its unit spec and tests, not its code. Commit; every commit
+        message must start with "{{ inputs.task_id }}: ". Report the full id
+        from `git rev-parse HEAD` as spec_commit (with the outcome blocked,
+        report "none"). This is attempt {{ attempt }}, loop {{ loop }}: if you
+        were sent back, fix what the feedback names.
+    inputs: [task_id]
+    outputs:
+      spec_commit: { type: string }
+    outcomes: [success, blocked]
+    on:
+      blocked: { end: blocked }
+
+  - id: check
+    needs: [write]
+    script: { run: spec-check }
+    inputs:
+      task_id: ~
+      spec_commit: "{{ steps.write.outputs.spec_commit }}"
+    outputs:
+      spec_commit: { type: string }
+      units: { type: number }
+    outcomes: [success, rejected]
+    on:
+      rejected: { goto: write, max_loops: 2 }
+    timeout: 5m
