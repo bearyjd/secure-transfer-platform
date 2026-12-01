@@ -3,6 +3,8 @@ package mtls
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net/url"
 	"strconv"
@@ -67,7 +69,23 @@ func FuzzNewClient(f *testing.F) {
 		if _, err := tls.X509KeyPair(cert, key); err != nil || !oneBlock(key, "PRIVATE KEY") {
 			t.Fatalf("accepted a key file that is not its certificate's: %v", err)
 		}
+		mustBeAnAuthority(t, ca)
 	})
+}
+
+// mustBeAnAuthority fails the test unless an accepted authority file holds a
+// certificate that could have signed another.
+func mustBeAnAuthority(t *testing.T, file []byte) {
+	t.Helper()
+	block, _ := pem.Decode(bytes.TrimLeft(file, " \t\r\n\v\f"))
+	if block == nil {
+		t.Fatalf("accepted authority file %q", file)
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !c.BasicConstraintsValid || !c.IsCA ||
+		(c.KeyUsage != 0 && c.KeyUsage&x509.KeyUsageCertSign == 0) {
+		t.Fatalf("accepted an authority that is none: %q (%v)", file, err)
+	}
 }
 
 func FuzzNewServer(f *testing.F) {
@@ -99,5 +117,6 @@ func FuzzNewServer(f *testing.F) {
 		if errA != nil || errB != nil || bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo) {
 			t.Fatalf("accepted two roles with one key (%v, %v)", errA, errB)
 		}
+		mustBeAnAuthority(t, ca)
 	})
 }
