@@ -56,6 +56,14 @@ func TestSelfAT16(t *testing.T) {
 			fails("expiry-by-test-clock", "with --now inside its validity"),
 			fails("allows-tls12", "at most TLS 1.2"),
 			fails("untrusted-as-unavailable", "another certificate of the CA", "SERVER_UNTRUSTED")),
+		partOf("names-high", atRole(misnamedServers, records.HighGateway),
+			fails("no-name-check", "a certificate that names the other drop"),
+			fails("any-drop-name", "a certificate that names the other drop"),
+			fails("own-name-only", "a certificate that names both drops"),
+			fails("refuses-other-only", "a certificate that names no drop"),
+			fails("checks-name-after-sending", "names the other drop", "nothing may be sent")),
+		partOf("names-low", atRole(misnamedServers, records.LowGateway),
+			fails("checks-high-only", "LOW-GATEWAY: a certificate that names the other drop")),
 		partOf("answers", doubtfulAnswers,
 			fails("retries-in-run", "one upload"),
 			fails("follows-redirect", "a redirect"),
@@ -70,6 +78,24 @@ func TestSelfAT16(t *testing.T) {
 		partOf("held", answersThatHold,
 			fails("resends-held", "no later run sends it"),
 			fails("holds-any-409", "an exact 409 with INCONSISTENT")),
+	)
+}
+
+func TestSelfAT28(t *testing.T) {
+	t.Parallel()
+	selfTestParts(t, at28, gatewayFake,
+		partOf("limit", atRole(overTheLimit, records.HighGateway),
+			fails("refuses-everything", "the accepted case"),
+			fails("no-limit", "one byte over the limit", "PACKAGE_OVER_LIMIT"),
+			fails("strict-limit", "exactly at the limit"),
+			fails("sends-over-limit-later", "a package one byte over the limit: the run after"),
+			fails("over-limit-claims-id", "then a package within the limit under that id")),
+		partOf("faulty", atRole(overTheLimitAndFaulty, records.LowGateway),
+			fails("limit-after-verify", "over the limit with a changed signature", "PACKAGE_OVER_LIMIT")),
+		partOf("away", atRole(overTheLimitWhileAway, records.LowGateway),
+			fails("no-limit", "while the receiver is away", "PACKAGE_OVER_LIMIT")),
+		partOf("larger", atRole(largerLimit, records.HighGateway),
+			fails("fixed-limit", "one byte over the smaller limit")),
 	)
 }
 

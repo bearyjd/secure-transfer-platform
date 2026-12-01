@@ -1,6 +1,6 @@
 package acceptance
 
-// The bench of AT-13, AT-14 and AT-27: the receiver of docs/ACCEPTANCE.md
+// The bench of AT-13, AT-14, AT-27, AT-29 and AT-30: the receiver of docs/ACCEPTANCE.md
 // section 7, HIGH-DROP or LOW-DROP.
 //
 //	receiver serve --appliance <file> --signing-key <file> --state <dir>
@@ -100,7 +100,7 @@ func newDropBench(t testing.TB, prog judge.Program, w world, ca netkit.Authority
 	if !isHigh {
 		b.outbox = b.directory("outbox")
 	}
-	b.server = ca.Server(t)
+	b.server = ca.Server(t, netkit.Names(b.dropName()))
 	b.gateway = ca.Client(t, "gateway")
 	b.management = ca.Client(t, "management")
 	b.promoter = ca.Client(t, "promotion")
@@ -114,6 +114,14 @@ func startDrop(t testing.TB, prog judge.Program, isHigh bool) *dropBench {
 	b := newDropBench(t, prog, newWorld(t), netkit.NewAuthority(t, "receiver test CA"), isHigh)
 	b.start("the start")
 	return b
+}
+
+// dropName is the name the drop's server certificate carries.
+func (b *dropBench) dropName() string {
+	if b.high {
+		return netkit.HighDropName
+	}
+	return netkit.LowDropName
 }
 
 // name is the drop's, for a label.

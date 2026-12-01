@@ -23,6 +23,7 @@ func Test_AT_18(t *testing.T) { at18(t, judge.Build(t, controlPackage)) }
 func at18(t testing.TB, prog judge.Program) {
 	receiptsRefused(t, prog)
 	serversRefused(t, prog)
+	misnamedLists(t, prog)
 	answersRefused(t, prog)
 	receiptsThatDisagree(t, prog)
 }
@@ -174,17 +175,18 @@ func serversRefused(t testing.TB, prog judge.Program) {
 	add := func(label, code string, d *judgeList, p peerFlags) {
 		servers = append(servers, server{label, code, d, b.syncFlags(p)})
 	}
-	another := start(b.ca.Server(t))
+	named := netkit.Names(netkit.HighDropName)
+	another := start(b.ca.Server(t, named))
 	add("another certificate than --server-cert", "SERVER_UNTRUSTED", another,
 		peer(another.server.URL, b.ca, b.server, b.client))
 	elsewhere := netkit.NewAuthority(t, "another CA")
-	foreign := start(elsewhere.Server(t))
+	foreign := start(elsewhere.Server(t, named))
 	add("--server-cert not issued by --server-ca", "SERVER_UNTRUSTED", foreign,
 		peer(foreign.server.URL, b.ca, foreign.identity, b.client))
-	host := start(b.ca.Server(t, netkit.OnlyAddress("127.0.0.2")))
+	host := start(b.ca.Server(t, named, netkit.OnlyAddress("127.0.0.2")))
 	add("--server-cert for another address", "SERVER_UNTRUSTED", host,
 		peer(host.server.URL, b.ca, host.identity, b.client))
-	expired := start(b.ca.Server(t, netkit.Expired()))
+	expired := start(b.ca.Server(t, named, netkit.Expired()))
 	add("an expired --server-cert", "SERVER_UNTRUSTED", expired,
 		peer(expired.server.URL, b.ca, expired.identity, b.client))
 	old := b.newList(netkit.ServerConfig{OldTLS: true})
@@ -208,6 +210,26 @@ func serversRefused(t testing.TB, prog judge.Program) {
 	b.sync("HIGH-DROP is back", [][]byte{b.highCollected(a)}, takes(a, high, records.Collected))
 	b.becomes(a, reconciled)
 	b.status("HIGH-DROP is back")
+}
+
+// misnamedLists: CONTROL sends nothing to a server whose certificate, the very
+// one it was given and good in all else, does not name HIGH-DROP alone.
+func misnamedLists(t testing.TB, prog judge.Program) {
+	t.Helper()
+	b := newControlBench(t, prog)
+	b.reconciles("the accepted case")
+	a := b.issue("served by misnamed servers", high, testTime)
+	for _, c := range misnamedFor(netkit.HighDropName) {
+		list := b.newList(netkit.ServerConfig{Identity: b.ca.Server(t, netkit.Names(c.names...))})
+		list.say(listOf(b.highCollected(a)))
+		b.refusedSync(c.label, "SERVER_UNTRUSTED", b.syncFlags(b.to(list)))
+		list.server.Silent(t, c.label)
+		b.status(c.label + ": the state is unchanged")
+	}
+	label := "the right server after the misnamed ones"
+	b.sync(label, [][]byte{b.highCollected(a)}, takes(a, high, records.Collected))
+	b.becomes(a, reconciled)
+	b.status(label)
 }
 
 // answersRefused: anything but the one answer of the interface is refused as a

@@ -26,6 +26,14 @@ import (
 // Loopback is the address every server of the tests listens on.
 const Loopback = "127.0.0.1"
 
+// The names of the two drops, which a drop's server certificate carries as a DNS
+// subject alternative name (section 5.1). They are the judge's own copy, written
+// from that file. Provisional, and for synthetic certificates only.
+const (
+	HighDropName = "high-drop.synthetic.invalid"
+	LowDropName  = "low-drop.synthetic.invalid"
+)
+
 // Authority is a self-signed CA a test made.
 type Authority struct {
 	// PEM is the CA's certificate, as a --server-ca or --client-ca file holds it.
@@ -61,7 +69,14 @@ func Expired() Option {
 	}
 }
 
-// OnlyAddress makes the address the only subject alternative name.
+// Names makes the names the only DNS names among the subject alternative names;
+// with none, the certificate has no DNS name.
+func Names(names ...string) Option {
+	return func(c *x509.Certificate) { c.DNSNames = names }
+}
+
+// OnlyAddress makes the address the only IP address among the subject
+// alternative names.
 func OnlyAddress(address string) Option {
 	return func(c *x509.Certificate) { c.IPAddresses = []net.IP{net.ParseIP(address)} }
 }
@@ -144,7 +159,8 @@ func (a Authority) issue(t testing.TB, c *x509.Certificate) Identity {
 	}
 }
 
-// Server issues a server certificate for the loopback address.
+// Server issues a server certificate for the loopback address. It names no drop
+// unless an option does.
 func (a Authority) Server(t testing.TB, options ...Option) Identity {
 	t.Helper()
 	c := template(t, "server", append([]Option{OnlyAddress(Loopback)}, options...))
