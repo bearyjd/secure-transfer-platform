@@ -1,0 +1,11 @@
+# Starts stp-soak.service nightly (docs/PROCESS.md section 10, level L5). A run
+# that fails leaves the unit failed; nothing here tells anyone.
+[Unit]
+Description=Nightly soak and fault-injection run
+
+[Timer]
+OnCalendar=*-*-* 01:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
