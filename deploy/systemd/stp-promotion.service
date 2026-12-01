@@ -1,0 +1,12 @@
+# One run of promotion: eligible LOW packages to HIGH-DROP. It reads LOW-DROP's
+# outbox and cannot write to it.
+[Unit]
+Description=Secure transfer platform: promotion, one run
+Requires=stp-networks.service
+After=stp-networks.service stp-drop-high.service stp-drop-low.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B @APPLIANCE@ run --root @ROOT@ promotion
+TimeoutStartSec=900
+ExecStopPost=-/usr/bin/podman rm --force --ignore @NAME@-promotion

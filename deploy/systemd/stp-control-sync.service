@@ -1,0 +1,12 @@
+# CONTROL asks HIGH-DROP for its receipts once. A person starts it; nothing
+# schedules it.
+[Unit]
+Description=Secure transfer platform: CONTROL receipt sync, one run
+Requires=stp-networks.service
+After=stp-networks.service stp-drop-high.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B @APPLIANCE@ run --root @ROOT@ control-sync
+TimeoutStartSec=900
+ExecStopPost=-/usr/bin/podman rm --force --ignore @NAME@-control-sync

@@ -1,0 +1,37 @@
+# systemd user units of the single-host appliance
+
+The units start containers through
+[../podman/appliance.py](../podman/README.md), the same command the
+demonstration runs. They are written for the user manager of the account that
+owns the appliance, with rootless podman. They have been checked with
+`systemd-analyze --user verify` only: they have not been started under systemd.
+
+```sh
+A="python3 -I -B deploy/podman/appliance.py"
+ROOT=$HOME/stp-appliance                        # made with `build` and `init`
+$A render-systemd --root $ROOT --out $HOME/.config/systemd/user
+systemctl --user daemon-reload
+systemctl --user enable stp-clapet.service stp-drop-high.service stp-drop-low.service \
+    stp-gateway-high.path stp-gateway-high.timer \
+    stp-gateway-low.path stp-gateway-low.timer \
+    stp-promotion.path stp-promotion.timer
+systemctl --user enable --now stp.target
+loginctl enable-linger                          # to run without a login session
+```
+
+The units hold the paths of this checkout and of `$ROOT`; render them again
+after moving either. `render-systemd` overwrites no file. One user manager holds
+one appliance.
+
+| Unit | What it does |
+| --- | --- |
+| `stp-networks.service` | makes a missing network; fails on one that differs from what `init` recorded |
+| `stp-clapet.service`, `stp-drop-{high,low}.service` | long running, restarted on failure |
+| `stp-gateway-{high,low}.service` | one run, started by its `.path` unit on a change of the spool and by its `.timer` every minute |
+| `stp-promotion.service` | likewise, for LOW-DROP's outbox |
+| `stp-control-sync.service` | one receipt sync; a person starts it |
+
+A gateway or promotion run that quarantines, holds or refuses something exits 3
+and leaves its unit failed, to be read with `journalctl --user -u <unit>`. Later
+runs still start, and a later run that finds nothing wrong clears the state, so
+the journal is the record.
