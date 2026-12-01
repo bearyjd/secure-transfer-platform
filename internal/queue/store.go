@@ -30,8 +30,8 @@ const (
 	recordsDir = "records"
 	// quarantineDir holds one record for each quarantined entry.
 	quarantineDir = "quarantine"
-	// namesDir holds the name of an entry that is being moved and whose stored
-	// name does not tell it.
+	// namesDir holds, for an entry that is being moved to the quarantine, what
+	// its stored name does not tell: the name it had, or the code it has.
 	namesDir = "names"
 	// routeFile says which route the directory belongs to.
 	routeFile = "route"
@@ -70,9 +70,11 @@ type verdict struct {
 	Code string `json:"code"`
 }
 
-// intent keeps the name of an entry while it moves.
+// intent keeps, while an entry moves, what a run that completes the move needs:
+// its name, and for a file taken out of the queue the code.
 type intent struct {
 	Name []byte `json:"name"`
+	Code string `json:"code,omitempty"`
 }
 
 // store is a state directory held open and locked.
@@ -82,6 +84,9 @@ type store struct {
 	root    *os.Root
 	lock    *os.File
 	records map[string]record
+	// before is told each operation that changes the disk (durable.go). Only a
+	// test sets it.
+	before func(operation string)
 }
 
 // checkDirectories refuses a spool or a state directory that is not there, and
@@ -152,14 +157,16 @@ func lies(path string, outer fs.FileInfo) (bool, error) {
 // openStore locks the state directory against other runs, binds it to the route
 // and reads its records. A directory that belongs to another route is refused
 // and left as it is. A record that cannot be read in full stops the run.
-func openStore(path string, route authorization.Route) (_ *store, err error) {
+func openStore(path string, route authorization.Route, before func(string)) (_ *store, err error) {
 	root, err := os.OpenRoot(path + "/.")
 	if err != nil {
 		return nil, refuse(CodeStateUnavailable, "%w", err)
 	}
-	s := &store{path: path, root: root}
+	s := &store{path: path, root: root, before: before}
+	opened := false
 	defer func() {
-		if err != nil {
+		// Also on a panic, which a test uses to stop a run.
+		if !opened {
 			err = errors.Join(err, s.close())
 		}
 	}()
@@ -189,6 +196,7 @@ func openStore(path string, route authorization.Route) (_ *store, err error) {
 	if s.records, err = readRecords(root); err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
 	}
+	opened = true
 	return s, nil
 }
 
@@ -228,7 +236,7 @@ func (s *store) close() error {
 func (s *store) full(rel string) string { return s.path + "/" + rel }
 
 func (s *store) makeDirectory(name string) error {
-	if err := s.root.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := s.mkdir(name); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("make %s: %w", name, err)
 	}
 	info, err := s.root.Lstat(name)
@@ -241,36 +249,24 @@ func (s *store) makeDirectory(name string) error {
 	return nil
 }
 
-// sync makes a directory's entries durable.
-func (s *store) sync(dir string) error {
-	f, err := s.root.Open(dir)
-	if err != nil {
-		return fmt.Errorf("sync %s: %w", dir, err)
-	}
-	if err := errors.Join(f.Sync(), f.Close()); err != nil {
-		return fmt.Errorf("sync %s: %w", dir, err)
-	}
-	return nil
-}
-
 // write puts data under the name in dir: complete and durable, or not at all.
 func (s *store) write(dir, name string, data []byte) (err error) {
 	temporary := dir + "/." + name + ".tmp"
 	if err := s.remove(temporary); err != nil {
 		return err
 	}
-	f, err := s.root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := s.create(temporary)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
-	_, err = f.Write(data)
+	err = s.fill(f, temporary, data)
 	if err == nil {
-		err = f.Sync()
+		err = s.flush(f, temporary)
 	}
 	if err := errors.Join(err, f.Close()); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
-	if err := s.root.Rename(temporary, dir+"/"+name); err != nil {
+	if err := s.rename(temporary, dir+"/"+name); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
 	return s.sync(dir)
@@ -282,14 +278,6 @@ func (s *store) writeJSON(dir, name string, v any) error {
 		return fmt.Errorf("encode %s: %w", name, err)
 	}
 	return s.write(dir, name, data)
-}
-
-// remove removes the name if it holds something. It does not sync.
-func (s *store) remove(rel string) error {
-	if err := s.root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove %s: %w", rel, err)
-	}
-	return nil
 }
 
 // drop removes a file durably.

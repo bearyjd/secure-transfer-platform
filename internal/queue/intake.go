@@ -40,7 +40,7 @@ func (r *run) intake() error {
 
 // receive has the adapter take the entries out of the spool, and records each.
 func (r *run) receive() error {
-	taken, receiveErr := cds.Receive(cds.Reception{
+	taken, receiveErr := r.store.receive(cds.Reception{
 		Spool:          r.config.Spool,
 		Dest:           r.store.full(inboxDir),
 		Quarantine:     r.store.full(refusedDir),
@@ -118,26 +118,14 @@ func (r *run) moveBadName(name string) (string, error) {
 	if err := r.store.writeJSON(namesDir, stored+".json", intent{Name: []byte(name)}); err != nil {
 		return "", err
 	}
-	// The entry itself moves, never what a link points to. The new name is
-	// free, and the lock keeps other runs out.
-	if err := os.Rename(r.config.Spool+"/"+name, r.store.full(refusedDir+"/"+stored)); err != nil {
+	// The new name is free, and the lock keeps other runs out.
+	if err := r.store.takeIn(r.config.Spool+"/"+name, refusedDir+"/"+stored); err != nil {
 		return "", errors.Join(err, r.store.drop(namesDir, stored+".json"))
 	}
-	if err := errors.Join(r.store.sync(refusedDir), syncPath(r.config.Spool)); err != nil {
+	if err := errors.Join(r.store.sync(refusedDir), r.store.syncSpool(r.config.Spool)); err != nil {
 		return "", err
 	}
 	return stored, nil
-}
-
-func syncPath(path string) error {
-	f, err := os.Open(path + "/.") //nolint:gosec // The spool the caller named.
-	if err != nil {
-		return fmt.Errorf("sync the spool: %w", err)
-	}
-	if err := errors.Join(f.Sync(), f.Close()); err != nil {
-		return fmt.Errorf("sync the spool: %w", err)
-	}
-	return nil
 }
 
 // recordQuarantined records an entry that lies in the quarantine under its
@@ -208,18 +196,28 @@ func (r *run) recoverRefused() error {
 // intendedName is the name an entry had, as far as it is known. Where it was not
 // written down, the stored name stands for it.
 func (r *run) intendedName(stored string) (string, error) {
+	i, written, err := r.intent(stored)
+	if err != nil || !written {
+		return stored, err
+	}
+	return string(i.Name), nil
+}
+
+// intent returns what was written down before the entry of the stored name
+// moved, and whether anything was.
+func (r *run) intent(stored string) (intent, bool, error) {
 	data, err := readState(r.store.root, namesDir+"/"+stored+".json")
 	if errors.Is(err, fs.ErrNotExist) {
-		return stored, nil
+		return intent{}, false, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("the name of %q: %w", stored, err)
+		return intent{}, false, fmt.Errorf("what was written of %q: %w", stored, err)
 	}
 	var i intent
 	if err := decodeStrict(data, &i); err != nil || len(i.Name) == 0 {
-		return "", fmt.Errorf("the name of %q cannot be read", stored)
+		return intent{}, false, fmt.Errorf("what was written of %q cannot be read", stored)
 	}
-	return string(i.Name), nil
+	return i, true, nil
 }
 
 // recoverInbox completes what the adapter received and no run recorded.
@@ -420,7 +418,7 @@ func (r *run) refuseEntry(rel, name, code string) error {
 	if err != nil {
 		return err
 	}
-	if err := r.store.root.Rename(rel, refusedDir+"/"+stored); err != nil {
+	if err := r.store.rename(rel, refusedDir+"/"+stored); err != nil {
 		return fmt.Errorf("move to the quarantine: %w", err)
 	}
 	if err := errors.Join(r.store.sync(refusedDir), r.store.sync(inboxDir)); err != nil {
@@ -464,7 +462,7 @@ func (r *run) accept(rel, name string, p checked) error {
 	if err := r.store.remove(target); err != nil {
 		return err
 	}
-	if err := r.store.root.Link(rel, target); err != nil {
+	if err := r.store.link(rel, target); err != nil {
 		return fmt.Errorf("put in the queue: %w", err)
 	}
 	if err := r.store.sync(packagesDir); err != nil {
@@ -530,8 +528,12 @@ func (r *run) unqueue(id, code string) error {
 	if err != nil {
 		return err
 	}
-	if err := r.store.root.Rename(packagePath(id), refusedDir+"/"+stored); err != nil {
-		return fmt.Errorf("move to the quarantine: %w", err)
+	// Written first: the file does not tell why it left the queue.
+	if err := r.store.writeJSON(namesDir, stored+".json", intent{Name: []byte(name), Code: code}); err != nil {
+		return err
+	}
+	if err := r.store.rename(packagePath(id), refusedDir+"/"+stored); err != nil {
+		return errors.Join(fmt.Errorf("move to the quarantine: %w", err), r.store.drop(namesDir, stored+".json"))
 	}
 	if err := errors.Join(r.store.sync(refusedDir), r.store.sync(packagesDir)); err != nil {
 		return err
@@ -560,12 +562,11 @@ func (r *run) recoverUnsent(stored, name string) error {
 			}
 		}
 	}
-	_, code, err := r.evaluate(refusedDir+"/"+stored, name)
+	i, _, err := r.intent(stored)
 	if err != nil {
 		return err
 	}
-	if code == "" || code == CodeConflict {
-		code = CodeQueueCorrupt
-	}
-	return r.recordQuarantined(stored, name, code)
+	// The code is written before the file moves. A file that left the queue
+	// with none written is not as this program leaves one.
+	return r.recordQuarantined(stored, name, cmp.Or(i.Code, CodeQueueCorrupt))
 }

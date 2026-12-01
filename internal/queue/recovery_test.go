@@ -34,9 +34,10 @@ func (b *bench) runKilled(n int) (stopped bool) {
 	return false
 }
 
-// TestAKillAtAnyPointLosesNothing stops a run with several kinds of entry at
-// every point it reaches, one after another, and completes it.
-func TestAKillAtAnyPointLosesNothing(t *testing.T) {
+// TestAKillAtEachCrashPointLosesNothing stops a run with several kinds of entry
+// at every crash point it reaches, one after another, and completes it. The
+// points between them are those of kill_test.go.
+func TestAKillAtEachCrashPointLosesNothing(t *testing.T) {
 	for n := 1; ; n++ {
 		b := newBench(t)
 		old := queuedPackage(b, 1)

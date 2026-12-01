@@ -258,6 +258,8 @@ type receiver struct {
 	answer func(id, digest string) (*http.Response, error)
 	sent   [][]byte
 	stored map[string]bool
+	// take, where set, is told the id of each upload as it arrives.
+	take func(id string)
 }
 
 func (*receiver) URL() string { return testURL }
@@ -286,6 +288,9 @@ func (r *receiver) Do(request *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	digest := fmt.Sprintf("%x", sum[:])
+	if r.take != nil {
+		r.take(id)
+	}
 	if r.answer != nil {
 		return r.answer(id, digest)
 	}

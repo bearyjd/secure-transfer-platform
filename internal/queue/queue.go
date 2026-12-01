@@ -115,6 +115,10 @@ type Config struct {
 	// Reach is called each time the run reaches a crash point. Nil does
 	// nothing.
 	Reach func(Point)
+
+	// before, which only this package's tests set, is told each operation that
+	// changes the disk (durable.go).
+	before func(operation string)
 }
 
 // Refusal says why a run did not start. Nothing was changed and no connection
@@ -224,7 +228,7 @@ func Run(ctx context.Context, c Config) (report Report, err error) {
 	if err := checkDirectories(c.Spool, c.State); err != nil {
 		return newReport(), err
 	}
-	s, err := openStore(c.State, c.Route)
+	s, err := openStore(c.State, c.Route, c.before)
 	if err != nil {
 		return newReport(), err
 	}
