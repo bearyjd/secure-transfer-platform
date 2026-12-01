@@ -125,7 +125,7 @@ func (w *world) intercept(route, identity string, how intercept) (url string, ar
 			}
 		},
 	})
-	return server.URL, reached, server.Close
+	return server.URL, reached, server.Shutdown
 }
 
 // pass gives a request to the real drop and requires it to take it.
