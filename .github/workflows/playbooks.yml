@@ -1,0 +1,31 @@
+# T-204: runs validate_playbooks on every change to .paseo/: the paseo-playbooks
+# plugin's own loader, at the commit .paseo/plugins/playbooks/validate/pin.json
+# names, with the packages its package-lock.json locks. The script fetches both,
+# and is taken from the change itself; CODEOWNERS covers /.paseo/ and /.github/.
+# Not yet run on GitHub; treat the first run as a test of this file.
+name: playbooks
+permissions:
+  contents: read
+on:
+  pull_request:
+    paths:
+      - ".paseo/**"
+      - ".github/workflows/playbooks.yml"
+  push:
+    branches: [main]
+    paths:
+      - ".paseo/**"
+      - ".github/workflows/playbooks.yml"
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: validate_playbooks
+        run: python3 -I .paseo/plugins/playbooks/scripts/validate-playbooks
