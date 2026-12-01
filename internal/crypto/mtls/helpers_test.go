@@ -29,6 +29,10 @@ import (
 const (
 	testAuthority = "127.0.0.1:8443"
 	testURL       = "https://" + testAuthority
+	// An address of the range that RFC 5737 sets aside for documentation: not a
+	// loopback one. Nothing is dialled; connections are pipes in memory.
+	remoteAddress = "192.0.2.10"
+	remoteURL     = "https://" + remoteAddress + ":8443"
 )
 
 // identity is a certificate and its key, as files and as the library takes
