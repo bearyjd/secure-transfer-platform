@@ -69,6 +69,19 @@ func Flow(route authorization.Route) (string, error) {
 	}
 }
 
+// Directories returns the names of the ingress spool and of what in it holds
+// packages by flow: each route's flow directory and that directory's sent/ and
+// rejected/. The spool is first. It only joins names, with nothing cleaned away,
+// so that the system resolves each as it would resolve the spool's own.
+func Directories(spool string) []string {
+	high, low := spool+"/"+flowHigh, spool+"/"+flowLow
+	return []string{
+		spool,
+		high, high + "/" + sentDir, high + "/" + rejectedDir,
+		low, low + "/" + sentDir, low + "/" + rejectedDir,
+	}
+}
+
 // Sight is what a route's flow directory shows about one transfer. Each field
 // speaks of the entry <transfer id>.pkg.
 type Sight struct {
