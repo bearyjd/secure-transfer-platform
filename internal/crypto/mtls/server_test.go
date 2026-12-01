@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +44,7 @@ func chainOf(first, second tls.Certificate) tls.Certificate {
 type exchange struct {
 	handshake error
 	answer    []byte
+	ended     error // what ended the answer, if not the connection's plain end
 	resumed   bool
 }
 
@@ -62,7 +64,7 @@ func talk(t *testing.T, m *memory, config *tls.Config, request string) exchange 
 	// With TLS 1.3 these succeed before a refusal arrives, so only the answer
 	// says what the server did.
 	_, _ = io.WriteString(conn, request)
-	got.answer, _ = io.ReadAll(conn)
+	got.answer, got.ended = io.ReadAll(conn)
 	return got
 }
 
@@ -187,6 +189,56 @@ func TestServerRefusesOtherClients(t *testing.T) {
 	}
 }
 
+// A role certificate that is the client authority as well is trusted only where
+// it signed itself.
+func TestServerTrustsAnAuthorityAloneOnlyIfSelfSigned(t *testing.T) {
+	p := newPKI(t)
+	for name, tc := range authoritiesAlone(t, usage(x509.ExtKeyUsageClientAuth)) {
+		t.Run(name, func(t *testing.T) {
+			files := p.serverFiles()
+			files.ClientCA = tc.cert
+			files.Roles = map[string][]byte{"gateway": tc.cert}
+			var count atomic.Int32
+			m := serve(t, files, roles(&count))
+			got := talk(t, m, p.peer(tc.tls), plainGet)
+			if tc.accepted {
+				if !bytes.HasSuffix(got.answer, []byte("gateway")) || count.Load() != 1 {
+					t.Fatalf("answered %q, %v", got.answer, got.handshake)
+				}
+				return
+			}
+			if len(got.answer) != 0 || count.Load() != 0 {
+				t.Errorf("answered %q; %d requests reached the handler", got.answer, count.Load())
+			}
+		})
+	}
+}
+
+// A role certificate states the client authentication usage. It is judged at
+// the handshake, so a server starts with any.
+func TestServerNeedsTheClientUsage(t *testing.T) {
+	p := newPKI(t)
+	for name, tc := range statedUsages(x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth) {
+		t.Run(name, func(t *testing.T) {
+			client := p.ca.client(t, tc.change)
+			files := p.serverFiles()
+			files.Roles["gateway"] = client.cert
+			var count atomic.Int32
+			m := serve(t, files, roles(&count))
+			got := talk(t, m, p.peer(client.tls), plainGet)
+			if tc.states {
+				if !bytes.HasSuffix(got.answer, []byte("gateway")) || count.Load() != 1 {
+					t.Fatalf("answered %q, %v", got.answer, got.handshake)
+				}
+				return
+			}
+			if len(got.answer) != 0 || count.Load() != 0 {
+				t.Errorf("answered %q; %d requests reached the handler", got.answer, count.Load())
+			}
+		})
+	}
+}
+
 func TestServerGivesPlaintextNoAnswer(t *testing.T) {
 	p := newPKI(t)
 	var count atomic.Int32
@@ -250,6 +302,60 @@ func TestServerOptionsAsteriskReachesTheHandler(t *testing.T) {
 	}
 }
 
+// Serve writes nothing to the standard library's default logger, which is global
+// and which net/http uses unless a server is given another. Its lines hold what
+// a peer sent. The default logger is the process's, so this test runs alone.
+func TestServeDoesNotUseTheDefaultLogger(t *testing.T) {
+	p := newPKI(t)
+	s, err := NewServer(HighDropName, p.serverFiles())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	var logged bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(previous)
+
+	m := newMemory()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	var count atomic.Int32
+	go func() {
+		done <- s.Serve(ctx, m, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			count.Add(1)
+			panic("synthetic: the handler failed")
+		}))
+	}()
+	// Three things that net/http logs: bytes that are no TLS, a failed
+	// handshake, and a handler that panics.
+	plain, err := m.dial(t.Context(), "tcp", testAuthority)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	if _, err := io.WriteString(plain, plainGet); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := io.ReadAll(plain); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	_ = plain.Close()
+	talk(t, m, p.peer(), plainGet)
+	talk(t, m, p.peer(p.gateway.tls), plainGet)
+	// Serve returns once every connection is done with, its logging included.
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	log.SetOutput(previous)
+	if count.Load() != 1 {
+		t.Errorf("%d requests reached the handler, want 1", count.Load())
+	}
+	if logged.Len() != 0 {
+		t.Errorf("the default logger got:\n%s", logged.String())
+	}
+}
+
 // otherKey is a context key of a kind that is not this package's.
 type otherKey string
 
@@ -274,10 +380,68 @@ func TestRoleOnlyFromAServer(t *testing.T) {
 	}
 }
 
+// A server is made for the drop that its program establishes by itself, and
+// starts only with a certificate that names that drop alone. So a LOW receiver
+// given a HIGH identity serves nobody.
+func TestServerIsItsOwnDrop(t *testing.T) {
+	a := newCA(t)
+	gateway := a.client(t)
+	for _, tc := range []struct{ drop, other DropName }{
+		{HighDropName, LowDropName},
+		{LowDropName, HighDropName},
+	} {
+		own, other := string(tc.drop), string(tc.other)
+		type startCase struct {
+			name  string
+			names []string // of the server's certificate
+			ok    bool
+		}
+		cases := []startCase{
+			{"its drop", []string{own}, true},
+			{"its drop among other names", []string{"receiver.test", own}, true},
+			{"the other drop", []string{other}, false},
+			{"no name", nil, false},
+			{"another name", []string{"receiver.test"}, false},
+			{"a wildcard", []string{"*.synthetic.invalid"}, false},
+			{"both drops", []string{own, other}, false},
+			{"both drops, the other in capitals", []string{own, strings.ToUpper(other)}, false},
+			{"both drops, the other with a final dot", []string{own, other + "."}, false},
+			{"its drop in capitals", []string{strings.ToUpper(own)}, false},
+			{"its drop with a final dot", []string{own + "."}, false},
+		}
+		covering, apart := wildcards(tc.drop, tc.other)
+		for _, name := range covering {
+			cases = append(cases, startCase{"its drop and " + name, []string{own, name}, false})
+		}
+		for _, name := range apart {
+			cases = append(cases, startCase{"its drop and " + name, []string{name, own}, true})
+		}
+		for _, c := range cases {
+			t.Run(own+"/"+c.name, func(t *testing.T) {
+				// The subject's common name is never read as a name.
+				server := a.server(t, named(c.names...), func(t *x509.Certificate) { t.Subject.CommonName = own })
+				s, err := NewServer(tc.drop, ServerFiles{
+					Certificate: server.cert, Key: server.key, ClientCA: a.cert,
+					Roles: map[string][]byte{"gateway": gateway.cert},
+				})
+				if c.ok {
+					if s == nil || err != nil {
+						t.Fatalf("server %t, error %v", s != nil, err)
+					}
+					return
+				}
+				if s != nil || !errors.Is(err, ErrConfig) {
+					t.Fatalf("server %t, error %v; want ErrConfig", s != nil, err)
+				}
+			})
+		}
+	}
+}
+
 // A request whose connection shows no role is dropped, whatever let it in.
 func TestServerDropsARequestWithoutARole(t *testing.T) {
 	p := newPKI(t)
-	s, err := NewServer(p.serverFiles())
+	s, err := NewServer(HighDropName, p.serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -313,6 +477,14 @@ func TestServerDropsARequestWithoutARole(t *testing.T) {
 		"TLS 1.2":                 func(s *tls.ConnectionState) { s.Version = tls.VersionTLS12 },
 		"no certificate":          func(s *tls.ConnectionState) { s.PeerCertificates = nil },
 		"not verified":            func(s *tls.ConnectionState) { s.VerifiedChains = nil },
+		"a chain of the certificate alone, not self-signed": func(s *tls.ConnectionState) {
+			s.VerifiedChains = [][]*x509.Certificate{{gateway}}
+		},
+		"a role certificate that states no usage": func(s *tls.ConnectionState) {
+			other := *gateway
+			other.ExtKeyUsage = nil
+			s.PeerCertificates = []*x509.Certificate{&other}
+		},
 		"no role certificate": func(s *tls.ConnectionState) {
 			s.PeerCertificates = []*x509.Certificate{stranger, gateway}
 		},
@@ -348,7 +520,7 @@ func TestServerDropsARequestWithoutARole(t *testing.T) {
 
 func TestServerFinishesRequestsWhenStopped(t *testing.T) {
 	p := newPKI(t)
-	s, err := NewServer(p.serverFiles())
+	s, err := NewServer(HighDropName, p.serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -385,7 +557,7 @@ func TestServerFinishesRequestsWhenStopped(t *testing.T) {
 }
 
 func TestServeStopsAtOnceWithAnEndedContext(t *testing.T) {
-	s, err := NewServer(newPKI(t).serverFiles())
+	s, err := NewServer(HighDropName, newPKI(t).serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -411,7 +583,7 @@ type broken struct {
 func (b broken) Accept() (net.Conn, error) { return nil, b.err }
 
 func TestServeReportsAFailedListener(t *testing.T) {
-	s, err := NewServer(newPKI(t).serverFiles())
+	s, err := NewServer(HighDropName, newPKI(t).serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -428,7 +600,7 @@ func TestServeReportsAFailedListener(t *testing.T) {
 }
 
 func TestServeRefusesItsArguments(t *testing.T) {
-	s, err := NewServer(newPKI(t).serverFiles())
+	s, err := NewServer(HighDropName, newPKI(t).serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

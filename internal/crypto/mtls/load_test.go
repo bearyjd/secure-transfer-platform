@@ -85,7 +85,7 @@ func TestFileOverTheParserCeiling(t *testing.T) {
 	}
 	server := p.serverFiles()
 	server.ClientCA = over
-	if _, err := NewServer(server); !errors.Is(err, ErrConfig) || !errors.Is(err, stpcrypto.ErrTooLarge) {
+	if _, err := NewServer(HighDropName, server); !errors.Is(err, ErrConfig) || !errors.Is(err, stpcrypto.ErrTooLarge) {
 		t.Errorf("server: %v", err)
 	}
 }
@@ -127,7 +127,7 @@ func TestServerFileForms(t *testing.T) {
 		return func(data []byte) (*Server, error) {
 			files := p.serverFiles()
 			field(&files, data)
-			return NewServer(files)
+			return NewServer(HighDropName, files)
 		}
 	}
 	fields := map[string]struct {
@@ -199,9 +199,110 @@ func TestKeyMustBeItsCertificates(t *testing.T) {
 		}
 		server := p.serverFiles()
 		server.Key = key
-		if _, err := NewServer(server); !errors.Is(err, ErrConfig) {
+		if _, err := NewServer(HighDropName, server); !errors.Is(err, ErrConfig) {
 			t.Errorf("server, %s: %v, want ErrConfig", name, err)
 		}
+	}
+}
+
+// The configured authority is a certificate authority's own certificate. The
+// library asks nothing of a certificate that it finds among the roots, so a leaf
+// configured as its own authority would be trusted with no issuer at all.
+func TestTheAuthorityMustBeOne(t *testing.T) {
+	p := newPKI(t)
+	for name, tc := range map[string]identity{
+		"a server's certificate": p.server,
+		"a role certificate":     p.gateway,
+		"basic constraints that deny it": newCA(t, func(c *x509.Certificate) {
+			c.IsCA = false
+		}).identity,
+		"no basic constraints": newCA(t, func(c *x509.Certificate) {
+			c.IsCA, c.BasicConstraintsValid = false, false
+		}).identity,
+		"a key usage without certificate signing": newCA(t, func(c *x509.Certificate) {
+			c.KeyUsage = x509.KeyUsageDigitalSignature
+		}).identity,
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := p.clientFiles()
+			files.ServerCA = tc.cert
+			if c, err := NewClient(testURL, HighDropName, files); c != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("server authority: client %t, error %v; want ErrConfig", c != nil, err)
+			}
+			// The same file as the authority and as the pin.
+			files.ServerCert = tc.cert
+			if c, err := NewClient(testURL, HighDropName, files); c != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("authority and pin: client %t, error %v; want ErrConfig", c != nil, err)
+			}
+			server := p.serverFiles()
+			server.ClientCA = tc.cert
+			if s, err := NewServer(HighDropName, server); s != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("client authority: server %t, error %v; want ErrConfig", s != nil, err)
+			}
+			// The same file as the authority and as a role.
+			server.Roles = map[string][]byte{"gateway": tc.cert}
+			if s, err := NewServer(HighDropName, server); s != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("authority and role: server %t, error %v; want ErrConfig", s != nil, err)
+			}
+		})
+	}
+}
+
+// A key usage extension that is there and does not include certificate signing
+// refuses an authority, also one that decodes to no usage at all, which the
+// library takes for no extension.
+func TestAnAuthorityKeyUsageThatSignsNothing(t *testing.T) {
+	for name, value := range map[string][]byte{
+		"an empty bit string":          {0x03, 0x01, 0x00},
+		"one byte of zeros":            {0x03, 0x02, 0x00, 0x00},
+		"two bytes of zeros":           {0x03, 0x03, 0x00, 0x00, 0x00},
+		"only a bit that has no usage": {0x03, 0x03, 0x06, 0x00, 0x40},
+		"only the digital signature":   {0x03, 0x02, 0x07, 0x80},
+		"every usage but cert signing": {0x03, 0x03, 0x07, 0xfb, 0x80},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newCA(t, keyUsage(value...))
+			server, gateway := a.server(t), a.client(t)
+			if c, err := NewClient(testURL, HighDropName, ClientFiles{
+				ServerCA: a.cert, ServerCert: server.cert, ClientCert: gateway.cert, ClientKey: gateway.key,
+			}); c != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("client %t, error %v; want ErrConfig", c != nil, err)
+			}
+			if s, err := NewServer(HighDropName, ServerFiles{
+				Certificate: server.cert, Key: server.key, ClientCA: a.cert,
+				Roles: map[string][]byte{"gateway": gateway.cert},
+			}); s != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("server %t, error %v; want ErrConfig", s != nil, err)
+			}
+		})
+	}
+	// With certificate signing, alone or among others, it is an authority's.
+	p := newPKI(t)
+	for name, value := range map[string][]byte{
+		"certificate signing":            {0x03, 0x02, 0x02, 0x04},
+		"certificate signing and others": {0x03, 0x03, 0x07, 0x86, 0x00},
+	} {
+		files := p.clientFiles()
+		files.ServerCA = newCA(t, keyUsage(value...)).cert
+		if _, err := NewClient(testURL, HighDropName, files); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// An authority need not name a key usage.
+func TestAnAuthorityWithoutKeyUsage(t *testing.T) {
+	a := newCA(t, func(c *x509.Certificate) { c.KeyUsage = 0 })
+	server, gateway := a.server(t), a.client(t)
+	m := serve(t, ServerFiles{
+		Certificate: server.cert, Key: server.key, ClientCA: a.cert,
+		Roles: map[string][]byte{"gateway": gateway.cert},
+	}, roles(new(atomic.Int32)))
+	c, _ := newTestClient(t, testURL, ClientFiles{
+		ServerCA: a.cert, ServerCert: server.cert, ClientCert: gateway.cert, ClientKey: gateway.key,
+	}, m.dial)
+	if body, _, err := get(t, c); err != nil || body != "gateway" {
+		t.Fatalf("got %q, %v", body, err)
 	}
 }
 
@@ -220,7 +321,7 @@ func TestLoadingJudgesTheFormAlone(t *testing.T) {
 	server := p.serverFiles()
 	server.Certificate, server.Key, server.ClientCA = stale.cert, stale.key, other.cert
 	server.Roles["stale"] = other.client(t, notYetValid).cert
-	if _, err := NewServer(server); err != nil {
+	if _, err := NewServer(HighDropName, server); err != nil {
 		t.Errorf("server: %v", err)
 	}
 }
@@ -243,8 +344,37 @@ func TestServerRoles(t *testing.T) {
 	} {
 		files := p.serverFiles()
 		files.Roles = roles
-		if s, err := NewServer(files); s != nil || !errors.Is(err, ErrConfig) {
+		if s, err := NewServer(HighDropName, files); s != nil || !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: server %t, error %v; want ErrConfig", name, s != nil, err)
+		}
+	}
+}
+
+// No role has the server's own key. Whoever holds that key could show the
+// role's certificate, which is public, and be that role.
+func TestNoRoleHasTheServersKey(t *testing.T) {
+	p := newPKI(t)
+	own := p.server.tls.PrivateKey.(*ecdsa.PrivateKey)
+	tmpl := template(t, "test client")
+	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	sameKey := p.ca.issueFor(t, own, tmpl)
+	otherAuthority := newCA(t).issueFor(t, own, tmpl)
+	for name, certificate := range map[string][]byte{
+		"another certificate on the key":      sameKey.cert,
+		"one of another authority on the key": otherAuthority.cert,
+		"the server's certificate itself":     p.server.cert,
+	} {
+		for role := range p.serverFiles().Roles {
+			files := p.serverFiles()
+			files.Roles[role] = certificate
+			if s, err := NewServer(HighDropName, files); s != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("%s as %s: server %t, error %v; want ErrConfig", name, role, s != nil, err)
+			}
+		}
+		files := p.serverFiles()
+		files.Roles = map[string][]byte{"management": certificate}
+		if s, err := NewServer(HighDropName, files); s != nil || !errors.Is(err, ErrConfig) {
+			t.Errorf("%s as the one role: server %t, error %v; want ErrConfig", name, s != nil, err)
 		}
 	}
 }
@@ -307,6 +437,23 @@ func TestClientNeedsADropName(t *testing.T) {
 	}
 }
 
+// A server is made for one of the two drops, and for nothing else, whatever its
+// certificate names.
+func TestServerNeedsADropName(t *testing.T) {
+	p := newPKI(t)
+	for _, drop := range []DropName{
+		"", "HIGH", "high-drop", "synthetic.invalid", "*.synthetic.invalid", "receiver.test",
+		"HIGH-DROP.synthetic.invalid", HighDropName + ".", HighDropName + "," + LowDropName,
+	} {
+		server := p.ca.server(t, named(drop))
+		files := p.serverFiles()
+		files.Certificate, files.Key = server.cert, server.key
+		if s, err := NewServer(drop, files); s != nil || !errors.Is(err, ErrConfig) {
+			t.Errorf("%q: server %t, error %v; want ErrConfig", drop, s != nil, err)
+		}
+	}
+}
+
 // The caller may overwrite its buffers once a constructor has returned.
 func TestFilesAreNotKept(t *testing.T) {
 	p := newPKI(t)
@@ -338,7 +485,7 @@ func TestNothingPrintsAKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	s, err := NewServer(p.serverFiles())
+	s, err := NewServer(HighDropName, p.serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
