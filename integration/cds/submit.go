@@ -222,14 +222,21 @@ func openSubmissionFlow(spool string, route Route) (*directory, string, error) {
 	return flow, name, nil
 }
 
-// apart returns nil only if the other route's name in the spool is seen not to
-// lead to the route's flow directory, nor to that directory's sent/ or
-// rejected/, by a link or a mount. The device takes what lies in a flow
-// directory by that flow, and moves what it took, or would not take, into sent/
-// or rejected/: one directory under both names would let a package leave by the
-// route that was not asked for.
+// apart returns nil only if no name of the other route in the spool is seen to
+// lead to a directory of the route asked for, by a link or a mount. A route's
+// names are its flow directory and that directory's sent/ and rejected/. The
+// device takes what lies in a flow directory by that flow, and moves what it
+// took, or would not take, into sent/ or rejected/: one directory under names of
+// both routes would let a package leave by the route that was not asked for, or
+// show it under the other.
 //
-// Only what the three names hold or lead to is looked at. Nothing of the other
+// It looks from both sides, so that a LOW submission is refused whichever route
+// holds the link. For a HIGH one a single case is left to Submit's look into
+// sent/ and rejected/, which cannot leave the flow: the HIGH flow's own sent/ or
+// rejected/ being a link to one of the LOW flow. That is a fault there and
+// nothing is submitted, but CheckSubmissionFlow does not report it.
+//
+// Only what the six names hold or lead to is looked at. Nothing of the other
 // flow is opened, listed or changed. A name that holds nothing shares nothing. A
 // link under any of them that cannot be followed is refused, wherever it points:
 // the device makes directories when it starts, which can give such a link one to
@@ -237,23 +244,58 @@ func openSubmissionFlow(spool string, route Route) (*directory, string, error) {
 func apart(spool string, route Route, flow fs.FileInfo) error {
 	name, _ := route.flow()
 	otherName, _ := route.other().flow()
-	other, err := target(spool + "/" + otherName)
-	if err != nil {
-		return err
-	}
-	if other != nil && os.SameFile(other, flow) {
-		return fmt.Errorf("%s leads to the same directory", otherName)
-	}
+
+	own := []place{{name: name, info: flow}}
 	for _, sub := range []string{sentDir, rejectedDir} {
-		own, err := target(spool + "/" + name + "/" + sub)
+		p, err := placeAt(spool, name+"/"+sub)
 		if err != nil {
 			return err
 		}
-		if other != nil && own != nil && os.SameFile(other, own) {
-			return fmt.Errorf("%s leads to the same directory as %s/%s", otherName, name, sub)
+		own = append(own, p)
+	}
+	for _, path := range []string{otherName, otherName + "/" + sentDir, otherName + "/" + rejectedDir} {
+		other, err := placeAt(spool, path)
+		if err != nil {
+			return err
+		}
+		if other.info == nil {
+			continue
+		}
+		for _, mine := range own {
+			if mine.info == nil || !os.SameFile(other.info, mine.info) {
+				continue
+			}
+			// The one case left to Submit (see above).
+			if route == RouteHigh && mine.linked && !other.linked && path != otherName {
+				continue
+			}
+			return fmt.Errorf("%s leads to the same directory as %s", path, mine.name)
 		}
 	}
 	return nil
+}
+
+// place is what one name of the spool holds.
+type place struct {
+	name string
+	// info is what the name holds or leads to, nil if nothing.
+	info fs.FileInfo
+	// linked says that the name itself is a symbolic link.
+	linked bool
+}
+
+// placeAt looks at a name of the spool, and fails as target does.
+func placeAt(spool, name string) (place, error) {
+	path := spool + "/" + name
+	info, err := target(path)
+	if err != nil || info == nil {
+		return place{name: name}, err
+	}
+	entry, err := os.Lstat(path)
+	if err != nil {
+		return place{name: name}, fmt.Errorf("look at %q: %w", path, err)
+	}
+	return place{name: name, info: info, linked: entry.Mode()&fs.ModeSymlink != 0}, nil
 }
 
 // target returns what the name at path holds, a link followed to its end, or nil
