@@ -403,3 +403,24 @@ func looseTransferID(body []byte) (records.TransferID, bool) {
 // wallClock is the system clock in seconds, which judges certificates (section
 // 5.1). Nothing waits for it.
 func wallClock() uint64 { return uint64(time.Now().Unix()) } //nolint:gosec // The clock is after 1970.
+
+// misnamed is the DNS names of a server certificate that a client of a drop must
+// refuse.
+type misnamed struct {
+	label string
+	names []string
+}
+
+// misnamedFor are the three of docs/ACCEPTANCE.md section 5.2, for a client of
+// the drop with the name own.
+func misnamedFor(own string) []misnamed {
+	other := netkit.HighDropName
+	if own == netkit.HighDropName {
+		other = netkit.LowDropName
+	}
+	return []misnamed{
+		{"a certificate that names the other drop", []string{other}},
+		{"a certificate that names both drops", []string{own, other}},
+		{"a certificate that names no drop", nil},
+	}
+}

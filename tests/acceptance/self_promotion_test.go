@@ -59,6 +59,11 @@ func TestSelfAT19(t *testing.T) {
 			fails("expiry-by-test-clock", "with --now inside its validity"),
 			fails("allows-tls12", "at most TLS 1.2"),
 			fails("untrusted-as-unavailable", "SERVER_UNTRUSTED")),
+		partOf("names", misnamedHigh,
+			fails("no-name-check", "a certificate that names the other drop"),
+			fails("own-name-only", "a certificate that names both drops"),
+			fails("refuses-other-only", "a certificate that names no drop"),
+			fails("checks-name-after-sending", "names the other drop", "nothing may be sent")),
 	)
 }
 
