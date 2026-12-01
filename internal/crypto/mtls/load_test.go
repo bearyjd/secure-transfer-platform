@@ -85,7 +85,7 @@ func TestFileOverTheParserCeiling(t *testing.T) {
 	}
 	server := p.serverFiles()
 	server.ClientCA = over
-	if _, err := NewServer(server); !errors.Is(err, ErrConfig) || !errors.Is(err, stpcrypto.ErrTooLarge) {
+	if _, err := NewServer(HighDropName, server); !errors.Is(err, ErrConfig) || !errors.Is(err, stpcrypto.ErrTooLarge) {
 		t.Errorf("server: %v", err)
 	}
 }
@@ -127,7 +127,7 @@ func TestServerFileForms(t *testing.T) {
 		return func(data []byte) (*Server, error) {
 			files := p.serverFiles()
 			field(&files, data)
-			return NewServer(files)
+			return NewServer(HighDropName, files)
 		}
 	}
 	fields := map[string]struct {
@@ -199,7 +199,7 @@ func TestKeyMustBeItsCertificates(t *testing.T) {
 		}
 		server := p.serverFiles()
 		server.Key = key
-		if _, err := NewServer(server); !errors.Is(err, ErrConfig) {
+		if _, err := NewServer(HighDropName, server); !errors.Is(err, ErrConfig) {
 			t.Errorf("server, %s: %v, want ErrConfig", name, err)
 		}
 	}
@@ -236,12 +236,12 @@ func TestTheAuthorityMustBeOne(t *testing.T) {
 			}
 			server := p.serverFiles()
 			server.ClientCA = tc.cert
-			if s, err := NewServer(server); s != nil || !errors.Is(err, ErrConfig) {
+			if s, err := NewServer(HighDropName, server); s != nil || !errors.Is(err, ErrConfig) {
 				t.Errorf("client authority: server %t, error %v; want ErrConfig", s != nil, err)
 			}
 			// The same file as the authority and as a role.
 			server.Roles = map[string][]byte{"gateway": tc.cert}
-			if s, err := NewServer(server); s != nil || !errors.Is(err, ErrConfig) {
+			if s, err := NewServer(HighDropName, server); s != nil || !errors.Is(err, ErrConfig) {
 				t.Errorf("authority and role: server %t, error %v; want ErrConfig", s != nil, err)
 			}
 		})
@@ -279,7 +279,7 @@ func TestLoadingJudgesTheFormAlone(t *testing.T) {
 	server := p.serverFiles()
 	server.Certificate, server.Key, server.ClientCA = stale.cert, stale.key, other.cert
 	server.Roles["stale"] = other.client(t, notYetValid).cert
-	if _, err := NewServer(server); err != nil {
+	if _, err := NewServer(HighDropName, server); err != nil {
 		t.Errorf("server: %v", err)
 	}
 }
@@ -302,7 +302,7 @@ func TestServerRoles(t *testing.T) {
 	} {
 		files := p.serverFiles()
 		files.Roles = roles
-		if s, err := NewServer(files); s != nil || !errors.Is(err, ErrConfig) {
+		if s, err := NewServer(HighDropName, files); s != nil || !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: server %t, error %v; want ErrConfig", name, s != nil, err)
 		}
 	}
@@ -366,6 +366,23 @@ func TestClientNeedsADropName(t *testing.T) {
 	}
 }
 
+// A server is made for one of the two drops, and for nothing else, whatever its
+// certificate names.
+func TestServerNeedsADropName(t *testing.T) {
+	p := newPKI(t)
+	for _, drop := range []DropName{
+		"", "HIGH", "high-drop", "synthetic.invalid", "*.synthetic.invalid", "receiver.test",
+		"HIGH-DROP.synthetic.invalid", HighDropName + ".", HighDropName + "," + LowDropName,
+	} {
+		server := p.ca.server(t, named(drop))
+		files := p.serverFiles()
+		files.Certificate, files.Key = server.cert, server.key
+		if s, err := NewServer(drop, files); s != nil || !errors.Is(err, ErrConfig) {
+			t.Errorf("%q: server %t, error %v; want ErrConfig", drop, s != nil, err)
+		}
+	}
+}
+
 // The caller may overwrite its buffers once a constructor has returned.
 func TestFilesAreNotKept(t *testing.T) {
 	p := newPKI(t)
@@ -397,7 +414,7 @@ func TestNothingPrintsAKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	s, err := NewServer(p.serverFiles())
+	s, err := NewServer(HighDropName, p.serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

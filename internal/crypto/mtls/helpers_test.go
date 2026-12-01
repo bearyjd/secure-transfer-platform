@@ -315,7 +315,7 @@ func (m *memory) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 // serve runs a Server on a listener in memory until the test ends.
 func serve(t *testing.T, files ServerFiles, handler http.Handler) *memory {
 	t.Helper()
-	s, err := NewServer(files)
+	s, err := NewServer(HighDropName, files)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

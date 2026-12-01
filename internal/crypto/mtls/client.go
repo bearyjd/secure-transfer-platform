@@ -29,18 +29,20 @@ type ClientFiles struct {
 }
 
 // DropName is the name a drop's server certificate must carry, as a DNS
-// subject alternative name, on top of being the pinned one. A program gives the
-// name of the drop its own route leads to, never one read from the URL, a file
-// of the server's or an answer. So a client whose URL and certificate files are
-// all the other drop's sends it nothing.
+// subject alternative name. A client requires it on top of the pin, and a server
+// requires it of its own certificate. A client's program gives the name of the
+// drop its own route leads to, never one read from the URL, a file of the
+// server's or an answer; a server's program gives the name of the drop it is. So
+// a client whose URL and certificate files are all the other drop's sends it
+// nothing, and a drop given the other drop's identity does not start.
 //
 // The two names are PROVISIONAL (docs/requests/T-011.md) and for synthetic
 // certificates only: .invalid names no real host (RFC 2606). How production
 // certificates name a drop is D-19, which is open.
 type DropName string
 
-// The names of the two drops, one for each route. A Client is made for one of
-// them.
+// The names of the two drops, one for each route. A Client or a Server is made
+// for one of them.
 const (
 	HighDropName DropName = "high-drop.synthetic.invalid"
 	LowDropName  DropName = "low-drop.synthetic.invalid"

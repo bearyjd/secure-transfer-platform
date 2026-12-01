@@ -274,10 +274,59 @@ func TestRoleOnlyFromAServer(t *testing.T) {
 	}
 }
 
+// A server is made for the drop that its program establishes by itself, and
+// starts only with a certificate that names that drop alone. So a LOW receiver
+// given a HIGH identity serves nobody.
+func TestServerIsItsOwnDrop(t *testing.T) {
+	a := newCA(t)
+	gateway := a.client(t)
+	for _, tc := range []struct{ drop, other DropName }{
+		{HighDropName, LowDropName},
+		{LowDropName, HighDropName},
+	} {
+		own, other := string(tc.drop), string(tc.other)
+		for _, c := range []struct {
+			name  string
+			names []string // of the server's certificate
+			ok    bool
+		}{
+			{"its drop", []string{own}, true},
+			{"its drop among other names", []string{"receiver.test", own}, true},
+			{"the other drop", []string{other}, false},
+			{"no name", nil, false},
+			{"another name", []string{"receiver.test"}, false},
+			{"a wildcard", []string{"*.synthetic.invalid"}, false},
+			{"both drops", []string{own, other}, false},
+			{"both drops, the other in capitals", []string{own, strings.ToUpper(other)}, false},
+			{"both drops, the other with a final dot", []string{own, other + "."}, false},
+			{"its drop in capitals", []string{strings.ToUpper(own)}, false},
+			{"its drop with a final dot", []string{own + "."}, false},
+		} {
+			t.Run(own+"/"+c.name, func(t *testing.T) {
+				// The subject's common name is never read as a name.
+				server := a.server(t, named(c.names...), func(t *x509.Certificate) { t.Subject.CommonName = own })
+				s, err := NewServer(tc.drop, ServerFiles{
+					Certificate: server.cert, Key: server.key, ClientCA: a.cert,
+					Roles: map[string][]byte{"gateway": gateway.cert},
+				})
+				if c.ok {
+					if s == nil || err != nil {
+						t.Fatalf("server %t, error %v", s != nil, err)
+					}
+					return
+				}
+				if s != nil || !errors.Is(err, ErrConfig) {
+					t.Fatalf("server %t, error %v; want ErrConfig", s != nil, err)
+				}
+			})
+		}
+	}
+}
+
 // A request whose connection shows no role is dropped, whatever let it in.
 func TestServerDropsARequestWithoutARole(t *testing.T) {
 	p := newPKI(t)
-	s, err := NewServer(p.serverFiles())
+	s, err := NewServer(HighDropName, p.serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -348,7 +397,7 @@ func TestServerDropsARequestWithoutARole(t *testing.T) {
 
 func TestServerFinishesRequestsWhenStopped(t *testing.T) {
 	p := newPKI(t)
-	s, err := NewServer(p.serverFiles())
+	s, err := NewServer(HighDropName, p.serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -385,7 +434,7 @@ func TestServerFinishesRequestsWhenStopped(t *testing.T) {
 }
 
 func TestServeStopsAtOnceWithAnEndedContext(t *testing.T) {
-	s, err := NewServer(newPKI(t).serverFiles())
+	s, err := NewServer(HighDropName, newPKI(t).serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -411,7 +460,7 @@ type broken struct {
 func (b broken) Accept() (net.Conn, error) { return nil, b.err }
 
 func TestServeReportsAFailedListener(t *testing.T) {
-	s, err := NewServer(newPKI(t).serverFiles())
+	s, err := NewServer(HighDropName, newPKI(t).serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -428,7 +477,7 @@ func TestServeReportsAFailedListener(t *testing.T) {
 }
 
 func TestServeRefusesItsArguments(t *testing.T) {
-	s, err := NewServer(newPKI(t).serverFiles())
+	s, err := NewServer(HighDropName, newPKI(t).serverFiles())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
