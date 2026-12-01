@@ -91,13 +91,13 @@ func (b *gatewayBench) dropName() string {
 	return netkit.HighDropName
 }
 
-// parcel is a new package for a route.
-func (b *gatewayBench) parcel(seed, route string) pack {
+// routeParcel is a new package for a route.
+func (b *gatewayBench) routeParcel(seed, route string) pack {
 	return b.pack(b.role+" "+seed, route, 300)
 }
 
 // own is a new package of the gateway's route.
-func (b *gatewayBench) own(seed string) pack { return b.parcel(seed, b.route) }
+func (b *gatewayBench) own(seed string) pack { return b.routeParcel(seed, b.route) }
 
 func (b *gatewayBench) other() string {
 	if b.route == high {
@@ -124,15 +124,15 @@ func (b *gatewayBench) deliver(name string, content []byte) {
 	flow := filepath.Join(b.ingress, flowOf(b.route))
 	sent := filepath.Join(flow, "sent", name)
 	if err := os.Remove(sent); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		b.check(err)
+		b.mustPrepare(err)
 	}
 	tmp := filepath.Join(flow, "."+name+".tmp")
-	b.check(os.WriteFile(tmp, content, 0o600))
-	b.check(os.Rename(tmp, filepath.Join(flow, name)))
+	b.mustPrepare(os.WriteFile(tmp, content, 0o600))
+	b.mustPrepare(os.Rename(tmp, filepath.Join(flow, name)))
 	judge.WaitFor(b.t, released, "the package in the gateway's spool")
 	judge.WaitFor(b.t, sent, "the package in sent/")
 	got, err := os.ReadFile(released) //nolint:gosec // The test's own spool.
-	b.check(err)
+	b.mustPrepare(err)
 	if !bytes.Equal(got, content) {
 		b.t.Fatalf("preparing the test: the device released %s with other content", name)
 	}
@@ -149,7 +149,7 @@ func (b *gatewayBench) send(p pack) {
 // it should have taken.
 func (b *gatewayBench) spoolIsEmpty(label string) {
 	b.t.Helper()
-	if left := slices.DeleteFunc(b.entries(b.spool), temporary); len(left) != 0 {
+	if left := slices.DeleteFunc(b.dirNames(b.spool), temporary); len(left) != 0 {
 		b.t.Fatalf("%s: %q is still in the spool", label, left)
 	}
 }
@@ -387,7 +387,7 @@ func quarantineElements(list []quarantine) []element {
 	return out
 }
 
-func (r report) line() map[string]any {
+func (r report) wantLine() map[string]any {
 	var duplicates []element
 	for _, name := range r.duplicates {
 		duplicates = append(duplicates, element{"name": name})
@@ -409,8 +409,8 @@ type gatewayModel struct {
 	quarantined          []quarantine
 }
 
-// apply updates the model by what a run reported.
-func (m *gatewayModel) apply(r report) {
+// takeReport updates the model by what a run reported.
+func (m *gatewayModel) takeReport(r report) {
 	m.queued = append(m.queued, r.received...)
 	leave := func(p pack) {
 		m.queued = slices.DeleteFunc(m.queued, func(q pack) bool { return q.id() == p.id() })
@@ -426,7 +426,7 @@ func (m *gatewayModel) apply(r report) {
 	m.quarantined = append(m.quarantined, r.quarantined...)
 }
 
-func (b *gatewayBench) flags(d peerFlags, extra ...[2]string) [][2]string {
+func (b *gatewayBench) gatewayFlags(d peerFlags, extra ...[2]string) [][2]string {
 	b.t.Helper()
 	flags := [][2]string{{"--appliance", b.appliance}, {"--spool", b.spool}, {"--state", b.state}}
 	flags = append(flags, b.peerFlags("--receiver", d)...)
@@ -447,29 +447,29 @@ func (b *gatewayBench) runWith(label string, flags [][2]string, want report) {
 	if !hasNow && b.runs%2 == 0 {
 		flags = append(flags, [2]string{"--now", decimal(testTime)})
 	}
-	result := b.invoke(label, "run-once", flags)
+	result := b.invokeOnce(label, "run-once", flags)
 	status := judge.Accepted
 	if len(want.quarantined)+len(want.held) > 0 {
 		status = judge.Refused
 	}
-	if err := result.Expect(status, want.line()); err != nil {
+	if err := result.Expect(status, want.wantLine()); err != nil {
 		b.t.Fatalf("%s: %v", label, err)
 	}
-	b.model.apply(want)
+	b.model.takeReport(want)
 	b.spoolIsEmpty(label)
 }
 
 // run runs the gateway once against a receiver of the judge's.
 func (b *gatewayBench) run(label string, d *judgeDrop, want report) {
 	b.t.Helper()
-	b.runWith(label, b.flags(b.to(d)), want)
+	b.runWith(label, b.gatewayFlags(b.to(d)), want)
 }
 
-// status asks the gateway for everything its state directory records, and holds
+// holdsModel asks the gateway for everything its state directory records, and holds
 // it to the model.
-func (b *gatewayBench) status(label string) {
+func (b *gatewayBench) holdsModel(label string) {
 	b.t.Helper()
-	result := b.invoke(label, "status", [][2]string{{"--appliance", b.appliance}, {"--state", b.state}})
+	result := b.invokeOnce(label, "status", [][2]string{{"--appliance", b.appliance}, {"--state", b.state}})
 	want := map[string]any{
 		"queued":       array("transfer_id", packElements(b.model.queued)),
 		"acknowledged": array("transfer_id", packElements(b.model.acknowledged)),
@@ -510,6 +510,6 @@ func (b *gatewayBench) quarantines(label, name string, content []byte, code stri
 	b.run(label, b.drop, report{quarantined: []quarantine{{name, code}}})
 	b.uploads(label+": a refused entry is not sent", b.drop)
 	b.nothing(label + ": the run after")
-	b.status(label)
+	b.holdsModel(label)
 	b.accepted(label)
 }

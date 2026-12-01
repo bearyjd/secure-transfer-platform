@@ -67,8 +67,8 @@ func newWorld(t testing.TB) world {
 
 // appliance is record 10 of one of the world's appliances, in the test
 // environment.
-func (w world) appliance(role string, limit uint64) records.Appliance {
-	a := records.Appliance{Role: role, Environment: records.Test, MaxPackageSize: limit, IssuedAt: issuedAt}
+func (w world) appliance(role string, sizeLimit uint64) records.Appliance {
+	a := records.Appliance{Role: role, Environment: records.Test, MaxPackageSize: sizeLimit, IssuedAt: issuedAt}
 	manifests := records.Trusted(sourceID, records.ManifestSigning, w.sourceKey.Public)
 	switch role {
 	case records.HighGateway, records.LowGateway:
@@ -207,7 +207,7 @@ func newNetBench(t testing.TB, prog judge.Program) *netBench {
 	return &netBench{t: t, prog: prog, root: t.TempDir()}
 }
 
-func (b *netBench) check(err error) {
+func (b *netBench) mustPrepare(err error) {
 	b.t.Helper()
 	if err != nil {
 		b.t.Fatalf("preparing the test: %v", err)
@@ -219,7 +219,7 @@ func (b *netBench) directory(name string) string {
 	b.t.Helper()
 	b.made++
 	path := filepath.Join(b.root, name+"-"+strconv.Itoa(b.made))
-	b.check(os.Mkdir(path, 0o700))
+	b.mustPrepare(os.Mkdir(path, 0o700))
 	return path
 }
 
@@ -228,15 +228,15 @@ func (b *netBench) file(name string, content []byte) string {
 	b.t.Helper()
 	b.made++
 	path := filepath.Join(b.root, strconv.Itoa(b.made)+"-"+name)
-	b.check(os.WriteFile(path, content, 0o600))
+	b.mustPrepare(os.WriteFile(path, content, 0o600))
 	return path
 }
 
-// entries lists a directory's names, sorted.
-func (b *netBench) entries(dir string) []string {
+// dirNames lists a directory's names, sorted.
+func (b *netBench) dirNames(dir string) []string {
 	b.t.Helper()
 	list, err := os.ReadDir(dir)
-	b.check(err)
+	b.mustPrepare(err)
 	names := []string{}
 	for _, entry := range list {
 		names = append(names, entry.Name())
@@ -288,8 +288,8 @@ func (b *netBench) arguments(command string, flags [][2]string) []string {
 	return args
 }
 
-// invoke runs the program once.
-func (b *netBench) invoke(label, command string, flags [][2]string) judge.Result {
+// invokeOnce runs the program once.
+func (b *netBench) invokeOnce(label, command string, flags [][2]string) judge.Result {
 	b.t.Helper()
 	result, err := b.prog.Invoke(b.t.Context(), b.arguments(command, flags)...)
 	if err != nil {
@@ -323,25 +323,25 @@ func answerIs(t testing.TB, label string, response netkit.Response, err error, s
 	if err != nil {
 		t.Fatalf("%s: no answer: %v", label, err)
 	}
-	wrong := func(why any) {
+	unmet := func(why any) {
 		t.Helper()
-		t.Fatalf("%s: %v: the answer is %v, want status %d with %v", label, why, response, status, want)
+		t.Fatalf("%s: %v: the answer is %v, want status %d with %v", label, why, response.Describe(), status, want)
 	}
 	if response.Status != status {
-		wrong("another status")
+		unmet("another status")
 	}
 	if !isJSON(response.Header.Values("Content-Type")) {
-		wrong("the content type is not application/json")
+		unmet("the content type is not application/json")
 	}
 	if len(response.Body) > 4096 {
-		wrong("the answer is over 4096 bytes")
+		unmet("the answer is over 4096 bytes")
 	}
 	object, err := judge.ParseObject(response.Body)
 	if err != nil {
-		wrong(err)
+		unmet(err)
 	}
 	if err := judge.Match(object, want); err != nil {
-		wrong(err)
+		unmet(err)
 	}
 }
 
