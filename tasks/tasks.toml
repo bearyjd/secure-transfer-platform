@@ -246,6 +246,18 @@ paths = ["docs/evaluations/"]
 acceptance = ["AT-23", "AT-24"]
 done = "A person not on the build team signs a written evaluation."
 
+# The owner's answer 12 of 2026-11-30: the proof that 1024-byte labels scan
+# reliably moves to a task that has the printer and the scanner. No acceptance
+# id covers it.
+[[task]]
+id = "T-901"
+title = "Label scanning evaluation: 1024-byte labels on the printer and scanner"
+role = "human"
+depends = ["T-060"]
+paths = ["docs/evaluations/"]
+acceptance = []
+done = "A person prints labels carrying 1024 bytes, scans them with the scanner and records in a written evaluation whether they scan reliably (L6)."
+
 # The factory: tests built into the playbooks themselves. The design is in
 # docs/PROCESS.md; each task below is one block of it. The thresholds named in
 # "done" are proposed in D-28 to D-30 and are provisional until a person
