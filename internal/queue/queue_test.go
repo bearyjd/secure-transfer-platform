@@ -3,12 +3,14 @@ package queue
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -628,5 +630,32 @@ func TestAttemptTimeout(t *testing.T) {
 	}
 	if got := attemptTimeout(wire.ParserCeiling); got != 286*time.Second {
 		t.Errorf("the largest package: %s", got)
+	}
+}
+
+// TestAPackageOfVeryManyItemsDoesNotStopTheQueue: no signature is needed to put
+// such a file in the spool, and a gateway that ran out of memory on it would
+// meet it again at every run, before the upload of anything.
+func TestAPackageOfVeryManyItemsDoesNotStopTheQueue(t *testing.T) {
+	b := newBench(t)
+	b.config.MaxPackageSize = 1 << 20
+	old := queuedPackage(b, 1)
+	poison := b.good(2)
+	// An array of empty arrays that fills the limit: a million items.
+	content := append(binary.BigEndian.AppendUint32([]byte{0x9a}, 1<<20-5), bytes.Repeat([]byte{0x80}, 1<<20-5)...)
+	b.place(poison.name(), content)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	report := b.run()
+	runtime.ReadMemStats(&after)
+	b.expect("in one run", report, Report{
+		Quarantined: quarantined(poison.name(), "TOO_LARGE"), Acknowledged: b.acknowledged("COLLECTED", old),
+	})
+	b.expectSent("what was queued", old)
+	b.keptContent(content)
+	// Reading the file costs a few times its length. Decoding it would cost
+	// many tens of times.
+	if used := after.TotalAlloc - before.TotalAlloc; used > 16<<20 {
+		t.Errorf("the run allocated %d bytes for a file of %d", used, len(content))
 	}
 }

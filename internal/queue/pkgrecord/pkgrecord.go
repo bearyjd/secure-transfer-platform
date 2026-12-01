@@ -92,9 +92,15 @@ func VerifyManifest(envelope []byte, signers wire.KeySet) (Manifest, error) {
 // included, with the keys trusted for the purpose manifest-signing. It returns
 // the manifest only if every step passes: the signature verifies, and the
 // ciphertext has the length and the digest the manifest signs. A refusal carries
-// the code of the first step that fails. The ciphertext is not decrypted and is
-// not returned.
+// the code of the first step that fails, with one exception: a package of more
+// data items than any record 4 comes near is refused as TOO_LARGE before it is
+// decoded, which would cost many times its length in memory, before any
+// signature is looked at. The ciphertext is not decrypted and is not returned.
 func Verify(data []byte, signers wire.KeySet) (Manifest, error) {
+	if moreItemsThan(data, maxItems) {
+		return Manifest{}, fmt.Errorf("package: %w",
+			wire.Refusef(wire.TooLarge, "more than %d data items", maxItems))
+	}
 	item, err := wire.Decode(data, Limit)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("package: %w", err)

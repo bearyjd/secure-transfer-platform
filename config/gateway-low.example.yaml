@@ -15,6 +15,13 @@
 #   LOW-GATEWAY. The role is the gateway's route. Its max_package_size is the
 #   configured limit, and its manifest-signing entries of trusted are the only
 #   keys whose manifests are accepted.
+# - Memory: a package is read and decoded whole. With max_package_size at the
+#   parser ceiling of 64 MiB, one run was measured to take up to about 570 MiB,
+#   and at 16 MiB up to about 135 MiB. Give a run at least ten times
+#   max_package_size and 64 MiB besides (measured on one machine,
+#   PROVISIONAL, docs/requests/T-070.md). A run that is killed for want of
+#   memory while it takes a package in meets the same package at the next run,
+#   before any upload, so the whole gateway stops.
 # - The spool is the CDS egress spool of the LOW route, and of no other.
 # - The state directory is the gateway's own, writable by nobody else, on the
 #   same file system as the spool, neither inside the other, and kept across
