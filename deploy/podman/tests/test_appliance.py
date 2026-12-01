@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -633,7 +634,8 @@ class DemonstrationTests(unittest.TestCase):
 
         def podman(*args, **_):
             calls.append(args)
-            output = b"abc\n" if args[0] == "ps" else json.dumps([{
+            found = b"abc\n" if not any(c[0] == "rm" for c in calls) else b""
+            output = found if args[0] == "ps" else json.dumps([{
                 "labels": {definition.LABEL: "stp-demo-1"}, "internal": True,
                 "subnets": [{"subnet": "10.89.4.0/24"}]}]).encode()
             return subprocess.CompletedProcess(args, 0, output, b"")
@@ -644,8 +646,32 @@ class DemonstrationTests(unittest.TestCase):
         self.assertFalse(os.path.exists(root))
         self.assertIn(f"label={definition.LABEL}=stp-demo-1", calls[0])
         self.assertEqual([c for c in calls if "rm" in c[:2]],
-                         [("rm", "--force", "--time", "10", "abc"),
+                         [("rm", "--force", "--ignore", "--time", "10", "abc"),
                           ("network", "rm", "stp-demo-1-high"), ("network", "rm", "stp-demo-1-low")])
+
+    def test_clean_up_reports_a_container_that_is_still_there(self):
+        def podman(*args, **_):
+            if args[0] == "ps":
+                return subprocess.CompletedProcess(args, 0, b"abc\n", b"")
+            return subprocess.CompletedProcess(args, 1 if args[:2] == ("network", "exists") else 125, b"", b"")
+
+        with mock.patch.object(definition, "podman", podman):
+            self.assertEqual(demo.clean_up("stp-demo-1", tempfile.mkdtemp()), ["container abc"])
+
+    def test_a_service_is_stopped_as_its_unit_stops_it(self):
+        process = mock.Mock()
+        process.wait.return_value = 0
+        run = demo.Demo(an_appliance())
+        run.running["drop-low"] = process
+        with mock.patch.object(definition, "podman", no_podman):
+            self.assertEqual(run.stop("drop-low"), 0)
+        process.send_signal.assert_called_once_with(signal.SIGTERM)
+        self.assertEqual(run.running, {})
+        process.wait.side_effect = subprocess.TimeoutExpired("podman", 60)
+        run.running["clapet"] = process
+        with self.assertRaises(demo.Failed):
+            run.stop("clapet")
+        self.assertIn("clapet", run.running)
 
 
 if __name__ == "__main__":

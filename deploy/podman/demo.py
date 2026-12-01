@@ -304,12 +304,19 @@ class Demo:
         return self.running[name]
 
     def stop(self, name):
-        """Stops a service as its unit does, and returns its exit status."""
-        definition.podman("stop", "--time", "30", definition.container_name(self.appliance, name))
+        """Stops a service as its unit does, with SIGTERM to the podman that
+        runs it, which passes it on, and returns that process's exit status.
+        `podman stop` is not used: on a host whose AppArmor keeps podman from
+        signalling pasta, it can report the removal of the last bridge
+        container as a failure of its own (docs/requests/T-120.md)."""
+        process = self.running[name]
+        process.send_signal(signal.SIGTERM)
         try:
-            return self.running.pop(name).wait(timeout=60)
+            status = process.wait(timeout=60)
         except subprocess.TimeoutExpired as exc:
             raise Failed(f"{name} did not exit") from exc
+        del self.running[name]
+        return status
 
     # ------------------------------------------------------------ the parts
 
@@ -690,11 +697,17 @@ def clean_up(name, root):
     """Removes the containers and networks that carry this run's label or name,
     and its directory. Returns what could not be removed."""
     left = []
+
+    def containers():
+        return definition.podman("ps", "--all", "--quiet", "--filter",
+                                 f"label={definition.LABEL}={name}").stdout.decode().split()
+
     try:
-        found = definition.podman("ps", "--all", "--quiet", "--filter",
-                                  f"label={definition.LABEL}={name}").stdout.decode().split()
+        found = containers()
         if found:
-            definition.podman("rm", "--force", "--time", "10", *found)
+            # Judged by what is left, not by the exit status: see Demo.stop.
+            definition.podman("rm", "--force", "--ignore", "--time", "10", *found, check=False)
+            left += [f"container {one}" for one in containers()]
         for side in definition.SIDES:
             network = f"{name}-{side}"
             if definition.network_exists(network):
