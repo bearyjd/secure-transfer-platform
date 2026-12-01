@@ -62,7 +62,7 @@ class Fake:
             line = {"outcome": reach.expect}
         elif "probe.py http" in command:
             requests = json.loads(stdin)
-            if "control/client.pem" in command:
+            if "control-sync/client.pem" in command:
                 line = {"observations": [answered(m, t, 200, None, 2 if i == 0 else 1)
                                          for i, (m, t) in enumerate(requests)]}
             elif "--expect-refusal" in command:
@@ -247,14 +247,14 @@ class Probes(Case):
                        lambda r, o: [{**x, "outcome": "error"} for x in o],
                        lambda r, o: o[:1]):
             self.setUp()
-            self.misbehave("control/client.pem", change)
+            self.misbehave("control-sync/client.pem", change)
             with self.assertRaises(suite.Unexpected):
                 self.suite.probe(self.IDS)
             self.assertEqual(len([e for e in self.hosts.log if "probe.py" in e[2]]), 1)
 
     def test_receipts_that_changed_fail(self):
         def answer(command, stdin):
-            if "control/client.pem" not in command:
+            if "control-sync/client.pem" not in command:
                 return None
             self.hosts.controls += 1
             requests = json.loads(stdin)
@@ -319,14 +319,15 @@ class Tables(unittest.TestCase):
     def test_identities(self):
         self.assertEqual(
             {name: (i.host, i.server, i.cert, i.key, i.refused) for name, i in suite.IDENTITIES.items()},
-            {"no-certificate": ("bench", "control", "", "", True),
+            {"no-certificate": ("bench", "control-sync", "", "", True),
              "gateway-low": ("bench", "gateway-high", "gateway-low/client.pem", "gateway-low/client.key",
                              True),
-             "management-low": ("bench", "control", "management-low/client.pem",
+             "management-low": ("bench", "control-sync", "management-low/client.pem",
                                 "management-low/client.key", True),
              "drop-low-server": ("low-drop", "promotion", "drop-low/tls.pem", "drop-low/tls.key", True),
              "promotion": ("low-drop", "promotion", "promotion/client.pem", "promotion/client.key", False),
-             "management-high": ("bench", "control", "control/client.pem", "control/client.key", False)})
+             "management-high": ("bench", "control-sync", "control-sync/client.pem",
+                                 "control-sync/client.key", False)})
         self.assertEqual(suite.LOW_UNKNOWN,
                          ("no-certificate", "gateway-low", "management-low", "drop-low-server"))
         self.assertEqual((suite.PORT, suite.HIGH_NAME), (443, "high-drop.synthetic.invalid"))
@@ -458,6 +459,23 @@ class Provision(unittest.TestCase):
                                       input=(L4 / "provision.sh").read_bytes(), env={"PATH": scratch})
                 self.assertEqual(done.returncode, status, done.stderr)
                 self.assertEqual(b"is ready with podman" in done.stdout, status == 0, done.stdout)
+
+    def test_a_drop_host_gets_a_user_bus(self):
+        # Rootless podman for a lingering user needs that user's D-Bus, and no
+        # recommended package is installed. The stand-ins end the script after
+        # the packages, before it would change this machine.
+        for host in ("high-drop", "low-drop"):
+            with self.subTest(host), tempfile.TemporaryDirectory(prefix="stp-l4-provision-") as scratch:
+                asked = pathlib.Path(scratch) / "asked"
+                for name, body in (("cloud-init", ""), ("apt-get", f'echo "$@" >>{shlex.quote(str(asked))}')):
+                    stub = pathlib.Path(scratch) / name
+                    stub.write_text(f"#!/bin/sh\n{body}\n")
+                    stub.chmod(0o755)
+                subprocess.run(["/bin/bash", "-s", "--", host], capture_output=True, timeout=60,
+                               input=(L4 / "provision.sh").read_bytes(), env={"PATH": scratch})
+                (install,) = [line.split() for line in asked.read_text().splitlines()
+                              if line.startswith("install ")]
+                self.assertIn("dbus-user-session", install)
 
     def test_refuses_an_unknown_host_before_doing_anything(self):
         for args in ([], ["other"], ["bench; id"]):

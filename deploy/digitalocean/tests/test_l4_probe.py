@@ -124,7 +124,7 @@ class Receiver(unittest.TestCase):
 
     def test_a_credential_that_can_read_is_reported(self):
         # The management identity, probed as if it were a LOW one.
-        leaking = suite.Identity("bench", "control", "control/client.pem", "control/client.key")
+        leaking = suite.Identity("bench", "control-sync", "control-sync/client.pem", "control-sync/client.key")
         suite.IDENTITIES["leak"] = leaking
         self.addCleanup(suite.IDENTITIES.pop, "leak")
         command = self.suite.probe_command("leak") + " --wait 2"
@@ -134,13 +134,13 @@ class Receiver(unittest.TestCase):
         for expect in ("refused", "forbidden"):
             self.assertTrue(suite.judge(expect, requests, seen["observations"]))
 
-    def ask(self, server="control", drop_name=suite.HIGH_NAME, pinned="drop.pem", ca=None, port=None):
+    def ask(self, server="control-sync", drop_name=suite.HIGH_NAME, pinned="drop.pem", ca=None, port=None):
         config = self.root / "config" / server
         command = ["python3", "-I", "-B", str(L4 / "probe.py"), "http", "--address", LOOPBACK,
                    "--port", str(port or self.port), "--drop-name", drop_name,
                    "--server-ca", str(ca or config / "ca.pem"), "--server-cert", str(config / pinned),
-                   "--client-cert", str(self.root / "config/control/client.pem"),
-                   "--client-key", str(self.root / "config/control/client.key")]
+                   "--client-cert", str(self.root / "config/control-sync/client.pem"),
+                   "--client-key", str(self.root / "config/control-sync/client.key")]
         done = subprocess.run(command, input=b'[["GET", "/v1/receipts"]]', capture_output=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
         (seen,) = json.loads(done.stdout)["observations"]
@@ -150,7 +150,7 @@ class Receiver(unittest.TestCase):
         self.assertEqual(self.ask()["status"], 200)
         other_name = self.ask(drop_name="low-drop.synthetic.invalid")
         other_pin = self.ask(server="management-low")
-        other_ca = self.ask(ca=self.root / "config/control/client.pem")
+        other_ca = self.ask(ca=self.root / "config/control-sync/client.pem")
         for seen in (other_name, other_pin, other_ca):
             self.assertEqual((seen["outcome"], seen["status"]), ("server-untrusted", None), seen)
 
