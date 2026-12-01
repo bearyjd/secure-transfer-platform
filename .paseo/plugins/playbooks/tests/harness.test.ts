@@ -438,6 +438,9 @@ if step == "rework":
     if how != "leave-uncommitted":
         git("add", "-A")
         git("commit", "-q", "--allow-empty", "-m", "T-020: stub rework")
+elif step == "write" and os.environ.get("STUB_WRITE") == "blocked":
+    print(json.dumps({"outcome": "blocked", "summary": "stub write", "outputs": {"spec_commit": "none"}}))
+    raise SystemExit
 elif step == "write":
     write("docs/units/T-020.toml", 'task = "T-020"\\n' + ${JSON.stringify(UNIT_SPEC)})
     for name in ("Parse", "Put"):
@@ -600,7 +603,7 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
       git("reset", "-q", "--hard", start);
       git("clean", "-qfdx", "--exclude=.paseo");
       await rm(log, { force: true });
-      for (const name of ["STUB_WEAKENS_AT", "STUB_BUILDS", "STUB_REWORK", "STUB_REVIEW"]) delete process.env[name];
+      for (const name of ["STUB_WEAKENS_AT", "STUB_BUILDS", "STUB_REWORK", "STUB_REVIEW", "STUB_WRITE"]) delete process.env[name];
       Object.assign(process.env, stubs);
       return real("task", { task_id: "T-020" });
     }
@@ -682,6 +685,14 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
       expect([r.status, r.gates.length]).toEqual(["completed", 0]);
       expect(runOutcomes(r).join(" ")).toContain("blocked");
       expect(steps(await handed())).toEqual([...BUILD, "rework"]);
+    });
+
+    it("ends blocked when the tests writer reports blocked, before anything is built", async () => {
+      const r = await task({ STUB_WRITE: "blocked" });
+      expect([r.status, r.gates.length]).toEqual(["completed", 0]);
+      expect(runOutcomes(r).join(" ")).toContain("blocked");
+      expect(steps(await handed())).toEqual(["write"]);
+      expect(r.steps["units.pick"]!.attempts.length).toBe(0);
     });
 
     it("ends blocked when the unit loop stops, after the request", async () => {
