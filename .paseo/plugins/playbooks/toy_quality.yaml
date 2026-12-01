@@ -1,0 +1,30 @@
+# T-230 toy of quality: the step is a script stub with the real step's id,
+# outcomes and outputs. Hidden, no agents.
+title: "Toy: check coverage, fuzz targets and mutants"
+description: >-
+  T-230 toy. The stub gives the verdicts its input names, one for each attempt.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  task_id: { type: string, default: toy-task }
+  spec_commit: { type: string, default: "0000000000000000000000000000000000000000" }
+  verdicts: { type: string, default: "passed" }
+
+outputs:
+  verdict: { type: enum, values: [passed, rejected], value: "{{ steps.check.outputs.verdict }}" }
+  reason: { type: string, value: "{{ steps.check.outputs.reason }}" }
+
+steps:
+  - id: check
+    script: { run: toy-checks }
+    inputs: [verdicts]
+    outputs:
+      verdict: { type: enum, values: [passed, rejected] }
+      reason: { type: string }
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: complete
+    timeout: 1m

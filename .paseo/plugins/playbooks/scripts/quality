@@ -1,0 +1,72 @@
+#!/usr/bin/env -S python3 -I
+"""Step check of the quality playbook: make verify-quality (changed-line
+coverage, D-28, and the fuzz-required check) and then make verify-mutation (the
+kill ratio of changed functions, D-29), both of the commit at HEAD against where
+it left origin/main. D-28 and D-29 are provisional.
+
+Inputs: task_id, spec_commit (the tests author's commit). Outcomes passed and
+rejected, with the same word as the output verdict, and the reason. Passed only
+when both targets exit 0 and end with their own PASS line, on a committed tree
+whose tests writer's files and judging files are as the tests writer left them.
+This is not the gate, which runs after it and alone decides.
+"""
+import importlib.util
+import os
+import pathlib
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+# In this order: the mutation check takes far longer and is not run after a
+# failure of the other.
+TARGETS = ("verify-quality", "verify-mutation")
+# What the unit loop is judged by, and the tools of these two targets.
+JUDGE = (*lib.JUDGE, "tools/quality", "tools/mutation")
+
+
+def verdict(word, reason):
+    reason = lib.one_line(reason, 2000)
+    lib.report(word, reason, verdict=word, reason=reason)
+
+
+def untrusted(root, task, spec_commit, judged):
+    """Why what is at HEAD cannot be passed as judged, or None."""
+    if lib.head(root) != judged:
+        return "HEAD moved while the checks ran"
+    why = lib.tampered(root, task, spec_commit, JUDGE)
+    if why:
+        return why
+    left = lib.dirty(root)
+    return f"uncommitted changes, which are not judged: {', '.join(left)}" if left else None
+
+
+def step():
+    root = lib.checkout()
+    task = lib.env("PLAYBOOK_INPUT_TASK_ID", lib.TASK)
+    spec_commit = lib.env("PLAYBOOK_INPUT_SPEC_COMMIT", lib.COMMIT_ID)
+    judged = lib.head(root)
+    why = untrusted(root, task, spec_commit, judged)
+    if why:
+        return verdict("rejected", why)
+    for target in TARGETS:
+        status, tail = lib.stream([*lib.MAKE, "--no-print-directory", target, "BASE=origin/main"], root)
+        if status != 0 or not tail or tail[-1] != f"{target}: PASS":
+            # The end of the output says most.
+            said = " / ".join(tail)[-1700:]
+            return verdict("rejected", f"make {target} BASE=origin/main did not pass (status {status}): {said}")
+    # The checks ran the change's code, which may have written.
+    why = untrusted(root, task, spec_commit, judged)
+    if why:
+        return verdict("rejected", why)
+    verdict("passed", f"{' and '.join(TARGETS)} pass at {judged[:12]}")
+
+
+if __name__ == "__main__":
+    lib.main(step)

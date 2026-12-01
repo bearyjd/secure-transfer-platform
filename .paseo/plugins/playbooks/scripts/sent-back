@@ -1,0 +1,35 @@
+#!/usr/bin/env -S python3 -I
+"""Step sent_back of the task playbook, the target of every goto back to rework:
+says whether this pass is the first or was sent back, and hands on the feedback.
+
+Outcome first on the step's first attempt, again on any later one: only a goto
+from a step after it runs it again. The output feedback is what the goto handed
+over. The plugin's `when: { loop: ... }` cannot say this: the unit loop's own
+gotos raise the loop count of every step after it.
+"""
+import importlib.util
+import os
+import pathlib
+import re
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+
+def step():
+    attempt = int(lib.env("PLAYBOOK_ATTEMPT", re.compile(r"[1-9][0-9]{0,5}")))
+    if attempt == 1:
+        return lib.report("first", "the first pass: nothing was sent back", feedback="none")
+    feedback = os.environ.get("PLAYBOOK_FEEDBACK") or "none given"
+    lib.report("again", f"sent back, pass {attempt}", feedback=feedback)
+
+
+if __name__ == "__main__":
+    lib.main(step)

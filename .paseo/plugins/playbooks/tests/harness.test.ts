@@ -18,6 +18,11 @@
 //   cd .paseo/plugins/playbooks/tests
 //   node "$SPIKE_NODE_MODULES/vitest/vitest.mjs" run --config vitest.config.mjs
 //
+// T-230: runs toy_task, the toy of the composed task playbook, through each of
+// its failure paths, and runs task itself with its real scripts, each role step
+// replaced by a scripted stub and make and scripts/gate.sh by stand-ins. A
+// person's decision at a gate is given by the test.
+//
 // No polling and no sleeps: each wait resolves on the RunStore's own change
 // notifications, and a hang is caught by the runner's test timeout.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -31,11 +36,12 @@ const repo = path.resolve(__dirname, "../../../..");
 
 type Sourced = Record<string, { source: string }>;
 type StepDef = { id: string; needs?: string[]; when?: unknown; on?: unknown; outcomes: string[]; inputs: Sourced; outputs?: Record<string, unknown>; prompt: string; role?: string };
-type Playbook = { steps: StepDef[]; outcomes?: string[]; outputs: Sourced; manager?: unknown; managerMode?: unknown };
+type Playbook = { steps: StepDef[]; outcomes?: string[]; outputs: Sourced; manager?: unknown; managerMode?: unknown; isolation?: unknown };
 type Loaded = { id: string; hidden: boolean; errors: string[]; playbook?: Playbook };
 type Step = { status: string; attempts: Array<{ report?: { outcome: string } | null }>; outputs?: Record<string, unknown> };
 type Entry = { seq: number; type: string; stepId: string | null; detail: string };
-type Run = { id: string; status: string; failure?: string | null; steps: Record<string, Step>; gates: unknown[]; history: Entry[] };
+type Gate = { id: string; status: string; kind?: string };
+type Run = { id: string; status: string; failure?: string | null; steps: Record<string, Step>; gates: Gate[]; history: Entry[] };
 type Store = { init(): Promise<void>; get(id: string): Run | undefined; onChange(listener: (before: Run, after: Run) => void): void };
 
 let loadPlaybooks: (dir: string) => Promise<{ entries: Loaded[] }>;
@@ -43,6 +49,7 @@ let Runtime: new (store: unknown, options: Record<string, unknown>) => {
   attach(paseo: unknown): Promise<void>;
   dispose(): Promise<void>;
   startPlaybook(caller: unknown, id: string, inputs: Record<string, unknown>, options: { playbook: unknown }): Promise<{ id: string }>;
+  decideGate(runId: string, gateId: string, decision: Record<string, unknown>): Promise<unknown>;
 };
 let RunStore: new (dir: string) => Store;
 
@@ -50,6 +57,8 @@ let scratch = "";
 let entries = new Map<string, Loaded>();
 let runs = 0;
 const runtimes: Array<{ dispose(): Promise<void> }> = [];
+/** What a test needs to decide a gate of a run and to wait for what follows. */
+const started_ = new Map<string, { decideGate(gateId: string, decision: Record<string, unknown>): Promise<unknown>; settled(after?: string): Promise<Run> }>();
 
 beforeAll(async () => {
   ({ loadPlaybooks } = await import(path.join(checkout, "server/loader.ts")));
@@ -91,18 +100,38 @@ async function run(id: string, inputs: Record<string, unknown> = {}, given?: { p
   runtimes.push(runtime);
   await runtime.attach(fakePaseo(dir));
   const started = await runtime.startPlaybook({ id: "", workspaceId: "ws", cwd: dir }, id, inputs, { playbook });
-  const done = await new Promise<Run>((resolve) => {
-    wake = () => {
-      const now = store.get(started.id);
-      if (now && (["completed", "failed", "canceled"].includes(now.status) || now.gates.length > 0)) resolve(now);
-    };
-    wake();
-  });
+  const settled = (after?: string) =>
+    new Promise<Run>((resolve) => {
+      wake = () => {
+        const now = store.get(started.id);
+        if (now && (["completed", "failed", "canceled"].includes(now.status) || now.gates.some((g) => g.status === "pending" && g.id !== after))) resolve(now);
+      };
+      wake();
+    });
+  started_.set(started.id, { decideGate: (gateId, decision) => runtime.decideGate(started.id, gateId, decision), settled });
+  const done = await settled();
+  show(id, inputs, done);
+  return done;
+}
+
+function show(id: string, inputs: Record<string, unknown>, done: Run) {
   const shown = done.history.length > 80 ? [...done.history.slice(0, 30), ...done.history.slice(-30)] : done.history;
   console.log([
     `=== ${id} ${JSON.stringify(inputs)}: ${done.status}${done.failure ? ` (${done.failure})` : ""}, ${done.history.length} entries, ${done.gates.length} gate(s)`,
     ...shown.map((e) => `  ${e.seq} ${e.type} ${e.stepId ?? "-"} ${e.detail}`.slice(0, 220)),
   ].join("\n"));
+}
+
+const pending = (r: Run) => r.gates.filter((g) => g.status === "pending");
+
+/** Decides the run's one open gate, as a person would, and waits for the run to end or to ask again. */
+async function decide(r: Run, decision: "approved" | "rejected", comment = "test"): Promise<Run> {
+  expect(pending(r)).toHaveLength(1);
+  const gate = pending(r)[0]!.id;
+  const handle = started_.get(r.id)!;
+  await handle.decideGate(gate, { decision, comment, by: "test", via: "panel", now: new Date().toISOString() });
+  const done = await handle.settled(gate);
+  show(`decided ${gate}: ${decision}`, {}, done);
   return done;
 }
 
@@ -115,10 +144,11 @@ describe("loading", () => {
   it("loads every playbook of the repository without errors", () => {
     expect(entries.size).toBeGreaterThanOrEqual(12);
     expect(Object.fromEntries([...entries].filter(([, e]) => e.errors.length).map(([id, e]) => [id, e.errors]))).toEqual({});
-    for (const id of ["harness", "spec_tests", "units", "toy_spec_tests", "toy_units", "toy_spec_units"]) expect(entries.get(id)?.hidden).toBe(true);
+    for (const id of ["harness", "spec_tests", "units", "quality", "gate", "review", "deliver", "toy_spec_tests", "toy_units", "toy_spec_units", "toy_quality", "toy_gate", "toy_review", "toy_deliver", "toy_task"]) expect(entries.get(id)?.hidden, id).toBe(true);
+    expect(entries.get("task")?.hidden).toBe(false);
   });
 
-  it.each(["spec_tests", "units"])("the toy of %s keeps its steps, outcomes, outputs and routes", (id) => {
+  it.each(["spec_tests", "units", "quality", "gate", "review", "deliver", "task"])("the toy of %s keeps its steps, outcomes, outputs and routes", (id) => {
     const shape = (p: Playbook) => ({
       outcomes: p.outcomes,
       // Every script step also has the implicit outcome failure; a role step may not list it.
@@ -136,6 +166,7 @@ describe("loading", () => {
 /** What each step of the real playbooks is handed, and from where. */
 const TASK_ID = "{{ playbook.inputs.task_id }}";
 const SPEC_COMMIT = "{{ playbook.inputs.spec_commit }}";
+const COMMIT = "{{ playbook.inputs.commit }}";
 const HANDED: Record<string, Record<string, Record<string, string>>> = {
   spec_tests: {
     write: { task_id: TASK_ID },
@@ -153,6 +184,10 @@ const HANDED: Record<string, Record<string, Record<string, string>>> = {
     },
     request: { task_id: TASK_ID, reason: "{{ steps.pick.outputs.reason }}" },
   },
+  quality: { check: { task_id: TASK_ID, spec_commit: SPEC_COMMIT } },
+  gate: { run: { task_id: TASK_ID } },
+  review: { read: { task_id: TASK_ID, commit: COMMIT } },
+  deliver: { unchanged: { commit: COMMIT }, open_pr: { task_id: TASK_ID, commit: COMMIT } },
 };
 
 /** What the prompt of each role step has to say with what it is handed. */
@@ -172,6 +207,12 @@ const SAID: Record<string, string[]> = {
     "The unit loop of task {{ inputs.task_id }} stopped: {{ inputs.reason }}.",
     "docs/requests/{{ inputs.task_id }}.md",
   ],
+  "review.read": [
+    "Review the commits up to {{ inputs.commit }} on this branch for task {{ inputs.task_id }} against origin/main.",
+    "Report the output verdict, approved or changes_requested, and the output findings",
+    "the verdict is changes_requested",
+  ],
+  "deliver.open_pr": ["at commit {{ inputs.commit }} and nothing else", "task {{ inputs.task_id }}", "Do not merge it."],
 };
 
 describe("the wiring of the real playbooks", () => {
@@ -189,6 +230,166 @@ describe("the wiring of the real playbooks", () => {
     const roles = Object.keys(HANDED).flatMap((id) => entries.get(id)!.playbook!.steps.filter((s) => s.role).map((s) => [`${id}.${s.id}`, s.prompt]));
     expect(roles.map(([name]) => name)).toEqual(Object.keys(SAID));
     for (const [name, prompt] of roles) for (const text of SAID[name!]!) expect(prompt, name).toContain(text);
+  });
+});
+
+describe("the composed task playbook", () => {
+  const task = () => entries.get("task")!.playbook!;
+  const step = (id: string) => task().steps.find((s) => s.id === id)!;
+
+  it("runs in a worktree of its own", () => {
+    expect(JSON.stringify(task().isolation)).toContain("worktree");
+  });
+
+  it("is the six blocks, with the verdict steps, rework and a person's approval between them", () => {
+    expect(task().steps.map((s) => s.id)).toEqual([
+      "spec_tests.write", "spec_tests.check",
+      "units.deps", "units.pick", "units.implement", "units.request",
+      "sent_back", "rework", "quality.check", "quality_verdict", "gate.run", "gate_verdict", "review.read", "review_verdict", "approve",
+      "deliver.unchanged", "deliver.open_pr",
+    ]);
+    expect(task().outcomes).toEqual(["success", "blocked"]);
+    // Only these ask an agent; every verdict on the code but the review is a script's.
+    expect(task().steps.filter((s) => s.role).map((s) => s.id)).toEqual(["spec_tests.write", "units.implement", "units.request", "rework", "review.read", "deliver.open_pr"]);
+  });
+
+  it("hands each step what the blocks before it found", () => {
+    const sources = (id: string) => Object.fromEntries(Object.entries(step(id).inputs).map(([name, input]) => [name, input.source]));
+    const specCommit = "{{ steps.spec_tests.check.outputs.spec_commit }}";
+    const commit = "{{ steps.gate.run.outputs.commit }}";
+    expect(sources("units.pick")).toEqual({ task_id: TASK_ID, spec_commit: specCommit });
+    expect(sources("rework")).toEqual({ task_id: TASK_ID, spec_commit: specCommit, feedback: "{{ steps.sent_back.outputs.feedback }}" });
+    expect(sources("quality.check")).toEqual({ task_id: TASK_ID, spec_commit: specCommit });
+    expect(sources("quality_verdict")).toEqual({ verdict: "{{ steps.quality.check.outputs.verdict }}", reason: "{{ steps.quality.check.outputs.reason }}" });
+    expect(sources("gate.run")).toEqual({ task_id: TASK_ID });
+    expect(sources("gate_verdict")).toEqual({ verdict: "{{ steps.gate.run.outputs.verdict }}", reason: "{{ steps.gate.run.outputs.reason }}" });
+    expect(sources("review.read")).toEqual({ task_id: TASK_ID, commit });
+    expect(sources("review_verdict")).toEqual({ verdict: "{{ steps.review.read.outputs.verdict }}", reason: "{{ steps.review.read.outputs.findings }}" });
+    expect(sources("deliver.unchanged")).toEqual({ commit });
+    expect(sources("deliver.open_pr")).toEqual({ task_id: TASK_ID, commit });
+    expect(task().outputs.pr_url?.source).toBe("{{ steps.deliver.open_pr.outputs.pr_url }}");
+  });
+
+  it("puts every step after the one before it, so none runs past a rejection", () => {
+    const order = ["sent_back", "rework", "quality.check", "quality_verdict", "gate.run", "gate_verdict", "review.read", "review_verdict", "approve", "deliver.unchanged", "deliver.open_pr"];
+    expect(order.slice(1).map((id) => step(id).needs)).toEqual(order.slice(0, -1).map((id) => [id]));
+  });
+
+  it("sends every rejection to sent_back, within its limit", () => {
+    const route = (id: string, on: string) => (step(id).on as Record<string, unknown>)[on];
+    for (const [id, maxLoops] of [["quality_verdict", 4], ["gate_verdict", 4], ["review_verdict", 3]] as const) {
+      expect(route(id, "rejected")).toMatchObject({ kind: "goto", target: "sent_back", maxLoops });
+    }
+    expect(route("approve", "rejected")).toMatchObject({ kind: "goto", target: "sent_back" });
+  });
+
+  it("tells rework what was found, what it may not change and when to stop", () => {
+    for (const text of [
+      "Task {{ inputs.task_id }} was sent back.",
+      "Feedback: {{ inputs.feedback }}",
+      "{{ inputs.spec_commit }}: change no file it added or changed",
+      "nothing under .paseo/, scripts/, tools/ or deploy/dev/, nor the Makefile or go.work",
+      "`make verify-quality BASE=origin/main`",
+      "`make verify-mutation BASE=origin/main`",
+      "`scripts/gate.sh {{ inputs.task_id }} origin/main`",
+      "After five failed gate runs",
+      "report blocked",
+    ]) expect(step("rework").prompt).toContain(text);
+  });
+});
+
+describe("the toy of the composed task", () => {
+  const BLOCKS = ["quality.check", "gate.run", "review.read"];
+  const ran = (r: Run, steps = ["rework", ...BLOCKS, "deliver.open_pr"]) => steps.map((id) => count(r, "step_outcome", id));
+  const toy = (inputs: Record<string, unknown> = {}) => run("toy_task", inputs);
+  const waitsAt = (r: Run) => [r.status, pending(r).map((g) => g.id.replace(/-[0-9]+$/, ""))];
+
+  it("runs end to end: each block once, no rework, then a person's approval, then the delivery", async () => {
+    const asked = await toy();
+    expect(pending(asked)).toHaveLength(1);
+    expect(ran(asked)).toEqual([0, 1, 1, 1, 0]);
+    expect(asked.steps["deliver.unchanged"]!.attempts.length).toBe(0);
+    const r = await decide(asked, "approved");
+    expect([r.status, pending(r).length]).toEqual(["completed", 0]);
+    expect(ran(r)).toEqual([0, 1, 1, 1, 1]);
+    expect(count(r, "step_skipped", "rework")).toBe(1);
+    expect(r.steps["deliver.open_pr"]!.outputs).toEqual({ pr_url: "toy:no-pull-request" });
+    expect(runOutcomes(r)).toEqual([]);
+  });
+
+  it.each<[string, Record<string, string>, number[]]>([
+    ["the quality checks", { quality: "rejected,passed" }, [1, 2, 1, 1, 0]],
+    ["the gate", { gate: "rejected,passed" }, [1, 2, 2, 1, 0]],
+    ["the review", { review: "changes_requested,approved" }, [1, 2, 2, 2, 0]],
+  ])("a rejection by %s goes to rework, and quality, gate and review follow again", async (_, inputs, counts) => {
+    const asked = await toy(inputs);
+    expect(ran(asked)).toEqual(counts);
+    const r = await decide(asked, "approved");
+    expect([r.status, ran(r).at(-1)]).toEqual(["completed", 1]);
+  });
+
+  it("a rejected approval goes to rework, and every check runs again before the person is asked again", async () => {
+    const asked = await toy();
+    const again = await decide(asked, "rejected", "not yet");
+    expect(ran(again)).toEqual([1, 2, 2, 2, 0]);
+    expect(pending(again)).toHaveLength(1);
+    expect(pending(again)[0]!.id).not.toBe(pending(asked)[0]!.id);
+    const r = await decide(again, "approved");
+    expect([r.status, ran(r).at(-1)]).toEqual(["completed", 1]);
+  });
+
+  it.each<[string, Record<string, string>, string, number[]]>([
+    ["quality", { quality: "rejected" }, "loop-quality_verdict-sent_back", [4, 5, 0, 0, 0]],
+    ["gate", { gate: "rejected" }, "loop-gate_verdict-sent_back", [4, 5, 5, 0, 0]],
+    ["review", { review: "changes_requested" }, "loop-review_verdict-sent_back", [3, 4, 4, 4, 0]],
+  ])("the loop limit of %s asks a person, and a no fails the run with nothing delivered", async (_, inputs, gate, counts) => {
+    const asked = await toy(inputs);
+    expect(waitsAt(asked)).toEqual(["waiting_gate", [gate]]);
+    expect(ran(asked)).toEqual(counts);
+    const r = await decide(asked, "rejected");
+    expect(r.status).toBe("failed");
+    expect(r.failure).toContain("rejected");
+    expect(ran(r)).toEqual(counts);
+    expect(r.steps["deliver.unchanged"]!.attempts.length).toBe(0);
+  });
+
+  it("a yes at the gate's loop limit buys one more pass, not a pass of the gate", async () => {
+    const asked = await toy({ gate: "rejected" });
+    const again = await decide(asked, "approved");
+    expect(waitsAt(again)).toEqual(["waiting_gate", ["loop-gate_verdict-sent_back"]]);
+    expect(ran(again)).toEqual([5, 6, 6, 0, 0]);
+  });
+
+  it("counts the gate's rejections across passes that another rejection started", async () => {
+    // The gate rejects twice, passes, the review sends the task back, and the gate rejects three more times.
+    const asked = await toy({ gate: "rejected,rejected,passed,rejected", review: "changes_requested,approved" });
+    expect(waitsAt(asked)).toEqual(["waiting_gate", ["loop-gate_verdict-sent_back"]]);
+    expect(count(asked, "step_outcome", "gate.run")).toBe(6);
+    expect(count(asked, "step_outcome", "review.read")).toBe(1);
+  });
+
+  it.each<[string, Record<string, string>, number[]]>([
+    ["the unit loop stops at D-30", { units: "verify:6" }, [0, 0, 0, 0, 0]],
+    ["rework is blocked after the quality checks", { quality: "rejected", rework: "blocked" }, [1, 1, 0, 0, 0]],
+    ["rework is blocked after the gate", { gate: "rejected", rework: "blocked" }, [1, 1, 1, 0, 0]],
+    ["rework is blocked after the review", { review: "changes_requested", rework: "blocked" }, [1, 1, 1, 1, 0]],
+  ])("ends blocked, with no gate and nothing delivered, when %s", async (_, inputs, counts) => {
+    const r = await toy(inputs);
+    expect([r.status, r.gates.length]).toEqual(["completed", 0]);
+    expect(ran(r)).toEqual(counts);
+    expect(runOutcomes(r).join(" ")).toContain("blocked");
+    expect(r.steps["deliver.unchanged"]!.attempts.length).toBe(0);
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    ["the quality checks", { quality: "maybe" }, "quality.check"],
+    ["the gate", { gate: "maybe" }, "gate.run"],
+    ["the review", { review: "maybe" }, "review.read"],
+  ])("fails the run, and goes no further, when %s give no verdict", async (_, inputs, at) => {
+    const r = await toy(inputs);
+    expect([r.status, r.gates.length, outcome(r, at)]).toEqual(["failed", 0, "failure"]);
+    expect(r.steps.approve!.attempts?.length ?? 0).toBe(0);
+    expect(r.steps["deliver.unchanged"]!.attempts.length).toBe(0);
   });
 });
 
@@ -210,10 +411,34 @@ def write(name, text):
 
 step = os.environ["PLAYBOOK_STEP_ID"].rpartition(".")[2]
 handed = {k[15:].lower(): v for k, v in os.environ.items() if k.startswith("PLAYBOOK_INPUT_")}
+record = {"step": step, "inputs": handed}
 with open(os.environ["STUB_LOG"], "a") as log:
-    log.write(json.dumps({"step": step, "inputs": handed}) + "\\n")
+    log.write(json.dumps(record) + "\\n")
 outputs = {}
-if step == "write":
+if step == "read":
+    given = os.environ.get("STUB_REVIEW", "approved").split(",")
+    word = given[min(int(os.environ["PLAYBOOK_ATTEMPT"]), len(given)) - 1]
+    outputs = {"verdict": word, "findings": "none" if word == "approved" else "a.go:1 stub finding"}
+    print(json.dumps({"outcome": "success", "summary": "stub read", "outputs": outputs}))
+    raise SystemExit
+if step == "open_pr":
+    outputs = {"pr_url": "stub:no-pull-request"}
+    print(json.dumps({"outcome": "success", "summary": "stub open_pr", "outputs": outputs}))
+    raise SystemExit
+if step == "rework":
+    how = os.environ.get("STUB_REWORK", "fix")
+    if how == "blocked":
+        print(json.dumps({"outcome": "blocked", "summary": "stub rework", "outputs": {}}))
+        raise SystemExit
+    code = pathlib.Path("internal/a/a.go")
+    if how == "weaken":
+        write("internal/a/parse_test.go", "package a\\n")
+    elif how in ("fix", "leave-uncommitted"):
+        code.write_text("".join(l for l in code.read_text().splitlines(True) if "BAD" not in l) + "// reworked\\n")
+    if how != "leave-uncommitted":
+        git("add", "-A")
+        git("commit", "-q", "--allow-empty", "-m", "T-020: stub rework")
+elif step == "write":
     write("docs/units/T-020.toml", 'task = "T-020"\\n' + ${JSON.stringify(UNIT_SPEC)})
     for name in ("Parse", "Put"):
         write(f"internal/a/{name.lower()}_test.go", f"package a\\n\\nfunc Test{name}(t *testing.T) {{}}\\n")
@@ -223,21 +448,37 @@ elif step == "implement":
     else:
         with open("internal/a/a.go", "a") as code:
             code.write("// built " + handed["item"] + "\\n")
-if step != "request":
+            if os.environ.get("STUB_BUILDS"):
+                code.write("// " + os.environ["STUB_BUILDS"] + "\\n")
+if step not in ("request", "rework"):
     git("add", "-A")
-    git("commit", "-q", "-m", "T-020: stub " + step)
+    git("commit", "-q", "--allow-empty", "-m", "T-020: stub " + step)
 if step == "write":
     outputs = {"spec_commit": git("rev-parse", "HEAD")}
 print(json.dumps({"outcome": "success", "summary": "stub " + step, "outputs": outputs}))
 `;
 
-/** Stands in for make: dev-deps does nothing, next-unit names the first unit no stub has built. */
+/**
+ * Stands in for make: dev-deps does nothing, next-unit names the first unit no stub has built, and each
+ * quality check passes unless the code holds its marker.
+ */
 const STUB_MAKE = `#!/usr/bin/env python3
 import json, pathlib, sys
 if "next-unit" in sys.argv:
     built = pathlib.Path("internal/a/a.go").read_text()
     left = [u for u in ("internal/a:Parse", "internal/a:Store.Put") if "built " + u not in built]
     print(json.dumps({"outcome": "item" if left else "empty", "summary": "s", "outputs": {"item": (left + ["none"])[0]}}))
+for target, marker in (("verify-quality", "BADQ"), ("verify-mutation", "BADM")):
+    if target in sys.argv:
+        failed = marker in pathlib.Path("internal/a/a.go").read_text()
+        print(f"{target}: {'FAIL ' + marker if failed else 'PASS'}")
+        sys.exit(2 if failed else 0)
+`;
+
+/** Stands in for scripts/gate.sh. */
+const STUB_GATE = `#!/bin/sh
+if grep -q BADG internal/a/a.go; then echo "gate stand-in: BADG"; exit 1; fi
+echo "gate: PASS $1"
 `;
 
 describe("the real playbooks, with only the role steps and make stubbed", () => {
@@ -261,6 +502,7 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
     for (const name of ["tools/plan.py", "scripts/unit-input.py"]) await cp(path.join(repo, name), path.join(dir, name));
     await put(path.join(dir, ".paseo/plugins/playbooks/scripts/stub-role"), STUB_ROLE, 0o755);
     await put(path.join(scratch, "bin/make"), STUB_MAKE, 0o755);
+    await put(path.join(dir, "scripts/gate.sh"), STUB_GATE, 0o755);
     await put(path.join(dir, "tasks/tasks.toml"), 'protected = ["tasks/", "tools/", "scripts/", ".paseo/", "Makefile"]\n[[task]]\nid = "T-020"\ntitle = "t"\nrole = "implementer"\ndepends = []\npaths = ["internal/a/"]\nacceptance = []\ndone = "d"\n');
     await put(path.join(dir, "acceptance/matrix.toml"), "");
     await put(path.join(dir, "Makefile"), "");
@@ -278,7 +520,12 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
     git("init", "-q", "-b", "main");
     git("add", "-A");
     git("commit", "-q", "-m", "start");
-    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    // A local repository stands in for origin, which the gate fetches.
+    const origin = path.join(scratch, "origin.git");
+    git("init", "-q", "--bare", "-b", "main", origin);
+    git("remote", "add", "origin", origin);
+    git("push", "-q", "origin", "main");
+    git("fetch", "-q", "origin");
     git("checkout", "-q", "-b", "task");
   });
 
@@ -293,6 +540,8 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
     const toy = entries.get(`toy_${id}`)!.playbook!;
     playbook.manager = toy.manager;
     playbook.managerMode = toy.managerMode;
+    // The throwaway repository is the run's checkout: no worktree of its own.
+    playbook.isolation = toy.isolation;
     playbook.steps = playbook.steps.map((step) => {
       if (!step.role) return step;
       const { role, ...rest } = step;
@@ -338,6 +587,120 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
     expect(seen[2]!.inputs).toEqual({ task_id: "T-020", reason: "changed since the tests author's commit: internal/a/parse_test.go" });
     expect(runOutcomes(r)).toEqual([expect.stringMatching(/^request blocked/)]);
   });
+
+  describe("the composed task", () => {
+    let start = "";
+
+    beforeAll(() => {
+      start = git("rev-parse", "refs/remotes/origin/main");
+    });
+
+    /** Runs task from a branch with no commit, with the given stubs. */
+    async function task(stubs: Record<string, string> = {}): Promise<Run> {
+      git("reset", "-q", "--hard", start);
+      git("clean", "-qfdx", "--exclude=.paseo");
+      await rm(log, { force: true });
+      for (const name of ["STUB_WEAKENS_AT", "STUB_BUILDS", "STUB_REWORK", "STUB_REVIEW"]) delete process.env[name];
+      Object.assign(process.env, stubs);
+      return real("task", { task_id: "T-020" });
+    }
+    const steps = (seen: Array<{ step: string }>) => seen.map((s) => s.step);
+    const BUILD = ["write", "implement", "implement"];
+
+    it("runs end to end with its real scripts, and delivers the commit the gate passed", async () => {
+      const asked = await task();
+      expect([pending(asked).length, outcome(asked, "quality.check"), outcome(asked, "gate.run")]).toEqual([1, "passed", "passed"]);
+      const passed = git("rev-parse", "HEAD");
+      expect(asked.steps["gate.run"]!.outputs).toMatchObject({ verdict: "passed", commit: passed });
+      const r = await decide(asked, "approved");
+      expect([r.status, outcome(r, "deliver.unchanged")]).toEqual(["completed", "unchanged"]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual([...BUILD, "read", "open_pr"]);
+      expect(seen.at(-1)!.inputs).toEqual({ task_id: "T-020", commit: passed });
+      expect(runOutcomes(r)).toEqual([]);
+    });
+
+    it.each([
+      ["BADQ", "quality_verdict", "make verify-quality BASE=origin/main did not pass"],
+      ["BADM", "quality_verdict", "make verify-mutation BASE=origin/main did not pass"],
+      ["BADG", "gate_verdict", "scripts/gate.sh T-020 origin/main did not pass"],
+    ])("hands rework why the check failed (%s), and checks again", async (marker, at, said) => {
+      const asked = await task({ STUB_BUILDS: marker });
+      expect([pending(asked).length, outcome(asked, at)]).toEqual([1, "passed"]);
+      expect(count(asked, "goto", at)).toBe(1);
+      const seen = await handed();
+      expect(steps(seen)).toEqual([...BUILD, "rework", "read"]);
+      expect(seen[3]!.inputs.feedback).toContain(said);
+      expect(seen[3]!.inputs.feedback).toContain(marker);
+    });
+
+    it("hands rework the reviewer's findings", async () => {
+      const asked = await task({ STUB_REVIEW: "changes_requested,approved" });
+      expect(pending(asked)).toHaveLength(1);
+      const seen = await handed();
+      expect(steps(seen)).toEqual([...BUILD, "read", "rework", "read"]);
+      expect(seen[4]!.inputs.feedback).toContain("changes_requested: a.go:1 stub finding");
+    });
+
+    it("hands rework the person's reason for a rejected approval", async () => {
+      const asked = await task();
+      const again = await decide(asked, "rejected", "name the function better");
+      expect(pending(again)).toHaveLength(1);
+      const seen = await handed();
+      expect(steps(seen)).toEqual([...BUILD, "read", "rework", "read"]);
+      expect(seen[4]!.inputs.feedback).toContain("name the function better");
+    });
+
+    it("takes no rejection of the approval without a reason", async () => {
+      const asked = await task();
+      await expect(decide(asked, "rejected", "")).rejects.toThrow(/needs a comment/);
+      expect(steps(await handed())).toEqual([...BUILD, "read"]);
+    });
+
+    it("reaches the gate's loop limit when rework changes nothing, and delivers nothing", async () => {
+      const asked = await task({ STUB_BUILDS: "BADG", STUB_REWORK: "nothing" });
+      expect(pending(asked).map((g) => g.id)).toEqual([expect.stringMatching(/^loop-gate_verdict-sent_back/)]);
+      expect(count(asked, "step_outcome", "gate.run")).toBe(5);
+      const r = await decide(asked, "rejected");
+      expect(r.status).toBe("failed");
+      expect(steps(await handed())).toEqual([...BUILD, "rework", "rework", "rework", "rework"]);
+    });
+
+    it.each([
+      ["weaken", "changed since the tests author's commit: internal/a/parse_test.go"],
+      ["leave-uncommitted", "uncommitted changes"],
+    ])("the quality check rejects a rework that does this: %s", async (how, said) => {
+      const asked = await task({ STUB_BUILDS: "BADG", STUB_REWORK: how });
+      expect(pending(asked).map((g) => g.id)).toEqual([expect.stringMatching(/^loop-quality_verdict-sent_back/)]);
+      expect(count(asked, "step_outcome", "gate.run")).toBe(1);
+      expect(count(asked, "step_outcome", "review.read")).toBe(0);
+      expect(String(asked.steps["quality.check"]!.outputs?.reason)).toContain(said);
+    });
+
+    it("ends blocked when rework reports blocked", async () => {
+      const r = await task({ STUB_BUILDS: "BADG", STUB_REWORK: "blocked" });
+      expect([r.status, r.gates.length]).toEqual(["completed", 0]);
+      expect(runOutcomes(r).join(" ")).toContain("blocked");
+      expect(steps(await handed())).toEqual([...BUILD, "rework"]);
+    });
+
+    it("ends blocked when the unit loop stops, after the request", async () => {
+      const r = await task({ STUB_WEAKENS_AT: "internal/a:Store.Put" });
+      expect([r.status, r.gates.length]).toEqual(["completed", 0]);
+      expect(runOutcomes(r).join(" ")).toContain("blocked");
+      expect(steps(await handed())).toEqual([...BUILD, "request"]);
+      expect(r.steps["quality.check"]!.attempts.length).toBe(0);
+    });
+
+    it("delivers nothing when HEAD moved after the gate passed", async () => {
+      const asked = await task();
+      git("commit", "-q", "--allow-empty", "-m", "T-020: after the gate");
+      const r = await decide(asked, "approved");
+      expect([r.status, outcome(r, "deliver.unchanged")]).toEqual(["failed", "failure"]);
+      expect(steps(await handed())).toEqual([...BUILD, "read"]);
+    });
+  });
+
 });
 
 describe("the toy task", () => {

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of the scripts of the spec_tests and units playbooks, and of their toys.
+"""Tests of the scripts of the spec_tests, units, quality, gate, deliver and task
+playbooks, and of their toys.
 
     python3 -I .paseo/plugins/playbooks/tests/test_scripts.py
 
@@ -631,6 +632,304 @@ class Others(Repo):
         self.assertIn("D-30", got[-1]["outputs"]["reason"])
 
 
+# T-230. Stands in for make in the quality checks: FAKE_PLAN says, for a target,
+# what it prints, how it ends and what it does to the checkout meanwhile.
+CHECK_MAKE = """#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+target = [a for a in sys.argv[1:] if a.startswith("verify-")][0]
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps({"args": sys.argv[1:], "make": sorted(k for k in os.environ if k.startswith(("MAKE", "MFLAGS", "GNUMAKE")))}) + "\\n")
+plan = json.loads(os.environ.get("FAKE_PLAN", "{}")).get(target, {})
+if "write" in plan:
+    pathlib.Path(plan["write"]).write_text("package a // written during the check\\n")
+if plan.get("commit"):
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "T-020: moved"], check=True)
+print(plan.get("out", target + ": PASS"))
+sys.exit(plan.get("status", 0))
+"""
+
+
+class Quality(Repo):
+    def setUp(self):
+        super().setUp()
+        self.spec_commit = self.author()
+        self.write("internal/a/a.go", "package a // built\n")
+        self.built = self.commit()
+        bin_ = self.tmp / "path"
+        bin_.mkdir()
+        (bin_ / "make").write_text(CHECK_MAKE)
+        (bin_ / "make").chmod(0o755)
+        self.log = self.tmp / "log"
+        self.env.update(PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", FAKE_LOG=str(self.log))
+
+    def judge(self, plan=None, env=(), **inputs):
+        given = {"task_id": "T-020", "spec_commit": self.spec_commit, **inputs}
+        return self.script("quality", step="quality.check",
+                           env={"FAKE_PLAN": json.dumps(plan or {}), **dict(env)}, **given)
+
+    def calls(self):
+        return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def rejected(self, why, plan=None):
+        got = self.reported(self.judge(plan))
+        self.assertEqual([got["outcome"], got["outputs"]["verdict"]], ["rejected", "rejected"], got)
+        self.assertIn(why, got["outputs"]["reason"])
+
+    def test_passes_when_both_checks_pass_against_origin_main(self):
+        got = self.reported(self.judge())
+        self.assertEqual([got["outcome"], got["outputs"]["verdict"]], ["passed", "passed"], got)
+        self.assertEqual([c["args"] for c in self.calls()], [
+            ["-r", "-f", "Makefile", "--no-print-directory", t, "BASE=origin/main"]
+            for t in ("verify-quality", "verify-mutation")])
+
+    def test_the_callers_make_settings_do_not_reach_make(self):
+        env = {k: "-n" for k in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKEOVERRIDES", "MAKELEVEL")}
+        self.assertEqual(self.reported(self.judge(env=env))["outcome"], "passed")
+        self.assertEqual([c["make"] for c in self.calls()], [[], []])
+
+    def test_a_failed_check_rejects_and_the_slow_one_is_not_run_after_it(self):
+        self.rejected("make verify-quality BASE=origin/main did not pass (status 2): 3 lines not run",
+                      {"verify-quality": {"status": 2, "out": "3 lines not run"}})
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_surviving_mutant_rejects(self):
+        self.rejected("make verify-mutation BASE=origin/main did not pass",
+                      {"verify-mutation": {"status": 2, "out": "survived: a.go:1"}})
+
+    def test_only_a_pass_line_and_status_zero_pass(self):
+        for target in ("verify-quality", "verify-mutation"):
+            for plan in ({"out": ""}, {"out": "done"}, {"out": f"{target}: PASS\nand then more"},
+                         {"status": 1}, {"out": "verify-red: PASS"}):
+                with self.subTest(target=target, plan=plan):
+                    self.rejected(f"make {target} BASE=origin/main did not pass", {target: plan})
+
+    def test_what_is_not_committed_is_rejected_before_make_runs(self):
+        self.write("internal/a/new.go", "package a\n")
+        self.rejected("uncommitted changes, which are not judged: ?? internal/a/new.go")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_change_to_the_tests_writers_files_is_rejected(self):
+        for name in ("internal/a/parse_test.go", SPEC_PATH):
+            with self.subTest(name=name):
+                self.git("reset", "-q", "--hard", self.built)
+                self.write(name, "package a\n")
+                self.commit()
+                self.rejected(f"changed since the tests author's commit: {name}")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_change_to_what_judges_is_rejected(self):
+        for name in ("Makefile", "scripts/unit-input.py", "tools/quality/main.go", "tools/mutation/main.go",
+                     ".paseo/plugins/playbooks/scripts/quality.orig", "deploy/dev/x", "go.work"):
+            with self.subTest(name=name):
+                self.git("reset", "-q", "--hard", self.built)
+                self.write(name, "changed\n")
+                self.commit()
+                self.rejected("changed since the tests author's commit")
+        self.assertEqual(self.calls(), [])
+
+    def test_new_tests_of_the_implementer_do_not_stop_it(self):
+        self.write("internal/a/more_test.go", "package a\n")
+        self.commit()
+        self.assertEqual(self.reported(self.judge())["outcome"], "passed")
+
+    def test_a_makefile_read_before_makefile_is_rejected(self):
+        self.write("GNUmakefile", "verify-quality:\n")
+        self.commit()
+        self.rejected("make would read GNUmakefile")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_check_that_changes_the_checkout_is_rejected(self):
+        for plan, why in (({"write": "internal/a/a.go"}, "uncommitted changes"),
+                          ({"write": "internal/a/parse_test.go"}, "uncommitted changes to files the loop depends on"),
+                          ({"commit": True}, "HEAD moved")):
+            with self.subTest(plan=plan):
+                self.git("reset", "-q", "--hard", self.built)
+                self.rejected(why, {"verify-mutation": plan})
+
+    def test_bad_inputs_give_no_judgement(self):
+        self.assert_no_judgement(self.judge(task_id="T-20"), "PLAYBOOK_INPUT_TASK_ID")
+        self.assert_no_judgement(self.judge(spec_commit="HEAD"), "PLAYBOOK_INPUT_SPEC_COMMIT")
+        self.assertEqual(self.calls(), [])
+
+
+GATE = """#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps({"args": sys.argv[1:], "make": "MAKEFLAGS" in os.environ}) + "\\n")
+if os.environ.get("FAKE_TOUCH"):
+    pathlib.Path(os.environ["FAKE_TOUCH"]).write_text("package a // written by the gate\\n")
+if os.environ.get("FAKE_COMMIT"):
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "T-020: moved"], check=True)
+print(os.environ.get("FAKE_OUT", "gate: PASS " + sys.argv[1]))
+sys.exit(int(os.environ.get("FAKE_STATUS", "0")))
+"""
+
+
+class Gate(Repo):
+    def setUp(self):
+        super().setUp()
+        self.git("checkout", "-q", "main")
+        self.write("scripts/gate.sh", GATE)
+        (self.repo / "scripts/gate.sh").chmod(0o755)
+        self.commit("start the gate")
+        self.origin = self.tmp / "origin.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "-B", "task")
+        self.log = self.tmp / "log"
+        self.env["FAKE_LOG"] = str(self.log)
+
+    def work(self, subject="T-020: change"):
+        self.write("internal/a/a.go", f"package a // {subject}\n")
+        return self.commit(subject)
+
+    def judge(self, task_id="T-020", **env):
+        return self.script("gate", step="gate.run", env=env, task_id=task_id)
+
+    def calls(self):
+        return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def rejected(self, why, **env):
+        got = self.reported(self.judge(**env))
+        self.assertEqual([got["outcome"], got["outputs"]["verdict"]], ["rejected", "rejected"], got)
+        self.assertIn(why, got["outputs"]["reason"])
+
+    def test_passes_the_commit_the_gate_passed(self):
+        commit = self.work()
+        got = self.reported(self.judge(MAKEFLAGS="-n"))
+        self.assertEqual([got["outcome"], got["outputs"]["verdict"], got["outputs"]["commit"]],
+                         ["passed", "passed", commit], got)
+        self.assertEqual(self.calls(), [{"args": ["T-020", "origin/main"], "make": False}])
+
+    def test_only_status_zero_and_the_gates_pass_line_for_this_task_pass(self):
+        self.work()
+        for env in ({"FAKE_STATUS": "1"}, {"FAKE_OUT": ""}, {"FAKE_OUT": "gate: PASS T-021"},
+                    {"FAKE_OUT": "gate: PASS T-020\nmore"}):
+            with self.subTest(env=env):
+                self.rejected("scripts/gate.sh T-020 origin/main did not pass", **env)
+
+    def test_the_gate_is_not_pointed_at_another_task(self):
+        self.work("T-021: someone elses")
+        self.rejected("every commit message must start with 'T-020: ': T-021: someone elses")
+        self.work()
+        self.rejected("every commit message must start with 'T-020: '")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_subject_without_the_id_is_rejected(self):
+        self.work("fix")
+        self.rejected("every commit message must start with")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_branch_with_no_commit_is_rejected(self):
+        self.rejected("no commits on this branch yet")
+        self.assertEqual(self.calls(), [])
+
+    def test_origin_main_is_fetched_first(self):
+        self.work()
+        # The branch's commit reaches the remote's main behind this checkout's back.
+        self.git("push", "-q", str(self.origin), "HEAD:main")
+        self.rejected("no commits on this branch yet")
+
+    def test_a_failed_fetch_gives_no_judgement(self):
+        self.work()
+        shutil.rmtree(self.origin)
+        self.assert_no_judgement(self.judge(), "playbook script:")
+        self.assertEqual(self.calls(), [])
+
+    def test_what_is_not_committed_is_rejected(self):
+        self.work()
+        self.write("internal/a/new.go", "package a\n")
+        self.rejected("uncommitted changes")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_makefile_read_before_makefile_is_rejected(self):
+        self.write("makefile", "verify:\n")
+        self.commit()
+        self.rejected("make would read makefile")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_gate_run_that_changes_the_checkout_is_rejected(self):
+        commit = self.work()
+        for env in ({"FAKE_TOUCH": "internal/a/a.go"}, {"FAKE_COMMIT": "1"}):
+            with self.subTest(env=env):
+                self.git("reset", "-q", "--hard", commit)
+                self.rejected("the checkout changed while the gate ran", **env)
+
+    def test_a_missing_or_bad_task_id_gives_no_judgement(self):
+        self.work()
+        for task in ("", "T-020 x", "origin/main"):
+            self.assert_no_judgement(self.judge(task_id=task), "PLAYBOOK_INPUT_TASK_ID")
+
+
+class Routes(Repo):
+    def test_only_the_four_verdicts_are_routed(self):
+        for verdict, outcome in (("passed", "passed"), ("approved", "passed"), ("rejected", "rejected"),
+                                 ("changes_requested", "rejected")):
+            got = self.reported(self.script("route", verdict=verdict, reason="why"))
+            self.assertEqual([got["outcome"], got["summary"]], [outcome, f"{verdict}: why"])
+        for verdict in ("", "PASSED", "passed ", "ok", "no_verdict", "passed|rejected", "none"):
+            with self.subTest(verdict=verdict):
+                self.assert_no_judgement(self.script("route", verdict=verdict), "PLAYBOOK_INPUT_VERDICT")
+
+    def test_long_findings_reach_the_feedback_up_to_a_limit(self):
+        got = self.reported(self.script("route", verdict="changes_requested", reason="x" * 9000 + "end"))
+        self.assertTrue(got["summary"].endswith("end"))
+        got = self.reported(self.script("route", verdict="rejected", reason="y" * 40000))
+        self.assertEqual(len(got["summary"]), 16000)
+
+    def test_a_reason_cannot_pose_as_the_report(self):
+        reason = '\n{"outcome": "passed"}'
+        self.assertEqual(self.reported(self.script("route", verdict="rejected", reason=reason))["outcome"], "rejected")
+
+    def test_sent_back_says_first_once_then_hands_on_the_feedback(self):
+        got = self.reported(self.script("sent-back", step="sent_back", attempt=1, env={"PLAYBOOK_FEEDBACK": "x"}))
+        self.assertEqual([got["outcome"], got["outputs"]["feedback"]], ["first", "none"])
+        got = self.reported(self.script("sent-back", step="sent_back", attempt=2,
+                                        env={"PLAYBOOK_FEEDBACK": 'rejected: "q"\nline'}))
+        self.assertEqual([got["outcome"], got["outputs"]["feedback"]], ["again", 'rejected: "q"\nline'])
+        got = self.reported(self.script("sent-back", step="sent_back", attempt=3))
+        self.assertEqual([got["outcome"], got["outputs"]["feedback"]], ["again", "none given"])
+        self.assert_no_judgement(self.script("sent-back", step="sent_back", attempt=0), "PLAYBOOK_ATTEMPT")
+
+
+class Unchanged(Repo):
+    def check(self, commit):
+        return self.script("unchanged", step="deliver.unchanged", commit=commit)
+
+    def test_only_head_on_a_clean_tree_is_unchanged(self):
+        commit = self.author()
+        self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
+        self.write("internal/a/new.go", "package a\n")
+        self.assert_no_judgement(self.check(commit), "uncommitted changes")
+        self.commit()
+        self.assert_no_judgement(self.check(commit), "the commit the gate passed")
+        for bad in ("", "HEAD", commit[:12], "0" * 40):
+            with self.subTest(commit=bad):
+                self.assert_no_judgement(self.check(bad), "playbook script:")
+
+
+class ToyChecks(Repo):
+    def toy(self, step, attempt=1, **inputs):
+        return self.script("toy-checks", step=step, attempt=attempt, **inputs)
+
+    def test_each_attempt_takes_its_verdict_and_the_last_repeats(self):
+        got = [self.reported(self.toy("quality.check", n, verdicts="rejected,passed"))["outputs"]["verdict"]
+               for n in (1, 2, 3)]
+        self.assertEqual(got, ["rejected", "passed", "passed"])
+        self.assertEqual(self.reported(self.toy("review.read", verdicts="approved"))["outcome"], "success")
+        self.assertEqual(self.reported(self.toy("gate.run", verdicts="passed"))["outputs"]["commit"], "0" * 40)
+
+    def test_it_claims_no_pull_request(self):
+        self.assertEqual(self.reported(self.toy("deliver.open_pr"))["outputs"]["pr_url"], "toy:no-pull-request")
+
+    def test_an_unknown_step_or_verdict_gives_no_judgement(self):
+        self.assert_no_judgement(self.toy("quality.check", verdicts="approved"), "no verdict")
+        self.assert_no_judgement(self.toy("quality.check"), "no verdict")
+        self.assert_no_judgement(self.toy("quality.other", verdicts="passed"), "plays no step")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+
 class Roles(unittest.TestCase):
     def provider(self, role):
         text = (PLAYBOOKS / "roles" / role / "role.yaml").read_text()
@@ -649,10 +948,18 @@ class Roles(unittest.TestCase):
             self.assertIn(name, text)
 
     def test_the_playbooks_use_those_roles_and_override_no_agent(self):
-        for name, roles in (("spec_tests", ["tests-writer"]), ("units", ["unit-implementer"] * 2)):
+        for name, roles in (("spec_tests", ["tests-writer"]), ("units", ["unit-implementer"] * 2),
+                            ("task", ["implementer"]), ("review", ["reviewer"]), ("deliver", ["integrator"]),
+                            ("quality", []), ("gate", [])):
             text = (PLAYBOOKS / f"{name}.yaml").read_text()
             self.assertEqual(re.findall(r"^      name: (\S+)$", text, re.MULTILINE), roles)
             self.assertNotRegex(text, r"(?m)^\s*(agent|provider|model|tier):")
+
+
+    def test_the_reviewer_cannot_edit_and_is_not_on_the_implementers_provider(self):
+        self.assertRegex((PLAYBOOKS / "roles/reviewer/role.yaml").read_text(), r"(?m)^readonly: true$")
+        for role in ("implementer", "unit-implementer"):
+            self.assertNotEqual(self.provider("reviewer"), self.provider(role), role)
 
 
 if __name__ == "__main__":

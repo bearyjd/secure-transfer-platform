@@ -25,54 +25,9 @@ _found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file
 lib = importlib.util.module_from_spec(_found)
 _found.loader.exec_module(lib)
 
-# What judges the loop: the playbooks and their scripts, make next-unit and all
-# it runs. A change to any of these after the tests author's commit stops it.
-JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.work")
-
-
 def stop(reason):
     lib.report("stop", reason, item="none", package="none", function="none", tests="none", attempt=0,
                reason=lib.one_line(reason))
-
-
-def compiled(root):
-    """The __pycache__ folders among what judges the loop. Python runs what it
-    finds there in place of a module's source, also for a script that writes no
-    such file, as scripts/unit-input.py does for the one it loads."""
-    found = []
-    for top in JUDGE:
-        for folder, folders, files in os.walk(root / top):
-            found += [os.path.relpath(os.path.join(folder, n), root)
-                      for n in (*folders, *files) if n == "__pycache__"]
-    return sorted(found)
-
-
-def tampered(root, task, spec_commit):
-    """Why the loop can no longer be trusted to judge, or None."""
-    now = lib.head(root)
-    if lib.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", spec_commit, now],
-               root).returncode != 0:
-        return f"the tests author's commit {spec_commit} is not in the history of HEAD"
-    shadow = lib.shadowing(root)
-    if shadow:
-        return shadow
-    caches = compiled(root)
-    if caches:
-        return f"compiled Python files among what judges the loop, to be deleted: {', '.join(caches)}"
-    request = lib.REQUEST.format(task)
-    authored = [p for _, p in lib.changed(root, lib.fork_point(root, spec_commit), spec_commit) if p != request]
-    if lib.UNIT_SPEC.format(task) not in authored:
-        return f"the tests author's commit does not add {lib.UNIT_SPEC.format(task)}"
-    guarded = [*authored, *JUDGE]
-    different = lib.names(lib.git(root, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
-                                  spec_commit, now, "--", *guarded))
-    if different:
-        return f"changed since the tests author's commit: {' '.join(different)}"
-    # Ignored files too: go builds them.
-    dirty = lib.uncommitted(root, guarded)
-    if dirty:
-        return f"uncommitted changes to files the loop depends on: {', '.join(dirty)}"
-    return None
 
 
 def unit_input(root):
@@ -105,7 +60,7 @@ def step():
     spec_commit = lib.env("PLAYBOOK_INPUT_SPEC_COMMIT", lib.COMMIT_ID)
     # Before anything that can stop: the record starts with the first attempt.
     attempts = lib.Attempts(root)
-    why = tampered(root, task, spec_commit)
+    why = lib.tampered(root, task, spec_commit)
     if why:
         return stop(why)
     path = lib.UNIT_SPEC.format(task)
@@ -130,7 +85,7 @@ def step():
     except lib.Refused as e:
         return stop(str(e))
     # The run of make next-unit ran the change's code, which may have written.
-    why = tampered(root, task, spec_commit)
+    why = lib.tampered(root, task, spec_commit)
     if why:
         return stop(why)
     if item is None:

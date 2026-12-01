@@ -1,10 +1,11 @@
-"""Shared by the scripts of the spec_tests, units and harness playbooks. A
-module, not a step.
+"""Shared by the scripts of the spec_tests, units, quality, gate, task and
+harness playbooks. A module, not a step.
 
 Every script reads its inputs from PLAYBOOK_* variables and ends with one report
 line (docs/spikes/factory.md). A script exits 0 only when it prints a report;
 Refused, raised when no judgement can be made, ends it with status 1.
 """
+import collections
 import json
 import os
 import pathlib
@@ -32,6 +33,12 @@ MAKE = ("make", "-r", "-f", "Makefile")
 # GNU make reads these before Makefile when no file is named, as in the
 # container, where the Makefile's own recipes run plain make.
 SHADOWS = ("GNUmakefile", "makefile")
+# What could make make run less than the recipes say (-n, -i, -t) or read
+# another makefile, if the caller's environment holds it.
+MAKE_VARIABLES = ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKEOVERRIDES", "MAKELEVEL")
+# What judges the unit loop: the playbooks and their scripts, make next-unit and
+# all it runs. A change to any of these after the tests author's commit stops it.
+JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.work")
 
 
 class Refused(Exception):
@@ -51,8 +58,8 @@ def one_line(text, limit=500):
     return "".join(c if c.isprintable() else " " for c in text)[:limit]
 
 
-def report(outcome, summary, **outputs):
-    print(json.dumps({"outcome": outcome, "summary": one_line(summary, 2000), "outputs": outputs}))
+def report(outcome, summary, summary_limit=2000, **outputs):
+    print(json.dumps({"outcome": outcome, "summary": one_line(summary, summary_limit), "outputs": outputs}))
 
 
 def main(step):
@@ -194,3 +201,70 @@ class Attempts:
         self.units.setdefault(unit, []).append(self.attempt)
         self.save()
         return number
+
+
+def make_env():
+    """The environment without what changes how make runs a recipe."""
+    return {k: v for k, v in os.environ.items() if k not in MAKE_VARIABLES}
+
+
+def stream(args, cwd):
+    """Run a command that judges the change, with make's variables taken out of
+    its environment. Its output is shown in the step's log, indented so that no
+    line of it reads as a report. Returns the status and the last lines that
+    are not empty, standard error among them."""
+    tail = collections.deque(maxlen=20)
+    with subprocess.Popen(args, cwd=cwd, env=make_env(), stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as child:
+        for raw in child.stdout:
+            line = raw.decode("utf-8", errors="replace").rstrip("\n")
+            print("  | " + line, flush=True)
+            if line:
+                tail.append(line)
+    return child.returncode, list(tail)
+
+
+def dirty(root):
+    """What is not committed, untracked files included; ignored files are not."""
+    return names(git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"))
+
+
+def compiled(root, judge):
+    """The __pycache__ folders among what judges. Python runs what it finds
+    there in place of a module's source, also for a script that writes no such
+    file, as scripts/unit-input.py does for the one it loads."""
+    found = []
+    for top in judge:
+        for folder, folders, files in os.walk(root / top):
+            found += [os.path.relpath(os.path.join(folder, n), root)
+                      for n in (*folders, *files) if n == "__pycache__"]
+    return sorted(found)
+
+
+def tampered(root, task, spec_commit, judge=JUDGE):
+    """Why the change can no longer be judged by what its tests author committed
+    and by the files under judge, or None."""
+    now = head(root)
+    if run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", spec_commit, now],
+           root).returncode != 0:
+        return f"the tests author's commit {spec_commit} is not in the history of HEAD"
+    shadow = shadowing(root)
+    if shadow:
+        return shadow
+    caches = compiled(root, judge)
+    if caches:
+        return f"compiled Python files among what judges the loop, to be deleted: {', '.join(caches)}"
+    request = REQUEST.format(task)
+    authored = [p for _, p in changed(root, fork_point(root, spec_commit), spec_commit) if p != request]
+    if UNIT_SPEC.format(task) not in authored:
+        return f"the tests author's commit does not add {UNIT_SPEC.format(task)}"
+    guarded = [*authored, *judge]
+    different = names(git(root, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+                          spec_commit, now, "--", *guarded))
+    if different:
+        return f"changed since the tests author's commit: {' '.join(different)}"
+    # Ignored files too: go builds them.
+    left = uncommitted(root, guarded)
+    if left:
+        return f"uncommitted changes to files the loop depends on: {', '.join(left)}"
+    return None

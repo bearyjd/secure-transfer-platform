@@ -1,0 +1,32 @@
+# T-230: the adversarial review as a block. Its verdict is an output, so that the
+# parent can route on it.
+title: Review a task's change
+description: >-
+  A read-only reviewer on another provider than the implementer looks for how
+  the change could pass the gate and still be wrong.
+hidden: true
+
+inputs:
+  task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+  commit: { type: string, required: true, description: "Full id of the commit the gate passed" }
+
+outputs:
+  verdict: { type: enum, values: [approved, changes_requested], value: "{{ steps.read.outputs.verdict }}" }
+  findings: { type: string, value: "{{ steps.read.outputs.findings }}" }
+
+steps:
+  - id: read
+    role:
+      name: reviewer
+      prompt: >-
+        Review the commits up to {{ inputs.commit }} on this branch for task
+        {{ inputs.task_id }} against origin/main. The gate has passed. Find how
+        this change could pass the gate and still be wrong. Report the output
+        verdict, approved or changes_requested, and the output findings (the
+        word none when you approve). If you cannot review all of it, the verdict
+        is changes_requested and the findings say why.
+    inputs: [task_id, commit]
+    outputs:
+      verdict: { type: enum, values: [approved, changes_requested] }
+      findings: { type: string }
+    timeout: 1h

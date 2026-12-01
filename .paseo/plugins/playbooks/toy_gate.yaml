@@ -1,0 +1,32 @@
+# T-230 toy of gate: the step is a script stub with the real step's id, outcomes
+# and outputs. Hidden, no agents.
+title: "Toy: run the gate"
+description: >-
+  T-230 toy. The stub gives the verdicts its input names, one for each attempt.
+  No gate runs.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  task_id: { type: string, default: toy-task }
+  verdicts: { type: string, default: "passed" }
+
+outputs:
+  verdict: { type: enum, values: [passed, rejected], value: "{{ steps.run.outputs.verdict }}" }
+  reason: { type: string, value: "{{ steps.run.outputs.reason }}" }
+  commit: { type: string, value: "{{ steps.run.outputs.commit }}" }
+
+steps:
+  - id: run
+    script: { run: toy-checks }
+    inputs: [verdicts]
+    outputs:
+      verdict: { type: enum, values: [passed, rejected] }
+      reason: { type: string }
+      commit: { type: string }
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: complete
+    timeout: 1m

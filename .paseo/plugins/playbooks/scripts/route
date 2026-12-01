@@ -1,0 +1,38 @@
+#!/usr/bin/env -S python3 -I
+"""Steps quality_verdict, gate_verdict and review_verdict of the task playbook:
+turn the verdict a block gave into the route to take. A playbook step cannot
+send the run back, so one of these follows each block that can send work back.
+
+Inputs: verdict, reason. Outcome passed for exactly passed or approved, rejected
+for exactly rejected or changes_requested, with the reason as the summary, which
+the plugin hands to the target of the goto as feedback. Anything else fails.
+"""
+import importlib.util
+import os
+import pathlib
+import re
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+ROUTES = {"passed": "passed", "approved": "passed", "rejected": "rejected", "changes_requested": "rejected"}
+VERDICT = re.compile("|".join(ROUTES))
+# Longer than other summaries: a reviewer's findings travel in it.
+MAX_FEEDBACK = 16000
+
+
+def step():
+    word = lib.env("PLAYBOOK_INPUT_VERDICT", VERDICT)
+    reason = os.environ.get("PLAYBOOK_INPUT_REASON", "")
+    lib.report(ROUTES[word], f"{word}: {reason}", summary_limit=MAX_FEEDBACK)
+
+
+if __name__ == "__main__":
+    lib.main(step)

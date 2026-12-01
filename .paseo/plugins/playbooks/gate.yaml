@@ -1,0 +1,30 @@
+# T-230: the gate as a block. The script decides, not an agent.
+title: Run the gate for a task
+description: >-
+  A script runs scripts/gate.sh against origin/main and gives the verdict passed
+  or rejected, with the commit it judged. Without a verdict the run fails.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+
+outputs:
+  verdict: { type: enum, values: [passed, rejected], value: "{{ steps.run.outputs.verdict }}" }
+  reason: { type: string, value: "{{ steps.run.outputs.reason }}" }
+  commit: { type: string, value: "{{ steps.run.outputs.commit }}" }
+
+steps:
+  - id: run
+    script: { run: gate }
+    inputs: [task_id]
+    outputs:
+      verdict: { type: enum, values: [passed, rejected] }
+      reason: { type: string }
+      commit: { type: string }
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: complete
+    timeout: 1h
