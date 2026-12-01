@@ -5,9 +5,10 @@ playbooks of the checkout with the paseo-playbooks plugin's own loader.
     python3 -I .paseo/plugins/playbooks/scripts/validate-playbooks
 
 Each run fetches the plugin at the commit validate/pin.json names and installs
-the packages of validate/package-lock.json (both use the network) in a
-temporary directory, so nothing kept from an earlier run takes part. Reports
-passed, or fails: also when anything could not be fetched or run.
+the packages of validate/package-lock.json (both use the network) in a new
+temporary directory, which also holds npm's cache: no copy of the plugin or of a
+package kept from an earlier run is used. Reports passed, or fails: also when
+anything could not be fetched or run.
 """
 import importlib.util
 import json
@@ -113,7 +114,10 @@ def step():
         fetch(pin, work / "plugin")
         for name in ("package.json", "package-lock.json"):
             shutil.copyfile(VALIDATOR / name, work / name)
-        command(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], work)
+        # A cache of its own, over any the caller's settings name. With no record
+        # of an earlier check there, npm would also ask for a newer npm.
+        command(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier",
+                 "--cache", str(work / "npm-cache")], work)
         files = playbook_files(root)
         out = subprocess.run(["node", str(VALIDATOR / "validate.mjs"), str(work / "plugin"), str(root), str(work)],
                              cwd=work, env=environment(), capture_output=True)

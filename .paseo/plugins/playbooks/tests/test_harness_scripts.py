@@ -144,8 +144,13 @@ class ValidatePlaybooks(Repo):
                       report["summary"])
         self.assertIn(self.commit[:12], report["summary"])
         npm, node = self.calls()
-        self.assertEqual([npm["program"], npm["args"]], ["npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]])
         work = npm["cwd"]
+        self.assertEqual(pathlib.Path(work).parent, self.temporary)
+        # npm's cache is in the work directory: the caller's, which a flag also
+        # overrides when the environment names one, supplies no package.
+        self.assertEqual([npm["program"], npm["args"]], ["npm", [
+            "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier",
+            "--cache", f"{work}/npm-cache"]])
         self.assertEqual(node["args"], [str(self.folder / "validate/validate.mjs"), f"{work}/plugin",
                                         str(self.repo), work])
         self.assertEqual(node["copied"], ["package-lock.json", "package.json", "plugin"])
