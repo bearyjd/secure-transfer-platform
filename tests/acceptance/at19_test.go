@@ -71,12 +71,12 @@ func ineligibleAndRefused(t testing.TB, prog judge.Program) {
 	b.sends("a package for LOW recipients alone", b.high, beside)
 	b.nothing("the run after: a package for LOW recipients alone", promoted{ineligible: []outboxPack{only}})
 	b.accepted("after a package for LOW recipients alone", promoted{ineligible: []outboxPack{only}})
-	b.remove(only.name())
+	b.takeFromOutbox(only.name())
 
 	// A HIGH package, with a LOW receipt that names it, planted in the outbox.
 	secret := b.pack("promotion planted HIGH", high, 300)
 	planted := b.entry(secret)
-	b.refused("a HIGH package with a LOW receipt naming it", planted.name(), secret.bytes, planted.receipt,
+	b.refusesEntry("a HIGH package with a LOW receipt naming it", planted.name(), secret.bytes, planted.receipt,
 		"BUNDLE_MISMATCH")
 
 	for _, c := range []struct {
@@ -116,7 +116,7 @@ func ineligibleAndRefused(t testing.TB, prog judge.Program) {
 	} {
 		e := b.entry(b.lowPack(c.label))
 		name, pkg, receipt := c.spoil(e)
-		b.refused(c.label, name, pkg, receipt, c.code)
+		b.refusesEntry(c.label, name, pkg, receipt, c.code)
 		// The repaired entry is then sent.
 		b.add(e)
 		label := c.label + ", then repaired"
@@ -126,16 +126,16 @@ func ineligibleAndRefused(t testing.TB, prog judge.Program) {
 	}
 }
 
-// refused puts an entry that must be refused beside a good one, runs twice,
+// refusesEntry puts an entry that must be refused beside a good one, runs twice,
 // takes it away again and shows the good case.
-func (b *promotionBench) refused(label, name string, pkg, receipt []byte, code string) {
+func (b *promotionBench) refusesEntry(label, name string, pkg, receipt []byte, code string) {
 	b.t.Helper()
 	b.put(name, pkg, receipt)
 	no := promoted{refused: []quarantine{{name, code}}}
 	b.run(label, b.high, no)
 	b.sends(label+": a refused entry is not sent", b.high)
 	b.accepted(label+": with the refused entry there", no)
-	b.remove(name)
+	b.takeFromOutbox(name)
 	b.nothing(label + ": the run after the entry has gone")
 }
 
@@ -168,12 +168,12 @@ func lostAnswers(t testing.TB, prog judge.Program) {
 		{"queued, then its package changed", "INCONSISTENT", e.p.corrupted(2).bytes, e.receipt},
 		{"queued, then its receipt changed", "BAD_SIGNATURE", e.p.bytes, changed(e.receipt, -1)},
 	} {
-		b.remove(e.name())
+		b.takeFromOutbox(e.name())
 		b.put(e.name(), c.pkg, c.receipt)
 		b.run(c.label, b.high, promoted{refused: []quarantine{{e.name(), c.code}}})
 		b.sends(c.label, b.high)
 	}
-	b.remove(e.name())
+	b.takeFromOutbox(e.name())
 	b.nothing("queued, then its entry gone")
 	b.add(e)
 	b.high.behave(drops)
@@ -354,8 +354,8 @@ func throughReceivers(t testing.TB, prog, receiver judge.Program) {
 	lowDrop := newDropBench(t, receiver, w, ca, false)
 	highDrop := newDropBench(t, receiver, w, ca, true)
 	highDrop.promoter = lowDrop.promoter
-	lowDrop.start("through receivers: LOW-DROP starts")
-	highDrop.start("through receivers: HIGH-DROP starts")
+	lowDrop.startServing("through receivers: LOW-DROP starts")
+	highDrop.startServing("through receivers: HIGH-DROP starts")
 
 	b := &promotionBench{netBench: newNetBench(t, prog), world: w, now: testTime, ca: ca,
 		records: map[string][]byte{}, client: lowDrop.promoter}
