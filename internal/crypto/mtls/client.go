@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+// errSwitched reports a server that answered 101 Switching Protocols.
+var errSwitched = errors.New("the server switched protocols")
+
 // connectTimeout bounds opening a connection and its handshake. A request's
 // context bounds the whole exchange.
 const connectTimeout = 30 * time.Second
@@ -231,16 +234,23 @@ func (c *Client) URL() string {
 	return c.url
 }
 
-// Do sends one request and returns the server's answer, whatever its status: a
-// redirect is returned, not followed. The caller closes the answer's body, and
-// bounds how much of it it reads. The request's context bounds the exchange.
+// Do sends one request and returns the server's answer, whatever its status
+// but 101: a redirect is returned, not followed. The caller closes the answer's
+// body, and bounds how much of it it reads. The request's context bounds the
+// exchange.
+//
+// A 101 answer (Switching Protocols) is never returned, also to a request that
+// asked for no switch: Do closes the connection and returns an error that matches
+// neither ErrPeerUntrusted nor ErrRequest, since the request was sent.
 //
 // The request must be for this client's server, its target on the wire must be
 // a path with a query if any (the origin-form of RFC 9112), and a body must come
 // with its length (http.NewRequestWithContext sets it for bytes and strings).
 // Its header holds no Host, Transfer-Encoding, Content-Length or Trailer field
-// in any capitals: the transport writes those from the request's own fields.
-// Otherwise the error is ErrRequest and no connection is opened.
+// in any capitals: the transport writes those from the request's own fields. It
+// asks for no other protocol and no tunnel: it has no Upgrade field, no
+// "upgrade" in a Connection field, and its method is not CONNECT. Otherwise the
+// error is ErrRequest and no connection is opened.
 //
 // An error that matches ErrPeerUntrusted means that nothing of the request was
 // sent. After any other error, the server may or may not have received it.
@@ -254,6 +264,12 @@ func (c *Client) Do(request *http.Request) (*http.Response, error) {
 	response, err := c.transport.RoundTrip(request)
 	if err != nil {
 		return nil, fmt.Errorf("mtls: request to %s: %w", c.url, err)
+	}
+	// With the upgrade fields, the answer's body is the connection itself,
+	// which the request's context no longer bounds.
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		_ = response.Body.Close() // the switch is the error to report
+		return nil, fmt.Errorf("mtls: request to %s: %w", c.url, errSwitched)
 	}
 	return response, nil
 }
@@ -272,17 +288,30 @@ func (c *Client) accepts(request *http.Request) error {
 		return fmt.Errorf("the Host field names another server: %w", ErrRequest)
 	case len(request.TransferEncoding) != 0 || len(request.Trailer) != 0:
 		return fmt.Errorf("transfer encoding or trailer: %w", ErrRequest)
+	case strings.EqualFold(request.Method, http.MethodConnect):
+		return fmt.Errorf("a request for a tunnel: %w", ErrRequest)
 	case !originForm(request.URL.RequestURI()):
 		return fmt.Errorf("request target is not a path with an optional query: %w", ErrRequest)
 	case request.Body != nil && request.Body != http.NoBody && request.ContentLength <= 0:
 		return fmt.Errorf("body of unknown length: %w", ErrRequest)
 	}
-	for name := range request.Header {
-		if isOneOf(name, "Host", "Transfer-Encoding", "Content-Length", "Trailer") {
+	for name, values := range request.Header {
+		switch {
+		case isOneOf(name, "Host", "Transfer-Encoding", "Content-Length", "Trailer"):
 			return fmt.Errorf("a header field that the transport writes itself: %w", ErrRequest)
+		case isOneOf(name, "Upgrade"), isOneOf(name, "Connection") && slices.ContainsFunc(values, asksUpgrade):
+			return fmt.Errorf("a request to switch protocols: %w", ErrRequest)
 		}
 	}
 	return nil
+}
+
+// asksUpgrade reports whether a Connection field's value lists the option
+// "upgrade", in any capitals.
+func asksUpgrade(value string) bool {
+	return slices.ContainsFunc(strings.Split(value, ","), func(option string) bool {
+		return strings.EqualFold(strings.TrimSpace(option), "upgrade")
+	})
 }
 
 // originForm reports whether a request target, as it goes on the wire, begins
