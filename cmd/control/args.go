@@ -113,6 +113,47 @@ func parseLabel(args []string) (labelArgs, error) {
 	}, nil
 }
 
+// syncArgs are the flags of sync. highDrop is as written: reading the URL is
+// part of sync's checks.
+type syncArgs struct {
+	appliance, state, highDrop                  string
+	serverCA, serverCert, clientCert, clientKey string
+}
+
+func parseSync(args []string) (syncArgs, error) {
+	values, err := parseFlags(args, flagSet{
+		paths: []string{
+			"--appliance", "--state", "--server-ca", "--server-cert", "--client-cert", "--client-key",
+		},
+		required: []string{"--high-drop"},
+	})
+	if err != nil {
+		return syncArgs{}, err
+	}
+	return syncArgs{
+		appliance:  values["--appliance"],
+		state:      values["--state"],
+		highDrop:   values["--high-drop"],
+		serverCA:   values["--server-ca"],
+		serverCert: values["--server-cert"],
+		clientCert: values["--client-cert"],
+		clientKey:  values["--client-key"],
+	}, nil
+}
+
+// statusArgs are the flags of status.
+type statusArgs struct {
+	appliance, state string
+}
+
+func parseStatus(args []string) (statusArgs, error) {
+	values, err := parseFlags(args, flagSet{paths: []string{"--appliance", "--state"}})
+	if err != nil {
+		return statusArgs{}, err
+	}
+	return statusArgs{appliance: values["--appliance"], state: values["--state"]}, nil
+}
+
 // parseNow reads --now: nil where it is not given, and a usage error where it
 // is not a time of the contract in plain decimal.
 func parseNow(values map[string]string) (*time.Time, error) {
