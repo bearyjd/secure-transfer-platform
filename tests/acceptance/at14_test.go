@@ -37,14 +37,14 @@ func at14(t testing.TB, prog judge.Program) {
 
 // under is another good package of the drop's route under the id of p.
 func (b *dropBench) under(seed string, p pack) pack {
-	return b.parcel(seed, func(m *records.Manifest) { m.TransferID = p.manifest.TransferID })
+	return b.routePackage(seed, func(m *records.Manifest) { m.TransferID = p.manifest.TransferID })
 }
 
 // conflicts: other bytes under a collected id.
 func conflicts(b *dropBench) {
 	b.t.Helper()
 	n := b.name()
-	first := b.parcel("the first under its id")
+	first := b.routePackage("the first under its id")
 	b.collects(n+": the accepted case", first)
 	second := b.under("the second under that id", first)
 	b.quarantines(n+": a second package under a collected id", second, "CONFLICT")
@@ -70,7 +70,7 @@ func conflictsAtOnce(b *dropBench) {
 	n := b.name()
 	for i := range rounds {
 		label := n + ": two packages under a new id at once, round " + decimal(uint64(i+1))
-		one := b.parcel("at once " + decimal(uint64(i)))
+		one := b.routePackage("at once " + decimal(uint64(i)))
 		two := b.under("at once, the other "+decimal(uint64(i)), one)
 		winner, loser := b.together(label, one, two)
 		won, lost := one, two
@@ -98,11 +98,11 @@ func manifestsRefused(b *dropBench) {
 		p           pack
 	}
 	cases := []refusal{
-		{"a manifest with a changed signature", "BAD_SIGNATURE", b.parcel("signature").forged()},
+		{"a manifest with a changed signature", "BAD_SIGNATURE", b.routePackage("signature").forged()},
 		{"a manifest signed by a key that is not trusted", "UNTRUSTED_KEY",
 			signedPack(stranger, n+" untrusted", b.route, 300)},
 		{"a manifest whose source is not the key's appliance", "ISSUER_MISMATCH",
-			b.parcel("issuer", func(m *records.Manifest) { m.Source = otherSource })},
+			b.routePackage("issuer", func(m *records.Manifest) { m.Source = otherSource })},
 		{"a HIGH manifest with a LOW recipient", "INCONSISTENT",
 			b.pack(n+" high with low", high, 300, func(m *records.Manifest) { m.Recipients = []string{high, low} })},
 	}
@@ -117,8 +117,8 @@ func manifestsRefused(b *dropBench) {
 	}
 	for _, c := range cases {
 		label := n + ": " + c.label
-		b.refuses(label, c.p.bytes, 422, c.code)
-		b.refuses(label+", again", c.p.bytes, 422, c.code)
+		b.refusesBody(label, c.p.bytes, 422, c.code)
+		b.refusesBody(label+", again", c.p.bytes, 422, c.code)
 		b.goodUnder(label, c.p, 300)
 	}
 }
@@ -143,8 +143,8 @@ func routesRefused(b *dropBench) {
 	}
 	for i, p := range cases {
 		label := n + ": a good " + other + " package, case " + decimal(uint64(i+1))
-		b.refuses(label, p.bytes, 422, "WRONG_ROUTE")
-		b.refuses(label+", again", p.bytes, 422, "WRONG_ROUTE")
+		b.refusesBody(label, p.bytes, 422, "WRONG_ROUTE")
+		b.refusesBody(label+", again", p.bytes, 422, "WRONG_ROUTE")
 		b.goodUnder(label, p, 300)
 	}
 }
@@ -167,7 +167,7 @@ func mismatchesRefused(b *dropBench) {
 		{n + ": a package of the other route whose ciphertext does not match", wrongRoute},
 		{n + ": a package over the limit whose ciphertext does not match", over},
 	} {
-		b.refuses(c.label, c.p.bytes, 422, "INCONSISTENT")
+		b.refusesBody(c.label, c.p.bytes, 422, "INCONSISTENT")
 		b.goodUnder(c.label, c.p, 300)
 	}
 }
@@ -177,17 +177,17 @@ func mismatchesRefused(b *dropBench) {
 func refusedAfterCollected(b *dropBench) {
 	b.t.Helper()
 	n := b.name()
-	p := b.parcel("collected, then others under its id")
+	p := b.routePackage("collected, then others under its id")
 	b.collects(n+": the accepted case", p)
 	forged := b.under("forged under a collected id", p).forged()
-	b.refuses(n+": a changed signature under a collected id", forged.bytes, 422, "BAD_SIGNATURE")
+	b.refusesBody(n+": a changed signature under a collected id", forged.bytes, 422, "BAD_SIGNATURE")
 	other := low
 	if !b.high {
 		other = high
 	}
 	elsewhere := b.pack(n+" other route under a collected id", other, 300,
 		func(m *records.Manifest) { m.TransferID = p.manifest.TransferID })
-	b.refuses(n+": another route under a collected id", elsewhere.bytes, 422, "WRONG_ROUTE")
+	b.refusesBody(n+": another route under a collected id", elsewhere.bytes, 422, "WRONG_ROUTE")
 	b.duplicate(n+": the collected package again", p)
 	b.good(n + ": after the refusals under a collected id")
 }
@@ -197,7 +197,7 @@ func noAnswer(t testing.TB, label string, response netkit.Response, err error) {
 	t.Helper()
 	switch {
 	case err == nil:
-		t.Fatalf("%s: no HTTP answer may be given, but the answer is %v", label, response)
+		t.Fatalf("%s: no HTTP answer may be given, but the answer is %v", label, response.Describe())
 	case !errors.Is(err, netkit.ErrNoAnswer):
 		t.Fatalf("%s: no HTTP answer may be given: %v", label, err)
 	}
@@ -209,10 +209,10 @@ func whoMayConnect(b *dropBench) {
 	t := b.t
 	t.Helper()
 	n := b.name()
-	x := b.parcel("collected before the strangers")
+	x := b.routePackage("collected before the strangers")
 	b.collects(n+": the accepted case", x)
 	second := b.under("a stranger's second package", x)
-	fresh := b.parcel("a stranger's new package")
+	fresh := b.routePackage("a stranger's new package")
 	stranger := b.ca.Client(t, "gateway")
 	for _, request := range []struct {
 		label, method, path, kind string
@@ -270,14 +270,14 @@ func roleCertificates(t testing.TB, prog judge.Program) {
 			label := n + ": " + c.label
 			good, goodFile, goodNow := b.gateway, b.gatewayFile, b.now
 			b.gateway, b.gatewayFile, b.now = c.identity, b.file("bad-gateway.pem", c.identity.PEM), c.now
-			b.start(label + ": the receiver starts")
-			p := b.parcel(c.label)
+			b.startServing(label + ": the receiver starts")
+			p := b.routePackage(c.label)
 			response, err := b.asGateway(p.bytes)
 			noAnswer(t, label, response, err)
 			b.unchanged(label + ": no receipt")
 			b.stop(label)
 			b.gateway, b.gatewayFile, b.now = good, goodFile, goodNow+100
-			b.start(label + ": started again with a good certificate")
+			b.startServing(label + ": started again with a good certificate")
 			b.collects(label+": the package, then", p)
 			b.stop(label)
 		}
