@@ -8,10 +8,19 @@
 //
 //   - TLS 1.3 only, and HTTP/1.1 only.
 //   - The peer's certificate chains to the one configured certificate
-//     authority, is current by the system clock, carries the usage of its side
-//     where it names usages, and is byte for byte a configured certificate. A
-//     server's certificate is also valid for the host in the URL, and names the
-//     drop the client was made for (DropName).
+//     authority, is current by the system clock, states the extended key usage
+//     of its side (server or client authentication; a certificate that names no
+//     usage, or any purpose alone, does not), and is byte for byte a configured
+//     certificate. A server's certificate is also valid for the host in the URL,
+//     and names the drop the client was made for (DropName).
+//   - An authority need not state a usage. One that has an extended key usage
+//     extension, an empty one included, must list in it the usage of the peer's
+//     side or any purpose: a chain through authorities that all do is required.
+//   - A certificate may be both the authority and the peer's only where it
+//     signed itself.
+//   - A client sends a request only to a server that asked for its certificate,
+//     and a server answers one only to a client that showed a role certificate.
+//   - A server starts only with a certificate that names its own drop alone.
 //   - No session is resumed, and a resumed one is refused, so that every
 //     connection passes every check.
 //
@@ -21,7 +30,9 @@
 //     which is open. There is no revocation here: a certificate stops being
 //     accepted when it is no longer configured.
 //   - A configured certificate's issuer, host and validity are not judged when
-//     it is loaded, only at each connection.
+//     it is loaded, only at each connection. Judged when it is loaded are that a
+//     configured authority is a certificate authority's certificate, and that a
+//     server's own certificate names its drop.
 //   - What a role may ask, how large a request or an answer may be, and what
 //     an answer means belong to the programs. An answer says what an
 //     authenticated peer replied; it is no receipt.
@@ -36,11 +47,13 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	stpcrypto "github.com/bearyjd/secure-transfer-platform/internal/crypto"
 )
@@ -51,10 +64,13 @@ var (
 	// file or a set of roles that is not in its form.
 	ErrConfig = errors.New("invalid TLS configuration")
 	// ErrPeerUntrusted reports a server whose certificate is not the pinned
-	// one, does not chain to the configured authority, is not valid for the
-	// URL's host, is not current, or does not name the client's drop alone.
+	// one, does not chain to the configured authority through authorities that
+	// allow server authentication, is not valid for the URL's host, is not
+	// current, does not state the server authentication usage, or does not name
+	// the client's drop alone.
 	// Nothing of the request was sent. A server that fails in any other way, one
-	// that offers only an older TLS among them, does not match it.
+	// that offers only an older TLS or asks for no client certificate among them,
+	// does not match it.
 	ErrPeerUntrusted = errors.New("peer certificate is not trusted")
 	// ErrRequest reports a request that a Client does not send, such as one
 	// for another server. No connection was opened for it.
@@ -110,6 +126,43 @@ func loadCertificate(data []byte) (*x509.Certificate, error) {
 	return certificate, nil
 }
 
+// The key usage extension (RFC 5280, section 4.2.1.3) and the extended key
+// usage extension (section 4.2.1.12).
+var (
+	keyUsageExtension         = asn1.ObjectIdentifier{2, 5, 29, 15}
+	extendedKeyUsageExtension = asn1.ObjectIdentifier{2, 5, 29, 37}
+)
+
+// has reports whether a certificate has an extension, whatever it holds.
+func has(certificate *x509.Certificate, extension asn1.ObjectIdentifier) bool {
+	return slices.ContainsFunc(certificate.Extensions, func(e pkix.Extension) bool {
+		return e.Id.Equal(extension)
+	})
+}
+
+// loadAuthority reads the certificate file of an authority. The certificate
+// says by its basic constraints that it is a certificate authority's, and a key
+// usage extension, if it has one, includes certificate signing. The library asks
+// neither of a certificate that it finds among its roots, so a leaf configured
+// as its own authority would be trusted with no issuer at all. A self-signed
+// authority may still be the certificate that is pinned (see unsigned).
+func loadAuthority(data []byte) (*x509.Certificate, error) {
+	certificate, err := loadCertificate(data)
+	if err != nil {
+		return nil, err
+	}
+	// The library gives the same usages, none, for an extension that names no
+	// usage and for no extension, and restricts neither.
+	hasKeyUsage := has(certificate, keyUsageExtension)
+	switch {
+	case !certificate.BasicConstraintsValid || !certificate.IsCA:
+		return nil, fmt.Errorf("not the certificate of a certificate authority: %w", ErrConfig)
+	case hasKeyUsage && certificate.KeyUsage&x509.KeyUsageCertSign == 0:
+		return nil, fmt.Errorf("the authority's key usage does not sign certificates: %w", ErrConfig)
+	}
+	return certificate, nil
+}
+
 // loadIdentity reads a certificate file and the file of its key: one PRIVATE
 // KEY block (PKCS#8) whose public half is the certificate's.
 func loadIdentity(certificateFile, keyFile []byte) (tls.Certificate, error) {
@@ -152,6 +205,13 @@ func samePublicKey(a, b crypto.PublicKey) bool {
 	return ok && key.Equal(b)
 }
 
+// sameKey reports whether two certificates are for one public key, as read or as
+// encoded.
+func sameKey(a, b *x509.Certificate) bool {
+	return samePublicKey(a.PublicKey, b.PublicKey) ||
+		bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo)
+}
+
 // pool returns a pool of the one given authority. The system's roots are never
 // used.
 func pool(authority *x509.Certificate) *x509.CertPool {
@@ -161,10 +221,56 @@ func pool(authority *x509.Certificate) *x509.CertPool {
 }
 
 // checked reports whether a connection is one on which this handshake verified
-// the peer's certificate: TLS 1.3, not resumed, and chained.
-func checked(state tls.ConnectionState) bool {
+// the peer's certificate for usage, that of the peer's side: TLS 1.3, not
+// resumed, and chained to the authority by chains that all show an issuer's
+// signature, at least one of them through authorities that all allow the usage.
+func checked(state tls.ConnectionState, usage x509.ExtKeyUsage) bool {
 	return state.Version == tls.VersionTLS13 && !state.DidResume &&
-		len(state.PeerCertificates) > 0 && len(state.VerifiedChains) > 0
+		len(state.PeerCertificates) > 0 &&
+		!slices.ContainsFunc(state.VerifiedChains, unsigned) &&
+		slices.ContainsFunc(state.VerifiedChains, func(chain []*x509.Certificate) bool {
+			return allows(chain, usage)
+		})
+}
+
+// allows reports whether every authority of a chain, which is each certificate
+// after the first, allows a usage: it has no extended key usage extension, or
+// one that lists the usage or any purpose. The library gives the same usages,
+// none, for an extension that lists nothing and for no extension, and restricts
+// neither. In a chain of one certificate, that certificate is the peer's own,
+// which has to state the usage (see states).
+func allows(chain []*x509.Certificate, usage x509.ExtKeyUsage) bool {
+	return len(chain) > 0 && !slices.ContainsFunc(chain[1:], func(authority *x509.Certificate) bool {
+		return has(authority, extendedKeyUsageExtension) &&
+			!states(authority, usage) && !states(authority, x509.ExtKeyUsageAny)
+	})
+}
+
+// unsigned reports whether a chain shows no issuer's signature. For a
+// certificate that it finds among its roots, the library gives a chain of that
+// certificate alone and checks no signature. Such a chain counts only for a
+// certificate that signed itself: its issuer is its subject, byte for byte, and
+// its signature verifies under its own key, as a certificate authority's.
+func unsigned(chain []*x509.Certificate) bool {
+	switch len(chain) {
+	case 0:
+		return true
+	case 1:
+		only := chain[0]
+		return !bytes.Equal(only.RawIssuer, only.RawSubject) || only.CheckSignatureFrom(only) != nil
+	default:
+		return false
+	}
+}
+
+// states reports whether a certificate's extended key usage extension lists a
+// usage. It is asked of the certificate that a peer shows as its own, for the
+// usage of the peer's side. The library also accepts one that names no usage at
+// all, and one for any purpose; of a peer's own certificate neither counts, nor
+// does any purpose beside the other side's. A certificate may state further
+// usages.
+func states(certificate *x509.Certificate, usage x509.ExtKeyUsage) bool {
+	return slices.Contains(certificate.ExtKeyUsage, usage)
 }
 
 // http1Only returns the protocols of both ends: HTTP/1.1 and no other.
