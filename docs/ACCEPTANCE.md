@@ -205,10 +205,17 @@ One pass over everything in `tests/acceptance/` other than the `Test_AT_NN`
 functions, with the race detector, in the pinned image, takes **at most 60
 seconds** on average **(provisional)**.
 
-`make verify-repeat` enforces it for changed acceptance packages: it compiles
-the test packages, then fails if `REPEAT` (20) passes take more than
-`REPEAT` × `SELFTEST_PASS_SECONDS` (60) seconds. Separately, `go test` itself
-is allowed 10 minutes a pass, as in `verify-acceptance`.
+`make verify-repeat` enforces it when a change touches a Go file in a directory
+under `tests/acceptance/` that it leaves in place: it compiles the test
+packages, then runs those of all of `tests/acceptance/...`, changed or not, and
+fails if `REPEAT` (20) passes take more than `REPEAT` × `SELFTEST_PASS_SECONDS`
+(60) seconds. All are timed because a change to a helper or a fake can slow
+self-tests in a package it does not touch. The time is the wall time of one
+`go test` over those packages, which may run packages side by side. A change
+that touches no such file is not measured, whatever it does to their speed: one
+to `clapet/`, which self-tests build and run, or to a file under
+`tests/acceptance/` that is not Go source. Separately, `go test` itself is
+allowed 10 minutes a pass, as in `verify-acceptance`.
 
 The basis is a measurement of stand-in self-tests, since none exist yet: 49
 fake programs built with `-race`, 490 runs of them, and 14 starts of
@@ -363,12 +370,25 @@ Checks, in order:
 | 1 | `--max-package-size` is present and valid | `CONFIG_INVALID` |
 | 2 | `--route` is exactly `HIGH` or `LOW` | `BAD_ROUTE` |
 | 3 | `--transfer-id` is a transfer id | `BAD_TRANSFER_ID` |
-| 4 | The route's flow directory, `<spool>/route-high` for HIGH and `<spool>/route-low` for LOW, exists and is itself a directory. A symbolic link there is not, whatever it points to | `FLOW_UNAVAILABLE` |
+| 4 | The route's flow directory, `<spool>/route-high` for HIGH and `<spool>/route-low` for LOW, exists and is itself a directory. A symbolic link there is not, whatever it points to. The two flows are apart (below) | `FLOW_UNAVAILABLE` |
 | 5 | The flow directory holds no entry named `<id>.pkg`, of any type | `ALREADY_PENDING` |
 | 6 | `--package` names an entry that is itself a regular file, not a link | `NOT_REGULAR` |
 | 7 | The file is not empty | `PACKAGE_EMPTY` |
 | 8 | The file is not over the configured limit | `PACKAGE_OVER_LIMIT` |
 | 9 | The file's length is exactly `--size` | `SIZE_MISMATCH` |
+
+**The two flows are apart** **(provisional)** when both of these hold:
+
+- The other route's name in the spool does not lead to the flow directory of the
+  route asked for, nor to that directory's `sent/` or `rejected/`.
+- Neither the other route's name, nor that `sent/` or `rejected/`, is a symbolic
+  link that cannot be followed.
+
+A name that holds nothing is not a link and passes. With `route-low` a link to
+`route-high/sent`, for example, a HIGH package moved to `sent/` would be sent
+again by the LOW flow, so a HIGH `submit` is refused. Looking at where a name
+leads opens, lists and changes nothing, and is not touching the other flow
+directory.
 
 `--size` is the length the caller says the package has, in plain decimal.
 Anything else is a usage error. A missing or unreadable package file is a
@@ -397,7 +417,8 @@ this program depends on it.
 
 ### 4.3 `status`
 
-Steps 2 to 4 of `submit` apply, with their codes. Then the first row that
+Steps 2 to 4 of `submit` apply, with their codes, except that `status` does not
+require the two flows to be apart **(provisional)**. Then the first row that
 holds for the route's flow directory gives the status:
 
 | `status` | Holds when |
@@ -424,9 +445,17 @@ line, and nothing is read from the spool or moved.
 | 2 | `--spool` is an existing directory | `SPOOL_UNAVAILABLE` |
 | 3 | `--dest` is an existing directory | `DEST_UNAVAILABLE` |
 | 4 | `--quarantine` is an existing directory | `QUARANTINE_UNAVAILABLE` |
+| 5 | The destination is not the spool, does not hold it and does not lie in it **(provisional)** | `DEST_UNAVAILABLE` |
+| 6 | The quarantine directory is not the spool or the destination, holds neither and lies in neither **(provisional)** | `QUARANTINE_UNAVAILABLE` |
 
-Tests pass three different directories on one file system, none inside
-another.
+Steps 5 and 6 compare directories, not path text: links are followed, two names
+are one directory if they have the same file identity (device and file number),
+and a directory holds another if it is one of the directories above it. Without
+step 5, a spool given as its own destination would make every package a
+duplicate of itself, and the only copy would be removed.
+
+Tests that expect a run to go past these steps put the three directories on one
+file system.
 
 Then the adapter takes every entry directly in the spool, in ascending byte
 order of name. An entry whose name starts with `.` (which includes
@@ -453,7 +482,7 @@ outcome that holds:
 An entry leaves the spool only once it is in the destination or the
 quarantine directory, or as a duplicate.
 
-When steps 1 to 4 pass, the line has exactly these members, each an array
+When steps 1 to 6 pass, the line has exactly these members, each an array
 that is present even when empty, sorted by `name` in ascending byte order:
 
 | Member | Each element has exactly |
@@ -513,6 +542,17 @@ that does not is not evidence (CDS-INTEGRATION.md). Their self-tests run it too
 - A send held back past the later run, fired by a timer, or made only in
   service mode is not caught.
 - AT-01 is shown without a QR symbol.
+- The requirement that the two flows be apart (section 4.2) is judged on what
+  the adapter sees when it looks. It does not cover a change made later (also
+  while a package waits in the flow), a mount that only the CDS has, or a name
+  changed after `clapet-sim` opened its flow directories, which it keeps open.
+  Keeping the flows apart remains the deployment's to guarantee. `status` makes
+  no such check, so in a spool where directories are shared, `CDS_SUBMITTED`
+  does not say which route took a package. The table in section 4.6 has no case
+  for this requirement.
+- A nesting of the `receive` directories made only by a mount below one of them
+  need not be found (section 4.4), and the table in section 4.6 has no case for
+  overlapping directories.
 - Self-tests show what a test catches only for the fakes they have. A fake can
   share its test's mistake, so check programs and test hooks need review.
 - No coverage or mutation score comes from these tests (D-28, D-29).
