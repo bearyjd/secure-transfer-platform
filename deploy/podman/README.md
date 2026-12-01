@@ -30,7 +30,8 @@ $A init  --root $ROOT --name stp-dev1
 ```
 
 `init` makes two networks, new signing keys with `transferctl dev init`, new
-certificates, one configuration directory for each role and the data
+certificates, one configuration directory for each role (CONTROL and SOURCE have
+several, one for each set of files their commands read) and the data
 directories. It overwrites nothing. The recipient private keys are not kept, so
 nothing packaged by this appliance can be decrypted. The certificates are valid
 for 30 days; there is no renewal, and after that every connection is refused.
@@ -76,14 +77,24 @@ new privileges, no published port, and as one unprivileged user.
 | Container | Network | Directories (`ro`: read only) |
 | --- | --- | --- |
 | `clapet` | none | `data/cds-ingress`, `data/high-side/spool`, `data/low-side/spool` |
-| `source` | none | `config/source` ro, `data/source-state`, `data/cds-ingress`, `data/ingest` ro, `data/source-inbox` ro |
-| `control` | none | `config/control` ro, `data/control-state`, `data/control-exchange` |
-| `control-sync` | high | `config/control` ro, `data/control-state` |
+| `source send` | none | `config/source-send` ro, `data/source-state`, `data/cds-ingress`, `data/ingest` ro, `data/source-inbox` ro |
+| `source retry` | none | `config/source-retry` ro, `data/source-state`, `data/cds-ingress`, `data/source-inbox` ro |
+| `source status` | none | `config/source` ro, `data/source-state`, `data/cds-ingress` |
+| `control issue` | none | `config/control-issue` ro, `data/control-state`, `data/control-exchange` |
+| `control label` | none | `config/control` ro, `data/control-state`, `data/control-exchange` |
+| `control status` | none | `config/control` ro, `data/control-state` |
+| `control-sync` | high | `config/control-sync` ro, `data/control-state` |
 | `gateway-high` | high | `config/gateway-high` ro, `data/high-side` |
 | `gateway-low` | low | `config/gateway-low` ro, `data/low-side` |
 | `drop-high` | high, fixed address | `config/drop-high` ro, `data/drop-high` |
 | `drop-low` | low, fixed address | `config/drop-low` ro, `data/drop-low` |
 | `promotion` | high | `config/promotion` ro, `data/drop-low/outbox` ro, `data/promotion` |
+
+Of CONTROL's and SOURCE's files, a signing seed is in `config/control-issue` and
+`config/source-send` alone, and CONTROL's TLS key at HIGH-DROP in
+`config/control-sync` alone. A role's directory holds only what its command
+reads. `init` has `transferctl` check each role's appliance file, seed and
+policy, and mounts those files only, no TLS key.
 
 `high` and `low` are two podman `--internal` networks without name resolution.
 A gateway and its spool share one mount because it moves packages by renaming.
