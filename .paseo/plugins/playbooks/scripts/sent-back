@@ -1,6 +1,8 @@
 #!/usr/bin/env -S python3 -I
-"""Step sent_back of the task playbook, the target of every goto back to rework:
-says whether this pass is the first or was sent back, and hands on the feedback.
+"""Step sent_back of the task and escape_fix playbooks, the target of every goto
+back to the implementer: says whether this pass is the first or was sent back,
+hands on the feedback, and records the pass (T-241). In task the step after it
+(rework) is skipped on the first pass; in escape_fix (fix) it runs on every one.
 
 Outcome first on the step's first attempt, again on any later one: only a goto
 from a step after it runs it again. The output feedback is what the goto handed
@@ -28,9 +30,11 @@ metrics = lib.beside("metrics_lib")
 
 def step():
     attempt = int(lib.env("PLAYBOOK_ATTEMPT", re.compile(r"[1-9][0-9]{0,5}")))
+    root = lib.checkout()
+    metrics.event(lib, root, "pass")
     if attempt == 1:
         return lib.report("first", "the first pass: nothing was sent back", feedback="none")
-    metrics.event(lib, lib.checkout(), "rework")
+    metrics.event(lib, root, "rework")
     feedback = os.environ.get("PLAYBOOK_FEEDBACK") or "none given"
     lib.report("again", f"sent back, pass {attempt}", feedback=lib.cut(feedback, lib.FEEDBACK_ROOM))
 

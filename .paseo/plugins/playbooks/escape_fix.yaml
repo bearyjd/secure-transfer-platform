@@ -86,9 +86,22 @@ steps:
       rejected: { goto: test, max_loops: 2 }
     timeout: 2h
 
-  # Every goto from below leads here.
-  - id: fix
+  # Every goto from below leads here. It hands the fix the feedback and records
+  # each pass and each one sent back.
+  - id: sent_back
     needs: [red]
+    script: { run: sent-back }
+    outputs:
+      feedback: { type: string }
+    outcomes: [no_verdict, first, again]
+    on:
+      no_verdict: fail
+      first: complete
+      again: complete
+    timeout: 5m
+
+  - id: fix
+    needs: [sent_back]
     role:
       name: implementer
       prompt: >-
@@ -108,13 +121,16 @@ steps:
         AGENTS.md or needs the tests changed, write
         docs/requests/{{ inputs.task_id }}.md, commit it and report blocked.
         This is attempt {{ attempt }}, loop {{ loop }}: if you were sent back,
-        fix what the feedback names.
+        fix what the feedback names; on the first pass it is "none".
+        Feedback: {{ inputs.feedback }}
+        (end of the feedback).
     inputs:
       task_id: ~
       found_level: ~
       defect: ~
       test_commit: "{{ steps.red.outputs.test_commit }}"
       tests: "{{ steps.red.outputs.tests }}"
+      feedback: "{{ steps.sent_back.outputs.feedback }}"
     outcomes: [success, blocked]
     on:
       blocked: { end: blocked }
@@ -135,7 +151,7 @@ steps:
     on:
       no_verdict: fail
       proven: complete
-      rejected: { goto: fix, max_loops: 4 }
+      rejected: { goto: sent_back, max_loops: 4 }
     timeout: 2h
 
   - id: quality
@@ -166,7 +182,7 @@ steps:
     on:
       no_verdict: fail
       passed: complete
-      rejected: { goto: fix, max_loops: 4 }
+      rejected: { goto: sent_back, max_loops: 4 }
     timeout: 5m
 
   # The gate decides, not an agent.
@@ -187,7 +203,7 @@ steps:
     on:
       no_verdict: fail
       passed: complete
-      rejected: { goto: fix, max_loops: 4 }
+      rejected: { goto: sent_back, max_loops: 4 }
     timeout: 5m
 
   - id: review
@@ -207,7 +223,7 @@ steps:
     on:
       no_verdict: fail
       passed: complete
-      rejected: { goto: fix, max_loops: 3 }
+      rejected: { goto: sent_back, max_loops: 3 }
     timeout: 5m
 
   - id: approve
@@ -218,7 +234,7 @@ steps:
         approved: { label: Approve }
         rejected: { label: Reject, comment: required, color: danger }
     on:
-      rejected: { goto: fix }
+      rejected: { goto: sent_back }
 
   - id: deliver
     needs: [approve]

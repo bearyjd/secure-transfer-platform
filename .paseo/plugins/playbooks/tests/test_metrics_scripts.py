@@ -311,10 +311,26 @@ class Ledgers(Recording):
             "version": 1, "run": "run_1", "task": "T-020", "workflow": "task", "run_status": "failed",
             "pull_request": False,
             "attempts": {"spec_checks": 0, "units": {}, "unit_attempts": 0, "rework": 0, "red_checks": 0,
-                         "proof_runs": 0, "quality_runs": 0, "gate_runs": 0, "review_runs": 0},
+                         "fix_runs": 0, "proof_runs": 0, "quality_runs": 0, "gate_runs": 0, "review_runs": 0},
             "flakes": {"count": None, "gate_runs_that_repeated": 0, "tests": []},
             "mutation": None,
             "escapes": {"this_run": [], "on_record_for_task": 0}})
+
+    def test_escape_fix_counts_each_pass_of_the_fix_and_each_one_sent_back(self):
+        def passed(attempt):
+            self.reported(self.script("sent-back", step="sent_back", attempt=attempt))
+
+        passed(1)
+        made = self.recorded(workflow="escape_fix")["attempts"]
+        self.assertEqual((made["fix_runs"], made["rework"]), (1, 0))
+        # The same attempt run again, as after a restart of the daemon, counts once.
+        for attempt in (2, 3, 3):
+            passed(attempt)
+        made = self.recorded(workflow="escape_fix")["attempts"]
+        self.assertEqual((made["fix_runs"], made["rework"]), (3, 2))
+        # In task the first pass builds nothing here: the unit loop counts it.
+        made = self.recorded(workflow="task")["attempts"]
+        self.assertEqual((made["fix_runs"], made["rework"]), (0, 2))
 
     def test_bad_inputs_give_no_record(self):
         for kwargs, why in (({"workflow": "factory"}, "PLAYBOOK_INPUT_WORKFLOW"),
@@ -371,7 +387,8 @@ class JudgingScripts(Recording):
             self.reported(self.script("sent-back", step="sent_back", attempt=attempt))
         made = self.recorded(pr="stub:url")
         self.assertEqual(made["attempts"], {
-            "spec_checks": 2, "units": {}, "unit_attempts": 0, "rework": 2, "red_checks": 0, "proof_runs": 0,
+            "spec_checks": 2, "units": {}, "unit_attempts": 0, "rework": 2, "red_checks": 0, "fix_runs": 0,
+            "proof_runs": 0,
             "quality_runs": 3, "gate_runs": 3, "review_runs": 2})
         # The same test in two gate runs is one flaky test.
         self.assertEqual(made["flakes"], {"count": 1, "gate_runs_that_repeated": 3, "tests": [
@@ -414,6 +431,8 @@ class JudgingScripts(Recording):
                 attempt = 2 if name == "sent-back" else 1
                 self.assert_no_judgement(self.script(name, step=step, attempt=attempt, env=bad, **inputs),
                                          "not an absolute path")
+        # The first pass is counted too, so it gives no answer without a record either.
+        self.assert_no_judgement(self.script("sent-back", step="sent_back", env=bad), "not an absolute path")
 
 
 class UnitAttempts(Recording):

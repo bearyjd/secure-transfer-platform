@@ -315,6 +315,9 @@ def summarise(lib, run, task, workflow, run_status, pull_request, events, escape
                 "unit_attempts": sum(units.values()),
                 "rework": len(of("rework")),
                 "red_checks": len(of("red")),
+                # Passes of escape_fix's fix step, one that ended blocked too.
+                # In task the unit loop builds first, and counts that.
+                "fix_runs": len(of("pass")) if workflow == "escape_fix" else 0,
                 "proof_runs": len(of("proof")),
                 "quality_runs": len(of("quality")),
                 "gate_runs": len(of("gate")),

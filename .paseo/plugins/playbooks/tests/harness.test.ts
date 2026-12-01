@@ -1032,7 +1032,7 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
         workflow: "escape_fix",
         task: "T-020",
         pull_request: true,
-        attempts: { red_checks: 1, proof_runs: 1, quality_runs: 1, gate_runs: 1, review_runs: 1 },
+        attempts: { red_checks: 1, fix_runs: 1, rework: 0, proof_runs: 1, quality_runs: 1, gate_runs: 1, review_runs: 1 },
         mutation: { killed: 9, total: 10 },
         escapes: { this_run: [{ id: "lost-page", found_level: "L5", lower_level_test: "proven" }], on_record_for_task: 1 },
       }]);
@@ -1060,17 +1060,20 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
       expect([pending(asked).length, count(asked, "goto", "proof"), count(asked, "step_outcome", "gate.run")]).toEqual([1, 1, 1]);
       const seen = await handed();
       expect(steps(seen)).toEqual(["test", "fix", "fix", "read"]);
-      expect(seen[2]!.feedback).toContain("make verify-red BASE=origin/main did not pass");
+      expect(seen[1]!.inputs.feedback).toBe("none");
+      expect(seen[2]!.inputs.feedback).toContain("make verify-red BASE=origin/main did not pass");
+      const r = await decide(asked, "approved");
+      expect(await recordsOf(r)).toMatchObject([{ attempts: { fix_runs: 2, rework: 1, proof_runs: 2 } }]);
     });
 
     it("asks a person at the proof's loop limit, and checks nothing else", async () => {
       const asked = await fix({ STUB_FIX: "nothing" });
-      expect(pending(asked).map((g) => g.id)).toEqual([expect.stringMatching(/^loop-proof-fix/)]);
+      expect(pending(asked).map((g) => g.id)).toEqual([expect.stringMatching(/^loop-proof-sent_back/)]);
       expect(count(asked, "step_outcome", "proof")).toBe(5);
       expect(asked.steps.quality!.attempts.length).toBe(0);
       const r = await decide(asked, "rejected");
       expect(r.status).toBe("failed");
-      expect(await recordsOf(r)).toMatchObject([{ run_status: "failed", attempts: { proof_runs: 5 }, escapes: { this_run: [{ lower_level_test: "red" }] } }]);
+      expect(await recordsOf(r)).toMatchObject([{ run_status: "failed", attempts: { fix_runs: 5, rework: 4, proof_runs: 5 }, escapes: { this_run: [{ lower_level_test: "red" }] } }]);
     });
 
     it.each([
@@ -1081,7 +1084,9 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
       expect([pending(asked).length, outcome(asked, at), count(asked, "goto", at), count(asked, "step_outcome", "proof")]).toEqual([1, "passed", 1, 2]);
       const seen = await handed();
       expect(steps(seen)).toEqual(["test", "fix", "fix", "read"]);
-      expect(seen[2]!.feedback).toContain(said);
+      expect(seen[2]!.inputs.feedback).toContain(said);
+      const r = await decide(asked, "approved");
+      expect(await recordsOf(r)).toMatchObject([{ attempts: { fix_runs: 2, rework: 1, proof_runs: 2 } }]);
     });
 
     it("sends the reviewer's findings and a person's reason back to the implementer", async () => {
@@ -1090,15 +1095,17 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
       expect(pending(again)).toHaveLength(1);
       const seen = await handed();
       expect(steps(seen)).toEqual(["test", "fix", "read", "fix", "read", "fix", "read"]);
-      expect(seen[3]!.feedback).toContain("a.go:1 stub finding");
-      expect(seen[5]!.feedback).toContain("name the page");
+      expect(seen[3]!.inputs.feedback).toContain("a.go:1 stub finding");
+      expect(seen[5]!.inputs.feedback).toContain("name the page");
+      const r = await decide(again, "approved");
+      expect(await recordsOf(r)).toMatchObject([{ attempts: { fix_runs: 3, rework: 2, review_runs: 3 } }]);
     });
 
     it("ends blocked when the implementer is, with the escape still on record", async () => {
       const r = await fix({ STUB_FIX: "blocked" });
       expect([r.status, r.gates.length]).toEqual(["completed", 0]);
       expect(runOutcomes(r).join(" ")).toContain("blocked");
-      expect(await recordsOf(r)).toMatchObject([{ pull_request: false, escapes: { this_run: [{ lower_level_test: "red" }] } }]);
+      expect(await recordsOf(r)).toMatchObject([{ pull_request: false, attempts: { fix_runs: 1, rework: 0, proof_runs: 0 }, escapes: { this_run: [{ lower_level_test: "red" }] } }]);
     });
 
     it("refuses a task that is not merged, before any agent", async () => {
@@ -1124,7 +1131,7 @@ describe("the escape_fix playbook as written", () => {
 
   it("runs the test, the red check, the fix and the proof in that order, then the checks of task", () => {
     expect(JSON.stringify(escape().isolation)).toContain("worktree");
-    const order = ["open", "test", "red", "fix", "proof", "quality", "quality_verdict", "gate.run", "gate_verdict", "review.read", "review_verdict", "approve", "deliver.unchanged", "deliver.open_pr"];
+    const order = ["open", "test", "red", "sent_back", "fix", "proof", "quality", "quality_verdict", "gate.run", "gate_verdict", "review.read", "review_verdict", "approve", "deliver.unchanged", "deliver.open_pr"];
     expect(escape().steps.map((s) => s.id)).toEqual([...order, "metrics.record"]);
     expect(order.slice(1).map((id) => step(id).needs)).toEqual(order.slice(0, -1).map((id) => [id]));
     expect(escape().steps.filter((s) => s.role).map((s) => [s.id, s.role])).toEqual([["test", "regression-tests-writer"], ["fix", "implementer"], ["review.read", "reviewer"], ["deliver.open_pr", "integrator"]]);
@@ -1132,6 +1139,8 @@ describe("the escape_fix playbook as written", () => {
 
   it("hands the proof, the checks and the record what came before them", () => {
     const red = "{{ steps.red.outputs.test_commit }}";
+    expect(sources("fix")).toMatchObject({ test_commit: red, feedback: "{{ steps.sent_back.outputs.feedback }}" });
+    expect(step("fix").prompt).toContain("Feedback: {{ inputs.feedback }}");
     expect(sources("proof")).toMatchObject({ test_commit: red, tests: "{{ steps.red.outputs.tests }}" });
     expect(sources("quality")).toEqual({ task_id: TASK_ID, spec_commit: red, unit_spec: "none" });
     expect(sources("gate.run")).toEqual({ task_id: TASK_ID, checked_commit: "{{ steps.quality.outputs.commit }}" });
@@ -1140,15 +1149,16 @@ describe("the escape_fix playbook as written", () => {
     expect(task.inputs.workflow!.source).toBe("task");
   });
 
-  it.each(["open", "red", "proof", "quality", "quality_verdict", "gate.run", "gate_verdict", "review_verdict", "deliver.unchanged"])("reads no verdict into an unread report of %s", (id) => {
+  it.each(["open", "red", "sent_back", "proof", "quality", "quality_verdict", "gate.run", "gate_verdict", "review_verdict", "deliver.unchanged"])("reads no verdict into an unread report of %s", (id) => {
     expect(step(id).outcomes[0]).toBe("no_verdict");
     expect((step(id).on as Record<string, unknown>).no_verdict).toMatchObject({ kind: "fail" });
   });
 
   it("limits every way back", () => {
-    for (const [id, on, target, maxLoops] of [["red", "rejected", "test", 2], ["proof", "rejected", "fix", 4], ["quality_verdict", "rejected", "fix", 4], ["gate_verdict", "rejected", "fix", 4], ["review_verdict", "rejected", "fix", 3]] as const) {
+    for (const [id, on, target, maxLoops] of [["red", "rejected", "test", 2], ["proof", "rejected", "sent_back", 4], ["quality_verdict", "rejected", "sent_back", 4], ["gate_verdict", "rejected", "sent_back", 4], ["review_verdict", "rejected", "sent_back", 3]] as const) {
       expect((step(id).on as Record<string, unknown>)[on]).toMatchObject({ kind: "goto", target, maxLoops });
     }
+    expect((step("approve").on as Record<string, unknown>).rejected).toMatchObject({ kind: "goto", target: "sent_back" });
   });
 });
 

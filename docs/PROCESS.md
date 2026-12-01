@@ -356,8 +356,8 @@ plugin.
 ## 13. What to measure
 
 Each run of `task` and of `escape_fix` that ends, completed or failed, leaves
-one record: the attempts (units, rework, quality, gate and review runs), the
-tests seen to pass only sometimes, the mutation score of the last quality run
+one record: the attempts (units, the fix passes of `escape_fix`, rework,
+quality, gate and review runs), the tests seen to pass only sometimes, the mutation score of the last quality run
 that reached one, and the escapes. It is a line of `records.jsonl` in a private
 directory outside the checkout (`STP_METRICS_STATE_DIR`, else
 `$XDG_STATE_HOME/stp-metrics`, else `~/.local/state/stp-metrics`), on the host
