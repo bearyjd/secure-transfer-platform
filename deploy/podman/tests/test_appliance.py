@@ -1,0 +1,652 @@
+"""Tests of the appliance definition. They start no container and call no
+podman: what a container is given is judged from the command that would start it,
+against tables written out here."""
+import contextlib
+import io
+import json
+import os
+import pathlib
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import appliance as definition  # noqa: E402
+import demo  # noqa: E402
+
+IMAGE_IDS = {name: "sha256:" + format(i, "064x")
+             for i, name in enumerate(definition.IMAGES + definition.DEMO_IMAGES)}
+
+# service: (image, network side, {target: (directory, writable)})
+GIVEN = {
+    "clapet": ("clapet", "", {"/spool/source": ("data/cds-ingress", True),
+                              "/spool/high": ("data/high-side/spool", True),
+                              "/spool/low": ("data/low-side/spool", True)}),
+    "drop-high": ("receiver", "high", {"/config": ("config/drop-high", False),
+                                       "/data": ("data/drop-high", True)}),
+    "drop-low": ("receiver", "low", {"/config": ("config/drop-low", False),
+                                     "/data": ("data/drop-low", True)}),
+    "gateway-high": ("gateway", "high", {"/config": ("config/gateway-high", False),
+                                         "/data": ("data/high-side", True)}),
+    "gateway-low": ("gateway", "low", {"/config": ("config/gateway-low", False),
+                                       "/data": ("data/low-side", True)}),
+    "promotion": ("promotion", "high", {"/config": ("config/promotion", False),
+                                        "/outbox": ("data/drop-low/outbox", False),
+                                        "/data": ("data/promotion", True)}),
+    "control-sync": ("control", "high", {"/config": ("config/control", False),
+                                         "/state": ("data/control-state", True)}),
+}
+OPERATORS = {
+    "control": ("control", "", {"/config": ("config/control", False),
+                                "/state": ("data/control-state", True),
+                                "/exchange": ("data/control-exchange", True)}),
+    "source": ("source", "", {"/config": ("config/source", False),
+                              "/state": ("data/source-state", True),
+                              "/spool": ("data/cds-ingress", True),
+                              "/ingest": ("data/ingest", False),
+                              "/inbox": ("data/source-inbox", False)}),
+}
+ADDRESS = {"high": "10.89.4.10", "low": "10.89.5.10"}
+
+
+def an_appliance(root=pathlib.Path("/srv/stp")):
+    networks = {side: definition.parse_network("stp-test", side, {"subnet": subnet})
+                for side, subnet in (("high", "10.89.4.0/24"), ("low", "10.89.5.0/24"))}
+    return definition.Appliance(root, "stp-test", networks, dict(IMAGE_IDS))
+
+
+def flag(args, name):
+    return args[args.index(name) + 1]
+
+
+def volumes(argv):
+    return [argv[i + 1] for i, word in enumerate(argv) if word == "--volume"]
+
+
+def no_podman(*args, **_):
+    raise AssertionError(f"podman must not be called: {args}")
+
+
+class ContainerTests(unittest.TestCase):
+    def setUp(self):
+        self.appliance = an_appliance()
+
+    def specs(self):
+        for name in definition.SERVICES:
+            yield name, definition.service(self.appliance, name), GIVEN[name]
+        for program in OPERATORS:
+            command = "status"
+            yield program, definition.operator(program, [command]), OPERATORS[program]
+
+    def test_every_service_is_in_the_table(self):
+        self.assertEqual(set(definition.SERVICES), set(GIVEN))
+
+    def test_each_container_is_given_its_directories_and_no_other(self):
+        for name, spec, (image, side, mounts) in self.specs():
+            with self.subTest(name):
+                argv = definition.podman_argv(self.appliance, spec, name)
+                self.assertEqual(spec.image, image)
+                want = [f"/srv/stp/{source}:{target}:{'z' if writable else 'ro,z'}"
+                        for target, (source, writable) in mounts.items()]
+                self.assertCountEqual(volumes(argv), want)
+                self.assertEqual(argv[-len(spec.args) - 1:], [IMAGE_IDS[image], *spec.args])
+                self.assertEqual(spec.network, side)
+
+    def test_each_container_is_confined(self):
+        for name, spec, _ in self.specs():
+            with self.subTest(name):
+                argv = definition.podman_argv(self.appliance, spec, name)
+                options = argv[:argv.index(IMAGE_IDS[spec.image])]
+                for required in ("--rm", "--pull=never", "--read-only", "--read-only-tmpfs=false",
+                                 "--cap-drop=all", "--security-opt=no-new-privileges",
+                                 "--http-proxy=false", "--user=65532:65532"):
+                    self.assertIn(required, options)
+                for word in options:
+                    self.assertIsNone(re.match(
+                        r"(-p$|--publish|-P$|--privileged|--cap-add|--device|--pid=|--ipc=|"
+                        r"--network=(host|slirp|pasta|bridge)|--env|--secret|--mount)", word), word)
+                networks = [word for word in options if word.startswith("--network")]
+                self.assertEqual(len(networks), 1)
+
+    def test_networks(self):
+        expected = {
+            "clapet": "--network=none", "control": "--network=none", "source": "--network=none",
+            "drop-high": "--network=stp-test-high:ip=10.89.4.10",
+            "drop-low": "--network=stp-test-low:ip=10.89.5.10",
+            "gateway-high": "--network=stp-test-high", "gateway-low": "--network=stp-test-low",
+            "promotion": "--network=stp-test-high", "control-sync": "--network=stp-test-high",
+        }
+        for name, spec, _ in self.specs():
+            with self.subTest(name):
+                self.assertIn(expected[name], definition.podman_argv(self.appliance, spec, name))
+
+    def test_a_gateway_is_given_nothing_of_the_other_side(self):
+        for side, wrong in (("high", "low"), ("low", "high")):
+            spec = definition.service(self.appliance, f"gateway-{side}")
+            argv = definition.podman_argv(self.appliance, spec, f"gateway-{side}")
+            self.assertEqual(flag(argv, "--receiver"), f"https://{ADDRESS[side]}:8443")
+            self.assertNotIn(ADDRESS[wrong], " ".join(argv))
+            for volume in volumes(argv):
+                self.assertNotIn(wrong, volume.split(":")[0])
+            for name, origin in definition.CONFIG[f"gateway-{side}"].items():
+                self.assertNotIn(wrong, origin, name)
+
+    def test_clients_of_high_drop(self):
+        for name in ("promotion", "control-sync"):
+            args = definition.service(self.appliance, name).args
+            self.assertEqual(flag(args, "--high-drop"), "https://10.89.4.10:8443")
+        self.assertEqual(definition.CONFIG["promotion"]["drop.pem"], "tls/drop-high.pem")
+        self.assertEqual(definition.CONFIG["control"]["drop.pem"], "tls/drop-high.pem")
+
+    def test_receivers(self):
+        high = definition.service(self.appliance, "drop-high")
+        low = definition.service(self.appliance, "drop-low")
+        self.assertEqual(flag(high.args, "--listen"), "10.89.4.10:8443")
+        self.assertEqual(flag(low.args, "--listen"), "10.89.5.10:8443")
+        self.assertIn("--promotion-cert", high.args)
+        self.assertNotIn("--promotion-outbox", high.args)
+        self.assertEqual(flag(low.args, "--promotion-outbox"), "/data/outbox")
+        self.assertNotIn("--promotion-cert", low.args)
+
+    def test_every_configuration_file_a_program_is_pointed_at_is_given_to_its_role(self):
+        for name, spec, (_, _, mounts) in self.specs():
+            role = mounts.get("/config", ("config/",))[0].partition("/")[2]
+            for word in spec.args:
+                if word.startswith("/config/"):
+                    self.assertIn(word.removeprefix("/config/"), definition.CONFIG[role], name)
+
+    def test_no_service_has_the_test_flags(self):
+        for name in definition.SERVICES:
+            args = definition.service(self.appliance, name).args
+            self.assertFalse({"--now", "--crash-at"} & set(args), name)
+
+    def test_operator_commands(self):
+        send = definition.operator("source", ["send", "--authorization", "/inbox/a", "--item", "b"]).args
+        self.assertEqual(send[0], "send")
+        for name in ("--appliance", "--state", "--spool", "--policy", "--signing-key", "--ingest"):
+            self.assertEqual(send.count(name), 1, name)
+        retry = definition.operator("source", ["retry"]).args
+        self.assertNotIn("--signing-key", retry)
+        self.assertNotIn("--ingest", retry)
+        self.assertNotIn("--policy", definition.operator("source", ["status"]).args)
+        self.assertIn("--signing-key", definition.operator("control", ["issue"]).args)
+        self.assertNotIn("--signing-key", definition.operator("control", ["status"]).args)
+        for program, arguments in (("control", []), ("control", ["sync"]), ("control", ["--state"]),
+                                   ("source", ["serve"]), ("source", []), ("transferctl", ["dev"]),
+                                   ("gateway", ["run-once"])):
+            with self.assertRaises(definition.Refused):
+                definition.operator(program, arguments)
+
+    def test_refusals(self):
+        with self.assertRaises(definition.Refused):
+            definition.service(self.appliance, "gateway-both")
+        spec = definition.service(self.appliance, "clapet")
+        del self.appliance.images["clapet"]
+        with self.assertRaises(definition.Refused):
+            definition.podman_argv(self.appliance, spec, "clapet")
+
+
+class ConfigurationTests(unittest.TestCase):
+    def test_each_secret_goes_to_one_role(self):
+        holders = {}
+        for role, files in definition.CONFIG.items():
+            for origin in files.values():
+                if origin.endswith((".seed", ".key")):
+                    holders.setdefault(origin, []).append(role)
+        # Five signing seeds, a key for each client and one for each drop.
+        self.assertEqual(len(holders), 5 + len(definition.CLIENTS) + 2, sorted(holders))
+        for origin, roles in holders.items():
+            self.assertEqual(len(roles), 1, origin)
+
+    def test_gateways_hold_no_signing_key(self):
+        for role in ("gateway-high", "gateway-low"):
+            self.assertNotIn("signing.seed", definition.CONFIG[role])
+
+    def test_distribute(self):
+        with tempfile.TemporaryDirectory() as directory:
+            provision = pathlib.Path(directory) / "provision"
+            for files in definition.CONFIG.values():
+                for origin in files.values():
+                    (provision / origin).parent.mkdir(parents=True, exist_ok=True)
+                    (provision / origin).write_text(origin)
+            config = pathlib.Path(directory) / "config"
+            definition.distribute(provision, config)
+            self.assertEqual(sorted(os.listdir(config)), sorted(definition.CONFIG))
+            for role, files in definition.CONFIG.items():
+                self.assertEqual(sorted(os.listdir(config / role)), sorted(files))
+                self.assertEqual(stat.S_IMODE((config / role).stat().st_mode), 0o700)
+                for name, origin in files.items():
+                    self.assertEqual((config / role / name).read_text(), origin)
+                    self.assertEqual(stat.S_IMODE((config / role / name).stat().st_mode), 0o600)
+            with self.assertRaises(FileExistsError):
+                definition.distribute(provision, config)
+
+    def test_certificate_script(self):
+        script = definition.certificate_script({"high": "10.0.0.10", "low": "10.0.1.10"})
+        self.assertIn("subjectAltName=IP:10.0.0.10,DNS:high-drop.synthetic.invalid\"", script)
+        self.assertIn("subjectAltName=IP:10.0.1.10,DNS:low-drop.synthetic.invalid\"", script)
+        self.assertEqual(script.count("extendedKeyUsage=serverAuth"), 2)
+        self.assertEqual(script.count("extendedKeyUsage=clientAuth"), len(definition.CLIENTS))
+        self.assertEqual(script.count("ec_paramgen_curve:P-256"), 3 + len(definition.CLIENTS))
+        # The CA's key is written outside the directory that is kept.
+        self.assertEqual(set(re.findall(r"\S*ca\.key", script)), {"/tmp/ca.key"})
+        with self.assertRaises(ValueError):
+            definition.certificate_script({"high": "10.0.0.10\"; true", "low": "10.0.1.10"})
+
+
+class RecordTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name).resolve()
+        self.record = {"version": 1, "name": "stp-test",
+                       "networks": {"high": {"subnet": "10.89.4.0/24"}, "low": {"subnet": "10.89.5.0/24"}}}
+        self.images = {name: IMAGE_IDS[name] for name in definition.IMAGES}
+
+    def write(self, record=None, images=None):
+        (self.root / "appliance.json").write_text(record or json.dumps(self.record))
+        (self.root / "images.json").write_text(images or json.dumps(self.images))
+
+    def refused(self):
+        with self.assertRaises(definition.Refused):
+            definition.load(self.root)
+
+    def test_load(self):
+        self.write()
+        loaded = definition.load(self.root)
+        self.assertEqual(loaded.networks["high"].drop, "10.89.4.10")
+        self.assertEqual(loaded.networks["low"].name, "stp-test-low")
+
+    def test_bad_records_are_refused(self):
+        good = json.dumps(self.record)
+        changes = [
+            lambda r: r.update(version=2), lambda r: r.update(extra=1), lambda r: r.pop("networks"),
+            lambda r: r.update(name="Bad Name"), lambda r: r.update(name="a" * 40),
+            lambda r: r["networks"].pop("low"),
+            lambda r: r["networks"]["high"].update(subnet="8.8.8.0/24"),
+            lambda r: r["networks"]["high"].update(subnet="10.89.4.0/30"),
+            lambda r: r["networks"]["high"].update(subnet="10.89.4.7/24"),
+            lambda r: r["networks"]["high"].update(subnet="10.89.5.0/24"),
+            lambda r: r["networks"]["high"].update(drop="10.89.4.99"),
+        ]
+        for change in changes:
+            record = json.loads(good)
+            change(record)
+            self.write(json.dumps(record))
+            with self.subTest(record):
+                self.refused()
+        for text in ("[]", "{", good[:-1] + ', "version": 1}'):
+            self.write(text)
+            self.refused()
+
+    def test_bad_image_records_are_refused(self):
+        for images in (
+                {}, {**self.images, "gateway": "localhost/stp/gateway:dev"},
+                {**self.images, "other": IMAGE_IDS["gateway"]},
+                {k: v for k, v in self.images.items() if k != "clapet"},
+                {**self.images, "clapet": IMAGE_IDS["clapet"] + "0"}):
+            self.write(images=json.dumps(images))
+            with self.subTest(images):
+                self.refused()
+
+    def test_unsafe_paths_are_refused(self):
+        for path in ("/", "/tmp/a b", "/tmp/a:b", "/tmp/a,b", "/tmp/a%h", "/tmp/a$b", '/tmp/a"b'):
+            with self.subTest(path), self.assertRaises(definition.Refused):
+                definition.safe_path(path)
+
+    def test_init_overwrites_nothing(self):
+        (self.root / "images.json").write_text(json.dumps(self.images))
+        for existing in ("appliance.json", "config", "data", ".provision"):
+            path = self.root / existing
+            path.write_text("kept")
+            with self.subTest(existing), mock.patch.object(definition, "podman", no_podman), \
+                    self.assertRaises(definition.Refused):
+                definition.init(self.root, "stp-test")
+            self.assertEqual(path.read_text(), "kept")
+            path.unlink()
+        with mock.patch.object(definition, "podman", no_podman):
+            for name, limit in (("Bad", 4096), ("ok", 0), ("ok", definition.CLAPET_LIMIT + 1)):
+                with self.assertRaises(definition.Refused):
+                    definition.init(self.root, name, limit)
+
+    def test_a_failed_init_leaves_no_keys_and_no_network(self):
+        (self.root / "images.json").write_text(json.dumps(self.images))
+        calls = []
+
+        def podman(*args, check=True, **_):
+            calls.append(args)
+            if args[:2] == ("network", "exists"):
+                return subprocess.CompletedProcess(args, 1, b"", b"")
+            if args[:2] == ("network", "inspect"):
+                third = 4 if args[2].endswith("high") else 5
+                found = [{"labels": {definition.LABEL: "stp-test"}, "internal": True,
+                          "subnets": [{"subnet": f"10.89.{third}.0/24"}]}]
+                return subprocess.CompletedProcess(args, 0, json.dumps(found).encode(), b"")
+            if args[0] == "run":
+                # dev init has "written" a seed, and the certificates fail.
+                if "openssl" in args[-1]:
+                    raise definition.Refused("synthetic failure")
+                (self.root / ".provision" / "seed").write_text("synthetic")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+
+        with mock.patch.object(definition, "podman", podman), self.assertRaises(definition.Refused):
+            definition.init(self.root, "stp-test")
+        self.assertEqual(sorted(os.listdir(self.root)), ["images.json"])
+        self.assertEqual([c for c in calls if c[:2] == ("network", "rm")],
+                         [("network", "rm", "stp-test-high"), ("network", "rm", "stp-test-low")])
+
+    def test_a_network_that_is_not_this_appliances_is_refused(self):
+        good = {"labels": {definition.LABEL: "stp-test"}, "internal": True,
+                "subnets": [{"subnet": "10.89.4.0/24"}]}
+        for change in ({"internal": False}, {"labels": {}}, {"labels": {definition.LABEL: "other"}},
+                       {"subnets": []}, {"subnets": good["subnets"] * 2}):
+            found = json.dumps([{**good, **change}]).encode()
+            with self.subTest(change), mock.patch.object(
+                    definition, "podman", lambda *a, **k: subprocess.CompletedProcess(a, 0, found, b"")), \
+                    self.assertRaises(definition.Refused):
+                definition.inspect_network("stp-test", "stp-test-high")
+
+    def test_a_changed_subnet_is_refused_and_not_remade(self):
+        calls = []
+
+        def podman(*args, **_):
+            calls.append(args[:2])
+            found = [{"labels": {definition.LABEL: "stp-test"}, "internal": True,
+                      "subnets": [{"subnet": "10.89.99.0/24"}]}]
+            return subprocess.CompletedProcess(args, 0, json.dumps(found).encode(), b"")
+
+        with mock.patch.object(definition, "podman", podman), self.assertRaises(definition.Refused):
+            definition.create_networks(an_appliance())
+        self.assertNotIn(("network", "create"), calls)
+        self.assertNotIn(("network", "rm"), calls)
+
+    def test_main_reports_a_refusal(self):
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(definition.main(["run", "--root", str(self.root), "clapet"]), 2)
+        self.assertIn("appliance:", errors.getvalue())
+
+
+class LayoutTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.appliance = an_appliance(pathlib.Path(directory.name).resolve())
+        self.data = self.appliance.root / "data"
+        for name in definition.DATA:
+            (self.data / name).mkdir(parents=True, exist_ok=True)
+
+    def refused(self):
+        with self.assertRaises(definition.Refused):
+            definition.check_layout(self.appliance)
+
+    def test_every_mounted_directory_is_one_init_makes(self):
+        for name in definition.SERVICES:
+            for mount in definition.service(self.appliance, name).mounts:
+                if mount.source.startswith("data/"):
+                    self.assertIn(mount.source.removeprefix("data/"), definition.DATA)
+        for program in OPERATORS:
+            for mount in definition.operator(program, ["status"]).mounts:
+                if mount.source.startswith("data/"):
+                    self.assertIn(mount.source.removeprefix("data/"), definition.DATA)
+
+    def test_the_layout_init_makes_is_accepted(self):
+        definition.check_layout(self.appliance)
+        (self.data / "cds-ingress/route-high/sent").mkdir()
+        definition.check_layout(self.appliance)
+
+    def test_a_missing_directory_is_refused(self):
+        (self.data / "ingest").rmdir()
+        self.refused()
+
+    def test_a_link_between_the_routes_is_refused(self):
+        for name, target in (("cds-ingress/route-low", "route-high"),
+                             ("cds-ingress/route-low/sent", "../route-high"),
+                             ("low-side/spool", "../high-side/spool")):
+            path = self.data / name
+            if path.is_dir():
+                path.rmdir()
+            path.symlink_to(target)
+            with self.subTest(name):
+                self.refused()
+            path.unlink()
+            if not name.endswith("sent"):
+                path.mkdir()
+
+    def test_one_directory_under_two_names_is_refused(self):
+        # What a bind mount of one flow on the other looks like to lstat.
+        real = os.lstat
+        high = self.data / "cds-ingress/route-high"
+        low = self.data / "cds-ingress/route-low"
+        with mock.patch.object(definition.os, "lstat",
+                               lambda path: real(high if pathlib.Path(path) == low else path)):
+            self.refused()
+
+    def test_run_judges_the_layout_before_it_starts_anything(self):
+        root = self.appliance.root
+        (root / "appliance.json").write_text(json.dumps({
+            "version": 1, "name": "stp-test",
+            "networks": {"high": {"subnet": "10.89.4.0/24"}, "low": {"subnet": "10.89.5.0/24"}}}))
+        (root / "images.json").write_text(json.dumps({n: IMAGE_IDS[n] for n in definition.IMAGES}))
+        started = []
+        with mock.patch.object(definition.os, "execvp", lambda *a: started.append(a)):
+            self.assertEqual(definition.main(["run", "--root", str(root), "clapet"]), 0)
+            (self.data / "low-side/spool").rmdir()
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(definition.main(["run", "--root", str(root), "clapet"]), 2)
+        self.assertEqual(len(started), 1)
+
+
+class ImageTests(unittest.TestCase):
+    def setUp(self):
+        self.text = (HERE.parent / "Containerfile").read_text()
+
+    def test_every_base_is_pinned_and_is_the_toolchain_images(self):
+        dev = (HERE.parents[1] / "dev" / "Containerfile").read_text()
+        (toolchain,) = re.findall(r"^FROM (\S+)$", dev, re.M)
+        self.assertRegex(toolchain, r"@sha256:[0-9a-f]{64}$")
+        bases = re.findall(r"^FROM (\S+)", self.text, re.M)
+        self.assertEqual(set(bases), {toolchain, "scratch"})
+        self.assertEqual(definition.base_image(), toolchain)
+
+    def test_each_image_is_one_program_run_without_privilege(self):
+        stages = re.split(r"^FROM scratch AS ", self.text, flags=re.M)[1:]
+        names = [stage.split()[0] for stage in stages]
+        self.assertCountEqual(names, definition.IMAGES + definition.DEMO_IMAGES)
+        for stage in stages:
+            lines = [line for line in stage.splitlines()[1:] if line and not line.startswith("#")]
+            self.assertEqual([line.split()[0] for line in lines], ["COPY", "USER", "ENTRYPOINT"], stage)
+            self.assertEqual(lines[1], "USER 65532:65532")
+
+    def test_the_build_has_no_network(self):
+        argv = definition.build_argv("gateway", pathlib.Path("/cache/mod"), pathlib.Path("/tmp/iid"))
+        self.assertIn("--network=none", argv)
+        self.assertIn("/cache/mod:/go/pkg/mod:ro,z", argv)
+        self.assertNotRegex(self.text, r"(?m)^\s*(RUN|&&).*(apt-get|go mod download|curl|wget)")
+        self.assertIn("GOPROXY=off", self.text)
+
+    def test_build_needs_the_module_cache(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(definition, "podman", no_podman):
+            with self.assertRaises(definition.Refused):
+                definition.build(directory, os.path.join(directory, "absent"))
+
+
+class UnitTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name).resolve()
+        (self.root / "appliance.json").write_text(json.dumps({
+            "version": 1, "name": "stp-test",
+            "networks": {"high": {"subnet": "10.89.4.0/24"}, "low": {"subnet": "10.89.5.0/24"}}}))
+        (self.root / "images.json").write_text(json.dumps({n: IMAGE_IDS[n] for n in definition.IMAGES}))
+        self.units = definition.render_units(self.root)
+
+    def test_no_placeholder_is_left(self):
+        for name, text in self.units.items():
+            self.assertNotRegex(text, r"@[A-Z]+@", name)
+
+    def test_each_service_has_a_unit_that_runs_it(self):
+        run = re.compile(r"^ExecStart=/usr/bin/python3 -I -B (\S+) run --root (\S+) (\S+)$", re.M)
+        for service in definition.SERVICES:
+            text = self.units[f"stp-{service}.service"]
+            ((program, root, named),) = run.findall(text)
+            self.assertEqual((program, root, named),
+                             (str(HERE.parent / "appliance.py"), str(self.root), service))
+            self.assertIn(f"ExecStopPost=-/usr/bin/podman rm --force --ignore stp-test-{service}", text)
+            kind = "exec" if service in definition.LONG_RUNNING else "oneshot"
+            self.assertIn(f"Type={kind}\n", text, service)
+            if service != "clapet":
+                self.assertIn("Requires=stp-networks.service", text, service)
+        services = {f"stp-{s}.service" for s in definition.SERVICES} | {"stp-networks.service"}
+        self.assertEqual({n for n in self.units if n.endswith(".service")}, services)
+
+    def test_what_starts_by_itself(self):
+        wanted = {n for n, text in self.units.items() if "WantedBy=stp.target" in text}
+        self.assertEqual(wanted, {
+            "stp-clapet.service", "stp-drop-high.service", "stp-drop-low.service",
+            "stp-gateway-high.path", "stp-gateway-high.timer", "stp-gateway-low.path",
+            "stp-gateway-low.timer", "stp-promotion.path", "stp-promotion.timer"})
+
+    def test_paths_watch_what_the_run_reads(self):
+        appliance = definition.load(self.root)
+        for service, watched in (("gateway-high", "data/high-side/spool"),
+                                 ("gateway-low", "data/low-side/spool"),
+                                 ("promotion", "data/drop-low/outbox")):
+            self.assertIn(f"PathChanged={self.root}/{watched}\n", self.units[f"stp-{service}.path"])
+            for kind in ("path", "timer"):
+                self.assertIn(f"Unit=stp-{service}.service\n", self.units[f"stp-{service}.{kind}"])
+            mounts = [m.source for m in definition.service(appliance, service).mounts]
+            self.assertTrue(any(watched == m or watched.startswith(m + "/") for m in mounts), service)
+
+    def test_render_refuses_to_overwrite(self):
+        out = self.root / "units"
+        argv = ["render-systemd", "--root", str(self.root), "--out", str(out)]
+        self.assertEqual(definition.main(argv), 0)
+        (out / "stp.target").write_text("kept")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(definition.main(argv), 2)
+        self.assertEqual((out / "stp.target").read_text(), "kept")
+
+    def test_an_unknown_placeholder_is_refused(self):
+        templates = self.root / "templates"
+        templates.mkdir()
+        (templates / "x.service").write_text("ExecStart=@OTHER@\n")
+        with self.assertRaises(definition.Refused):
+            definition.render_units(self.root, templates)
+
+
+class DemonstrationTests(unittest.TestCase):
+    """The demonstration's own judgements can fail."""
+
+    def test_answers(self):
+        self.assertEqual(demo.judge("x", 0, b'{"a":1}\n', b"", 0), {"a": 1})
+        for status, output, errors in ((3, b"{}\n", b""), (125, b"{}\n", b""), (0, b"{}", b""),
+                                       (0, b"{}\n{}\n", b""), (0, b"[]\n", b""), (0, b"x\n", b""),
+                                       (0, b"{}\n", b"WARNING: DATA RACE")):
+            with self.subTest(output=output, status=status), self.assertRaises(demo.Failed):
+                demo.judge("x", status, output, errors, 0)
+
+    def test_tree_sees_every_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "a").write_text("one")
+            seen = [demo.tree(root)]
+            for change in (lambda: (root / "a").write_text("two"), lambda: (root / "d").mkdir(),
+                           lambda: (root / "d" / ".hidden").write_text(""),
+                           lambda: os.symlink("a", root / "l"), lambda: (root / "a").unlink()):
+                change()
+                seen.append(demo.tree(root))
+                self.assertNotEqual(seen[-1], seen[-2])
+            with self.assertRaises(OSError):
+                demo.tree(root / "absent")
+
+    def test_wait_for_a_file_that_appears_with_its_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "flow" / "sent" / "x.pkg"
+
+            def make():
+                path.parent.mkdir(parents=True)
+                path.with_suffix(".tmp").write_text("x")
+                os.rename(path.with_suffix(".tmp"), path)
+
+            writer = threading.Thread(target=make)
+            writer.start()
+            try:
+                demo.wait_for_file(path, deadline=30)
+                self.assertTrue(path.exists())
+            finally:
+                writer.join()
+
+    def test_wait_for_a_file_ends_at_its_deadline(self):
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(demo.Failed):
+            demo.wait_for_file(pathlib.Path(directory) / "absent", deadline=0)
+
+    def inspected(self, name):
+        appliance = an_appliance()
+        side, mounts = demo.EXPECTED[name]
+        return appliance, {
+            "State": {"Running": True}, "Config": {"User": "65532:65532"}, "EffectiveCaps": None,
+            "HostConfig": {"ReadonlyRootfs": True, "PortBindings": {}, "NetworkMode": "bridge" if side else "none",
+                           "SecurityOpt": ["no-new-privileges"]},
+            "NetworkSettings": {"Networks": {f"stp-test-{side}": {}} if side else {}},
+            "Mounts": [{"Destination": target, "Source": f"/srv/stp/{source}", "RW": writable}
+                       for target, (source, writable) in mounts.items()],
+        }
+
+    def test_what_the_demonstration_expects_is_what_the_definition_gives(self):
+        for name, (side, mounts) in demo.EXPECTED.items():
+            self.assertEqual((side or "", mounts), (GIVEN[name][1], GIVEN[name][2]))
+        self.assertEqual(set(demo.EXPECTED), set(definition.LONG_RUNNING))
+
+    def test_a_container_given_more_or_less_fails(self):
+        changes = {
+            "stopped": lambda f: f["State"].update(Running=False),
+            "writable root": lambda f: f["HostConfig"].update(ReadonlyRootfs=False),
+            "capability": lambda f: f.update(EffectiveCaps=["CAP_NET_RAW"]),
+            "port": lambda f: f["HostConfig"].update(PortBindings={"8443/tcp": [{}]}),
+            "privileges": lambda f: f["HostConfig"].update(SecurityOpt=[]),
+            "root": lambda f: f["Config"].update(User="0"),
+            "second network": lambda f: f["NetworkSettings"]["Networks"].update(other={}),
+            "extra mount": lambda f: f["Mounts"].append(
+                {"Destination": "/x", "Source": "/srv/stp/config/control", "RW": False}),
+            "missing mount": lambda f: f["Mounts"].pop(),
+            "other directory": lambda f: f["Mounts"][0].update(Source="/srv/stp/data"),
+            "writable": lambda f: f["Mounts"][0].update(RW=not f["Mounts"][0]["RW"]),
+        }
+        for name in demo.EXPECTED:
+            appliance, found = self.inspected(name)
+            demo.check_container(name, found, appliance)
+            for what, change in changes.items():
+                appliance, found = self.inspected(name)
+                change(found)
+                with self.subTest(name=name, what=what), self.assertRaises(demo.Failed):
+                    demo.check_container(name, found, appliance)
+
+    def test_clean_up_touches_this_run_alone(self):
+        calls = []
+
+        def podman(*args, **_):
+            calls.append(args)
+            output = b"abc\n" if args[0] == "ps" else json.dumps([{
+                "labels": {definition.LABEL: "stp-demo-1"}, "internal": True,
+                "subnets": [{"subnet": "10.89.4.0/24"}]}]).encode()
+            return subprocess.CompletedProcess(args, 0, output, b"")
+
+        root = tempfile.mkdtemp()
+        with mock.patch.object(definition, "podman", podman):
+            self.assertEqual(demo.clean_up("stp-demo-1", root), [])
+        self.assertFalse(os.path.exists(root))
+        self.assertIn(f"label={definition.LABEL}=stp-demo-1", calls[0])
+        self.assertEqual([c for c in calls if "rm" in c[:2]],
+                         [("rm", "--force", "--time", "10", "abc"),
+                          ("network", "rm", "stp-demo-1-high"), ("network", "rm", "stp-demo-1-low")])
+
+
+if __name__ == "__main__":
+    unittest.main()

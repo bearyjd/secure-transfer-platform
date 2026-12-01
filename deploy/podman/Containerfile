@@ -1,0 +1,76 @@
+# One image for every service of the single-host appliance, one build stage.
+#
+# Build through appliance.py (`python3 -I deploy/podman/appliance.py build`),
+# from the repository root, with no network: the Go modules come from the cache
+# that `make dev-deps` fills, mounted read-only, and are checked against go.sum.
+# The only image pulled is the base below, pinned by digest; it is the one of
+# deploy/dev/Containerfile, and a test keeps the two the same.
+#
+# Each service image holds its one statically linked program and nothing else.
+
+FROM docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build
+ENV GOTOOLCHAIN=local \
+    GOPROXY=off \
+    CGO_ENABLED=0 \
+    GOFLAGS="-mod=readonly -buildvcs=false -trimpath"
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd cmd
+COPY integration integration
+COPY internal internal
+COPY deploy/podman/demotool deploy/podman/demotool
+RUN go mod verify \
+    && mkdir /out \
+    && go build -o /out/ ./cmd/control ./cmd/source ./cmd/gateway ./cmd/receiver \
+        ./cmd/promotion ./cmd/transferctl ./deploy/podman/demotool
+
+# clapet is built from its own sources with its own Makefile, linked statically,
+# and its tests run against that binary. Its flow policy is compiled in.
+FROM docker.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build-clapet
+WORKDIR /src
+COPY clapet .
+RUN make clean \
+    && make test CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -static"
+
+FROM scratch AS control
+COPY --from=build /out/control /control
+USER 65532:65532
+ENTRYPOINT ["/control"]
+
+FROM scratch AS source
+COPY --from=build /out/source /source
+USER 65532:65532
+ENTRYPOINT ["/source"]
+
+FROM scratch AS gateway
+COPY --from=build /out/gateway /gateway
+USER 65532:65532
+ENTRYPOINT ["/gateway"]
+
+FROM scratch AS receiver
+COPY --from=build /out/receiver /receiver
+USER 65532:65532
+ENTRYPOINT ["/receiver"]
+
+FROM scratch AS promotion
+COPY --from=build /out/promotion /promotion
+USER 65532:65532
+ENTRYPOINT ["/promotion"]
+
+# The development and administration tool. init uses it to make a synthetic
+# configuration; no service runs it.
+FROM scratch AS transferctl
+COPY --from=build /out/transferctl /transferctl
+USER 65532:65532
+ENTRYPOINT ["/transferctl"]
+
+# For demo.py only. No service runs it and `build` leaves it out without --demo.
+FROM scratch AS demotool
+COPY --from=build /out/demotool /demotool
+USER 65532:65532
+ENTRYPOINT ["/demotool"]
+
+FROM scratch AS clapet
+COPY --from=build-clapet /src/build/clapet-sim /clapet-sim
+USER 65532:65532
+ENTRYPOINT ["/clapet-sim"]

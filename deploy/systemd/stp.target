@@ -1,0 +1,7 @@
+# CONTROL and SOURCE are not here: a person runs their commands
+# (deploy/systemd/README.md).
+[Unit]
+Description=Secure transfer platform: single-host development appliance
+
+[Install]
+WantedBy=default.target
