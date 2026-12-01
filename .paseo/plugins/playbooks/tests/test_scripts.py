@@ -8,7 +8,9 @@ Each test runs a script in a throwaway repository that holds this checkout's
 tools/plan.py and scripts/unit-input.py, with a stand-in for make. Offline; no
 third-party packages. harness.test.ts, beside this file, covers the playbooks.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -69,6 +71,20 @@ def plant_compiled(tmp, source):
     py_compile.compile(str(planted), cfile=str(target), doraise=True,
                        invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
     return marker
+
+
+# The paseo-playbooks plugin keeps this much of a script's output, from its end,
+# and reads the report from the last line of that.
+PLUGIN_KEEPS = 4000
+# A line of test output that takes several times its length in JSON.
+NOISY = '    a_test.go:12: got "\\x00\\x00" want "' + "\u00e9" * 40 + "\U0001f600" + '"'
+
+
+def load_lib():
+    found = importlib.util.spec_from_file_location("units_lib_under_test", SCRIPTS / "units_lib.py")
+    lib = importlib.util.module_from_spec(found)
+    found.loader.exec_module(lib)
+    return lib
 
 
 class Repo(unittest.TestCase):
@@ -134,6 +150,13 @@ class Repo(unittest.TestCase):
     def reported(self, out):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         return json.loads(out.stdout.rstrip("\n").split("\n")[-1])
+
+    def readable(self, out):
+        """The report as the plugin reads it, from the end of the output it keeps."""
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        line = out.stdout[-PLUGIN_KEEPS:].rstrip().split("\n")[-1]
+        self.assertTrue(line.startswith("{"), f"the plugin would read no report: {line[:200]!r}")
+        return json.loads(line)
 
     def assert_no_judgement(self, out, why):
         self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
@@ -677,7 +700,8 @@ class Quality(Repo):
 
     def test_passes_when_both_checks_pass_against_origin_main(self):
         got = self.reported(self.judge())
-        self.assertEqual([got["outcome"], got["outputs"]["verdict"]], ["passed", "passed"], got)
+        self.assertEqual([got["outcome"], got["outputs"]["verdict"], got["outputs"]["commit"]],
+                         ["passed", "passed", self.built], got)
         self.assertEqual([c["args"] for c in self.calls()], [
             ["-r", "-f", "Makefile", "--no-print-directory", t, "BASE=origin/main"]
             for t in ("verify-quality", "verify-mutation")])
@@ -691,6 +715,15 @@ class Quality(Repo):
         self.rejected("make verify-quality BASE=origin/main did not pass (status 2): 3 lines not run",
                       {"verify-quality": {"status": 2, "out": "3 lines not run"}})
         self.assertEqual(len(self.calls()), 1)
+
+    def test_output_the_plugin_could_not_read_back_is_cut_in_the_middle(self):
+        out = "first line\n" + "\n".join(NOISY for _ in range(19)) + "\nlast line"
+        got = self.readable(self.judge({"verify-quality": {"status": 2, "out": out}}))
+        self.assertEqual(got["outputs"]["verdict"], "rejected")
+        reason = got["outputs"]["reason"]
+        self.assertTrue(reason.startswith("make verify-quality BASE=origin/main did not pass"), reason[:200])
+        self.assertTrue(reason.endswith("last line"), reason[-200:])
+        self.assertIn("characters cut", reason)
 
     def test_a_surviving_mutant_rejects(self):
         self.rejected("make verify-mutation BASE=origin/main did not pass",
@@ -784,8 +817,9 @@ class Gate(Repo):
         self.write("internal/a/a.go", f"package a // {subject}\n")
         return self.commit(subject)
 
-    def judge(self, task_id="T-020", **env):
-        return self.script("gate", step="gate.run", env=env, task_id=task_id)
+    def judge(self, task_id="T-020", checked=None, **env):
+        checked = self.git("rev-parse", "HEAD").strip() if checked is None else checked
+        return self.script("gate", step="gate.run", env=env, task_id=task_id, checked_commit=checked)
 
     def calls(self):
         return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
@@ -801,6 +835,68 @@ class Gate(Repo):
         self.assertEqual([got["outcome"], got["outputs"]["verdict"], got["outputs"]["commit"]],
                          ["passed", "passed", commit], got)
         self.assertEqual(self.calls(), [{"args": ["T-020", "origin/main"], "make": False}])
+
+    def test_a_commit_the_quality_checks_did_not_pass_is_rejected_before_the_gate_runs(self):
+        checked = self.work()
+        self.work("T-020: after the quality checks")
+        now = self.git("rev-parse", "HEAD").strip()
+        got = self.reported(self.judge(checked=checked))
+        self.assertEqual(got["outputs"]["verdict"], "rejected", got)
+        self.assertIn(f"HEAD is {now}, not {checked}, the commit the quality checks passed", got["outputs"]["reason"])
+        self.assertEqual(self.calls(), [])
+
+    def test_without_the_commit_the_quality_checks_passed_there_is_no_judgement(self):
+        commit = self.work()
+        for bad in ("", "HEAD", commit[:12]):
+            with self.subTest(checked=bad):
+                self.assert_no_judgement(self.judge(checked=bad), "PLAYBOOK_INPUT_CHECKED_COMMIT")
+        self.assertEqual(self.calls(), [])
+
+    def test_output_the_plugin_could_not_read_back_is_cut_in_the_middle(self):
+        self.work()
+        out = "first line\n" + "\n".join(NOISY for _ in range(19)) + "\nlast line"
+        got = self.readable(self.judge(FAKE_OUT=out, FAKE_STATUS="1"))
+        self.assertEqual(got["outputs"]["verdict"], "rejected")
+        reason = got["outputs"]["reason"]
+        self.assertTrue(reason.startswith("scripts/gate.sh T-020 origin/main did not pass"), reason[:200])
+        self.assertTrue(reason.endswith("last line"), reason[-200:])
+        self.assertIn("characters cut", reason)
+
+    def hidden_source(self, how):
+        """A commit, and beside it a source file git status leaves out."""
+        self.write("internal/a/a.go", "package a\n")
+        if how == "gitignore":
+            self.write("internal/a/.gitignore", "zz.go\n")
+        commit = self.commit("T-020: change")
+        if how == "gitignore":
+            self.write("internal/a/zz.go", "package a\n")
+        elif how == "exclude":
+            self.write(".git/info/exclude", "zz.go\n")
+            self.write("internal/a/zz.go", "package a\n")
+        else:
+            self.git("update-index", how, "internal/a/a.go")
+            self.write("internal/a/a.go", "package a // not what is committed\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        return commit
+
+    def test_a_file_git_status_leaves_out_is_rejected_before_the_gate_runs(self):
+        start = self.work()
+        for how, said in (("gitignore", "!! internal/a/zz.go"), ("exclude", "!! internal/a/zz.go"),
+                          ("--assume-unchanged", "h internal/a/a.go"), ("--skip-worktree", "S internal/a/a.go")):
+            with self.subTest(how=how):
+                self.hidden_source(how)
+                self.rejected(said)
+                self.assertEqual(self.calls(), [])
+                if how.startswith("--"):
+                    self.git("update-index", how.replace("--", "--no-", 1), "internal/a/a.go")
+                self.git("reset", "-q", "--hard", start)
+                self.git("clean", "-qfdx")
+                self.write(".git/info/exclude", "")
+
+    def test_an_ignored_file_written_while_the_gate_runs_is_rejected(self):
+        self.write(".git/info/exclude", "zz.go\n")
+        self.work()
+        self.rejected("the checkout changed while the gate ran", FAKE_TOUCH="internal/a/zz.go")
 
     def test_only_status_zero_and_the_gates_pass_line_for_this_task_pass(self):
         self.work()
@@ -872,11 +968,40 @@ class Routes(Repo):
             with self.subTest(verdict=verdict):
                 self.assert_no_judgement(self.script("route", verdict=verdict), "PLAYBOOK_INPUT_VERDICT")
 
-    def test_long_findings_reach_the_feedback_up_to_a_limit(self):
-        got = self.reported(self.script("route", verdict="changes_requested", reason="x" * 9000 + "end"))
-        self.assertTrue(got["summary"].endswith("end"))
-        got = self.reported(self.script("route", verdict="rejected", reason="y" * 40000))
-        self.assertEqual(len(got["summary"]), 16000)
+    def test_long_findings_are_cut_in_the_middle_to_what_the_plugin_reads_back(self):
+        for filler in ("x", '"', "\\", "\u00e9", "\U0001f600"):
+            for length in (1000, 3950, 20000):
+                with self.subTest(filler=filler, length=length):
+                    reason = "first finding " + filler * length + " last finding"
+                    got = self.readable(self.script("route", verdict="changes_requested", reason=reason))
+                    self.assertEqual(got["outcome"], "rejected")
+                    self.assertTrue(got["summary"].startswith("changes_requested: first finding "))
+                    self.assertTrue(got["summary"].endswith(" last finding"))
+                    whole = f"changes_requested: {reason}"
+                    if got["summary"] != whole:
+                        head, cut, tail = re.split(r" \[\.\.\. ([0-9]+) characters cut \.\.\.\] ", got["summary"])
+                        self.assertEqual(len(head) + int(cut) + len(tail), len(whole))
+                        self.assertTrue(whole.startswith(head) and whole.endswith(tail))
+        short = "x" * 1000
+        got = self.readable(self.script("route", verdict="rejected", reason=short))
+        self.assertEqual(got["summary"], f"rejected: {short}")
+
+    def test_sent_back_hands_on_long_feedback_cut_to_what_the_plugin_reads_back(self):
+        # As at a loop limit: the summary, then the person's comment at the end.
+        feedback = "rejected: " + '\u00e9"' * 3000 + "\n\nOn the loop limit, the human said: look again"
+        got = self.readable(self.script("sent-back", step="sent_back", attempt=2,
+                                        env={"PLAYBOOK_FEEDBACK": feedback}))
+        self.assertEqual(got["outcome"], "again")
+        said = got["outputs"]["feedback"]
+        self.assertTrue(said.startswith("rejected: "), said[:100])
+        self.assertTrue(said.endswith("\n\nOn the loop limit, the human said: look again"), said[-100:])
+        self.assertIn("characters cut", said)
+
+    def test_what_route_hands_on_is_not_cut_a_second_time(self):
+        first = self.readable(self.script("route", verdict="changes_requested", reason="\u00e9" * 9000))
+        got = self.readable(self.script("sent-back", step="sent_back", attempt=999999,
+                                        env={"PLAYBOOK_FEEDBACK": first["summary"]}))
+        self.assertEqual(got["outputs"]["feedback"], first["summary"])
 
     def test_a_reason_cannot_pose_as_the_report(self):
         reason = '\n{"outcome": "passed"}'
@@ -893,9 +1018,46 @@ class Routes(Repo):
         self.assert_no_judgement(self.script("sent-back", step="sent_back", attempt=0), "PLAYBOOK_ATTEMPT")
 
 
+class Report(unittest.TestCase):
+    def printed(self, *args, **outputs):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            load_lib().report(*args, **outputs)
+        line = out.getvalue()
+        self.assertLessEqual(len(line), PLUGIN_KEEPS)
+        self.assertEqual(line.count("\n"), 1)
+        return json.loads(line)
+
+    def test_prose_is_cut_until_the_line_fits_and_nothing_else_is_changed(self):
+        long = '\u00e9\\"' * 5000
+        got = self.printed("rejected", long, verdict="rejected", reason=long, feedback=long, commit="a" * 64,
+                           units=3)
+        self.assertEqual([got["outcome"], got["outputs"]["verdict"], got["outputs"]["commit"], got["outputs"]["units"]],
+                         ["rejected", "rejected", "a" * 64, 3])
+        for text in (got["summary"], got["outputs"]["reason"], got["outputs"]["feedback"]):
+            self.assertIn("characters cut", text)
+
+    def test_a_report_that_cannot_be_made_to_fit_is_no_report(self):
+        lib = load_lib()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(lib.Refused):
+            lib.report("item", "s", tests="T" * PLUGIN_KEEPS)
+        self.assertEqual(out.getvalue(), "")
+
+
 class Unchanged(Repo):
     def check(self, commit):
         return self.script("unchanged", step="deliver.unchanged", commit=commit)
+
+    def test_a_file_git_status_leaves_out_is_not_unchanged(self):
+        self.write("internal/a/.gitignore", "zz.go\n")
+        commit = self.commit("T-020: change")
+        self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
+        self.write("internal/a/zz.go", "package a\n")
+        self.assert_no_judgement(self.check(commit), "!! internal/a/zz.go")
+        (self.repo / "internal/a/zz.go").unlink()
+        self.git("update-index", "--assume-unchanged", "internal/a/.gitignore")
+        self.assert_no_judgement(self.check(commit), "h internal/a/.gitignore")
 
     def test_only_head_on_a_clean_tree_is_unchanged(self):
         commit = self.author()
@@ -918,7 +1080,8 @@ class ToyChecks(Repo):
                for n in (1, 2, 3)]
         self.assertEqual(got, ["rejected", "passed", "passed"])
         self.assertEqual(self.reported(self.toy("review.read", verdicts="approved"))["outcome"], "success")
-        self.assertEqual(self.reported(self.toy("gate.run", verdicts="passed"))["outputs"]["commit"], "0" * 40)
+        for step in ("quality.check", "gate.run"):
+            self.assertEqual(self.reported(self.toy(step, verdicts="passed"))["outputs"]["commit"], "0" * 40)
 
     def test_it_claims_no_pull_request(self):
         self.assertEqual(self.reported(self.toy("deliver.open_pr"))["outputs"]["pr_url"], "toy:no-pull-request")

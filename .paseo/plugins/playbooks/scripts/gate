@@ -2,12 +2,14 @@
 """Step run of the gate playbook: scripts/gate.sh for the task of this run
 against a freshly fetched origin/main.
 
-Input: task_id. Every commit of the branch must start with that id, so the gate
-cannot be pointed at a different task. Outcomes passed and rejected, with the
-same word as the output verdict, the reason, and the commit judged. Passed only
-when gate.sh exits 0 and ends with its own PASS line for the task, on a
-committed tree that is the same afterwards. A fetch that fails gives no
-judgement: an old origin/main would require less.
+Inputs: task_id, checked_commit (the commit the quality checks passed). HEAD must
+be that commit: a restart can reach this step after HEAD moved. Every commit of
+the branch must start with the task id, so the gate cannot be pointed at a
+different task. Outcomes passed and rejected, with the same word as the output
+verdict, the reason, and the commit judged. Passed only when gate.sh exits 0 and
+ends with its own PASS line for the task, on a checkout that holds the commit at
+HEAD and nothing else, ignored files included, and is the same afterwards. A
+fetch that fails gives no judgement: an old origin/main would require less.
 """
 import importlib.util
 import os
@@ -29,13 +31,16 @@ BASE = "origin/main"
 def step():
     root = lib.checkout()
     task = lib.env("PLAYBOOK_INPUT_TASK_ID", lib.TASK)
+    checked = lib.env("PLAYBOOK_INPUT_CHECKED_COMMIT", lib.COMMIT_ID)
     lib.git(root, "fetch", "--quiet", "origin", "main")
     judged = lib.head(root)
 
     def verdict(word, reason):
-        reason = lib.one_line(reason, 2000)
-        lib.report(word, reason, verdict=word, reason=reason, commit=judged)
+        reason = lib.cut(lib.one_line(reason, None), lib.REASON_ROOM)
+        lib.report(word, reason, summary_room=300, verdict=word, reason=reason, commit=judged)
 
+    if judged != checked:
+        return verdict("rejected", f"HEAD is {judged}, not {checked}, the commit the quality checks passed")
     shadow = lib.shadowing(root)
     if shadow:
         return verdict("rejected", shadow)
@@ -46,15 +51,16 @@ def step():
     others = [s for s in subjects if not s.startswith(f"{task}: ")]
     if others:
         return verdict("rejected", f"every commit message must start with '{task}: ': {' / '.join(others)}")
-    left = lib.dirty(root)
+    left = lib.unlike_head(root)
     if left:
-        return verdict("rejected", f"uncommitted changes: {', '.join(left)}")
+        return verdict("rejected", "uncommitted changes, ignored files included: the gate reads them and "
+                       f"they are not in the commit: {', '.join(left)}")
     status, tail = lib.stream(["scripts/gate.sh", task, BASE], root)
     if status != 0 or not tail or tail[-1] != f"gate: PASS {task}":
         said = " / ".join(tail)[-1700:]
         return verdict("rejected", f"scripts/gate.sh {task} {BASE} did not pass (status {status}): {said}")
     # The gate ran the change's code, which may have written.
-    if lib.head(root) != judged or lib.dirty(root):
+    if lib.head(root) != judged or lib.unlike_head(root):
         return verdict("rejected", "the checkout changed while the gate ran")
     verdict("passed", f"gate: PASS {task} at {judged[:12]}")
 

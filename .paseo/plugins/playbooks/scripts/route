@@ -5,7 +5,8 @@ send the run back, so one of these follows each block that can send work back.
 
 Inputs: verdict, reason. Outcome passed for exactly passed or approved, rejected
 for exactly rejected or changes_requested, with the reason as the summary, which
-the plugin hands to the target of the goto as feedback. Anything else fails.
+the plugin hands to the target of the goto as feedback. A reason longer than the
+plugin reads back is cut in the middle, with a mark. Anything else fails.
 """
 import importlib.util
 import os
@@ -24,14 +25,13 @@ _found.loader.exec_module(lib)
 
 ROUTES = {"passed": "passed", "approved": "passed", "rejected": "rejected", "changes_requested": "rejected"}
 VERDICT = re.compile("|".join(ROUTES))
-# Longer than other summaries: a reviewer's findings travel in it.
-MAX_FEEDBACK = 16000
 
 
 def step():
     word = lib.env("PLAYBOOK_INPUT_VERDICT", VERDICT)
     reason = os.environ.get("PLAYBOOK_INPUT_REASON", "")
-    lib.report(ROUTES[word], f"{word}: {reason}", summary_limit=MAX_FEEDBACK)
+    # Longer than other summaries: a reviewer's findings travel in it.
+    lib.report(ROUTES[word], f"{word}: {reason}", summary_room=lib.ROUTE_ROOM)
 
 
 if __name__ == "__main__":

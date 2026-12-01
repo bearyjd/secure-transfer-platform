@@ -4,8 +4,10 @@ says whether this pass is the first or was sent back, and hands on the feedback.
 
 Outcome first on the step's first attempt, again on any later one: only a goto
 from a step after it runs it again. The output feedback is what the goto handed
-over. The plugin's `when: { loop: ... }` cannot say this: the unit loop's own
-gotos raise the loop count of every step after it.
+over, cut in the middle, with a mark, if it is longer than the plugin reads
+back: at a loop limit a person's comment is at its end. The plugin's
+`when: { loop: ... }` cannot say this: the unit loop's own gotos raise the loop
+count of every step after it.
 """
 import importlib.util
 import os
@@ -28,7 +30,7 @@ def step():
     if attempt == 1:
         return lib.report("first", "the first pass: nothing was sent back", feedback="none")
     feedback = os.environ.get("PLAYBOOK_FEEDBACK") or "none given"
-    lib.report("again", f"sent back, pass {attempt}", feedback=feedback)
+    lib.report("again", f"sent back, pass {attempt}", feedback=lib.cut(feedback, lib.FEEDBACK_ROOM))
 
 
 if __name__ == "__main__":

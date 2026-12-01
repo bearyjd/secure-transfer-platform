@@ -9,6 +9,7 @@ manager: { mode: none }
 
 inputs:
   task_id: { type: string, default: toy-task }
+  checked_commit: { type: string, default: "0000000000000000000000000000000000000000" }
   verdicts: { type: string, default: "passed" }
 
 outputs:

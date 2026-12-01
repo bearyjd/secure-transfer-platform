@@ -50,6 +50,7 @@ let Runtime: new (store: unknown, options: Record<string, unknown>) => {
   dispose(): Promise<void>;
   startPlaybook(caller: unknown, id: string, inputs: Record<string, unknown>, options: { playbook: unknown }): Promise<{ id: string }>;
   decideGate(runId: string, gateId: string, decision: Record<string, unknown>): Promise<unknown>;
+  restartRun(runId: string, stepId: string, comment: string | null, by: string | null): Promise<unknown>;
 };
 let RunStore: new (dir: string) => Store;
 
@@ -58,7 +59,7 @@ let entries = new Map<string, Loaded>();
 let runs = 0;
 const runtimes: Array<{ dispose(): Promise<void> }> = [];
 /** What a test needs to decide a gate of a run and to wait for what follows. */
-const started_ = new Map<string, { decideGate(gateId: string, decision: Record<string, unknown>): Promise<unknown>; settled(after?: string): Promise<Run> }>();
+const started_ = new Map<string, { decideGate(gateId: string, decision: Record<string, unknown>): Promise<unknown>; restart(stepId: string): Promise<unknown>; settled(after?: string): Promise<Run> }>();
 
 beforeAll(async () => {
   ({ loadPlaybooks } = await import(path.join(checkout, "server/loader.ts")));
@@ -108,7 +109,11 @@ async function run(id: string, inputs: Record<string, unknown> = {}, given?: { p
       };
       wake();
     });
-  started_.set(started.id, { decideGate: (gateId, decision) => runtime.decideGate(started.id, gateId, decision), settled });
+  started_.set(started.id, {
+    decideGate: (gateId, decision) => runtime.decideGate(started.id, gateId, decision),
+    restart: (stepId) => runtime.restartRun(started.id, stepId, null, "test"),
+    settled,
+  });
   const done = await settled();
   show(id, inputs, done);
   return done;
@@ -132,6 +137,15 @@ async function decide(r: Run, decision: "approved" | "rejected", comment = "test
   await handle.decideGate(gate, { decision, comment, by: "test", via: "panel", now: new Date().toISOString() });
   const done = await handle.settled(gate);
   show(`decided ${gate}: ${decision}`, {}, done);
+  return done;
+}
+
+/** Restarts an ended run from a step, as a person would, and waits for it to end or to ask. */
+async function restart(r: Run, stepId: string): Promise<Run> {
+  const handle = started_.get(r.id)!;
+  await handle.restart(stepId);
+  const done = await handle.settled();
+  show(`restarted from ${stepId}`, {}, done);
   return done;
 }
 
@@ -185,7 +199,7 @@ const HANDED: Record<string, Record<string, Record<string, string>>> = {
     request: { task_id: TASK_ID, reason: "{{ steps.pick.outputs.reason }}" },
   },
   quality: { check: { task_id: TASK_ID, spec_commit: SPEC_COMMIT } },
-  gate: { run: { task_id: TASK_ID } },
+  gate: { run: { task_id: TASK_ID, checked_commit: "{{ playbook.inputs.checked_commit }}" } },
   review: { read: { task_id: TASK_ID, commit: COMMIT } },
   deliver: { unchanged: { commit: COMMIT }, open_pr: { task_id: TASK_ID, commit: COMMIT } },
 };
@@ -261,7 +275,7 @@ describe("the composed task playbook", () => {
     expect(sources("rework")).toEqual({ task_id: TASK_ID, spec_commit: specCommit, feedback: "{{ steps.sent_back.outputs.feedback }}" });
     expect(sources("quality.check")).toEqual({ task_id: TASK_ID, spec_commit: specCommit });
     expect(sources("quality_verdict")).toEqual({ verdict: "{{ steps.quality.check.outputs.verdict }}", reason: "{{ steps.quality.check.outputs.reason }}" });
-    expect(sources("gate.run")).toEqual({ task_id: TASK_ID });
+    expect(sources("gate.run")).toEqual({ task_id: TASK_ID, checked_commit: "{{ steps.quality.check.outputs.commit }}" });
     expect(sources("gate_verdict")).toEqual({ verdict: "{{ steps.gate.run.outputs.verdict }}", reason: "{{ steps.gate.run.outputs.reason }}" });
     expect(sources("review.read")).toEqual({ task_id: TASK_ID, commit });
     expect(sources("review_verdict")).toEqual({ verdict: "{{ steps.review.read.outputs.verdict }}", reason: "{{ steps.review.read.outputs.findings }}" });
@@ -273,6 +287,15 @@ describe("the composed task playbook", () => {
   it("puts every step after the one before it, so none runs past a rejection", () => {
     const order = ["sent_back", "rework", "quality.check", "quality_verdict", "gate.run", "gate_verdict", "review.read", "review_verdict", "approve", "deliver.unchanged", "deliver.open_pr"];
     expect(order.slice(1).map((id) => step(id).needs)).toEqual(order.slice(0, -1).map((id) => [id]));
+  });
+
+  // The plugin gives a script that exits 0 without a readable report its step's first outcome.
+  it.each(["sent_back", "quality.check", "quality_verdict", "gate.run", "gate_verdict", "review_verdict", "deliver.unchanged"])("reads no verdict into an unread report of %s", (id) => {
+    for (const playbook of [task(), entries.get("toy_task")!.playbook!]) {
+      const found = playbook.steps.find((s) => s.id === id)!;
+      expect(found.outcomes[0]).toBe("no_verdict");
+      expect((found.on as Record<string, unknown>).no_verdict).toMatchObject({ kind: "fail" });
+    }
   });
 
   it("sends every rejection to sent_back, within its limit", () => {
@@ -466,7 +489,7 @@ print(json.dumps({"outcome": "success", "summary": "stub " + step, "outputs": ou
  * quality check passes unless the code holds its marker.
  */
 const STUB_MAKE = `#!/usr/bin/env python3
-import json, pathlib, sys
+import json, os, pathlib, sys
 if "next-unit" in sys.argv:
     built = pathlib.Path("internal/a/a.go").read_text()
     left = [u for u in ("internal/a:Parse", "internal/a:Store.Put") if "built " + u not in built]
@@ -474,15 +497,27 @@ if "next-unit" in sys.argv:
 for target, marker in (("verify-quality", "BADQ"), ("verify-mutation", "BADM")):
     if target in sys.argv:
         failed = marker in pathlib.Path("internal/a/a.go").read_text()
+        if failed and os.environ.get("STUB_NOISY"):
+            print("\\n".join([os.environ["STUB_NOISY"]] * 20))
         print(f"{target}: {'FAIL ' + marker if failed else 'PASS'}")
         sys.exit(2 if failed else 0)
 `;
 
 /** Stands in for scripts/gate.sh. */
 const STUB_GATE = `#!/bin/sh
-if grep -q BADG internal/a/a.go; then echo "gate stand-in: BADG"; exit 1; fi
+if grep -q BADG internal/a/a.go; then
+  if [ -n "$STUB_NOISY" ]; then
+    i=0
+    while [ $i -lt 20 ]; do printf '%s\\n' "$STUB_NOISY"; i=$((i + 1)); done
+  fi
+  echo "gate stand-in: BADG"
+  exit 1
+fi
 echo "gate: PASS $1"
 `;
+
+/** A line of test output that takes several times its length in JSON. */
+const NOISY = `    a_test.go:12: got "\\x00\\x00" want "${"\u00e9".repeat(40)}\u{1f600}"`;
 
 describe("the real playbooks, with only the role steps and make stubbed", () => {
   const saved = { ...process.env };
@@ -603,7 +638,7 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
       git("reset", "-q", "--hard", start);
       git("clean", "-qfdx", "--exclude=.paseo");
       await rm(log, { force: true });
-      for (const name of ["STUB_WEAKENS_AT", "STUB_BUILDS", "STUB_REWORK", "STUB_REVIEW", "STUB_WRITE"]) delete process.env[name];
+      for (const name of ["STUB_WEAKENS_AT", "STUB_BUILDS", "STUB_REWORK", "STUB_REVIEW", "STUB_WRITE", "STUB_NOISY"]) delete process.env[name];
       Object.assign(process.env, stubs);
       return real("task", { task_id: "T-020" });
     }
@@ -635,6 +670,95 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
       expect(steps(seen)).toEqual([...BUILD, "rework", "read"]);
       expect(seen[3]!.inputs.feedback).toContain(said);
       expect(seen[3]!.inputs.feedback).toContain(marker);
+    });
+
+    /** The feedback of a long rejection as rework got it: both ends, a mark, and a line the plugin reads. */
+    function cut(feedback: string, start: string, end: string) {
+      expect(feedback.slice(0, start.length)).toBe(start);
+      expect(feedback.slice(-end.length)).toBe(end);
+      expect(feedback).toContain("characters cut");
+      expect(JSON.stringify(feedback).length).toBeLessThan(4000);
+    }
+
+    it.each([
+      ["BADQ", "quality_verdict", "rejected: make verify-quality BASE=origin/main did not pass"],
+      ["BADM", "quality_verdict", "rejected: make verify-mutation BASE=origin/main did not pass"],
+      ["BADG", "gate_verdict", "rejected: scripts/gate.sh T-020 origin/main did not pass"],
+    ])("sends a rejection with quoted and non-ASCII output (%s) to rework", async (marker, at, said) => {
+      const asked = await task({ STUB_BUILDS: marker, STUB_NOISY: NOISY });
+      expect([asked.status, pending(asked).length, outcome(asked, at)]).toEqual(["waiting_gate", 1, "passed"]);
+      expect(count(asked, "goto", at)).toBe(1);
+      const seen = await handed();
+      expect(steps(seen)).toEqual([...BUILD, "rework", "read"]);
+      cut(seen[3]!.inputs.feedback!, said, marker);
+    });
+
+    // The stand-in reviewer is a script, whose own report the plugin would cut: a real reviewer reports
+    // through a tool. So the long findings are put on the verdict step's input instead.
+    it.each([
+      ["plain", "x", 5000],
+      ["plain and longer", "x", 40_000],
+      ["quoted", '"', 3000],
+      ["non-ASCII", "\u00e9", 3000],
+    ])("sends a review with long findings (%s) back to rework", async (_, filler, length) => {
+      const playbook = stubbed("task");
+      const input = playbook.steps.find((s) => s.id === "review_verdict")!.inputs.reason!;
+      const template = input.source;
+      input.source = `first finding ${filler.repeat(length)} last finding`;
+      expect(template).toBe("{{ steps.review.read.outputs.findings }}");
+      git("reset", "-q", "--hard", start);
+      git("clean", "-qfdx", "--exclude=.paseo");
+      await rm(log, { force: true });
+      for (const name of ["STUB_WEAKENS_AT", "STUB_BUILDS", "STUB_REWORK", "STUB_WRITE", "STUB_NOISY"]) delete process.env[name];
+      process.env.STUB_REVIEW = "changes_requested,approved";
+      const asked = await run("task", { task_id: "T-020" }, { playbook, dir });
+      expect([asked.status, pending(asked).length, count(asked, "goto", "review_verdict")]).toEqual(["waiting_gate", 1, 1]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual([...BUILD, "read", "rework", "read"]);
+      cut(seen[4]!.inputs.feedback!, "changes_requested: first finding ", " last finding");
+    });
+
+    it("sends a person's long rejection to rework", async () => {
+      const asked = await task();
+      const again = await decide(asked, "rejected", `begin ${'\u00e9"'.repeat(2250)} and the end`);
+      expect([again.status, pending(again).length]).toEqual(["waiting_gate", 1]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual([...BUILD, "read", "rework", "read"]);
+      cut(seen[4]!.inputs.feedback!, "begin ", " and the end");
+    });
+
+    it("hands rework a person's comment at a loop limit behind a long reason", async () => {
+      const asked = await task({ STUB_BUILDS: "BADG", STUB_REWORK: "nothing", STUB_NOISY: NOISY });
+      expect(pending(asked).map((g) => g.id)).toEqual([expect.stringMatching(/^loop-gate_verdict-sent_back/)]);
+      await handed();
+      const again = await decide(asked, "approved", "look at the last line");
+      expect(pending(again).map((g) => g.id)).toEqual([expect.stringMatching(/^loop-gate_verdict-sent_back/)]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual(["rework"]);
+      cut(seen[0]!.inputs.feedback!, "rejected: scripts/gate.sh T-020", "said: look at the last line");
+    });
+
+    it("a restart from the gate sends a commit the quality checks did not judge back through them", async () => {
+      const url = git("remote", "get-url", "origin");
+      git("remote", "set-url", "origin", path.join(scratch, "no-origin.git"));
+      const failed = await task().finally(() => git("remote", "set-url", "origin", url));
+      expect([failed.status, outcome(failed, "gate.run"), count(failed, "step_outcome", "quality.check")]).toEqual(["failed", "failure", 1]);
+      const checked = git("rev-parse", "HEAD");
+      expect(failed.steps["quality.check"]!.outputs?.commit).toBe(checked);
+      const code = path.join(dir, "internal/a/a.go");
+      await writeFile(code, `${await readFile(code, "utf8")}// BADQ BADM\n`);
+      git("commit", "-q", "-a", "-m", "T-020: after the quality checks");
+      const unjudged = git("rev-parse", "HEAD");
+      await handed();
+      const asked = await restart(failed, "gate.run");
+      expect([asked.status, pending(asked).length]).toEqual(["waiting_gate", 1]);
+      expect(count(asked, "goto", "gate_verdict")).toBe(1);
+      expect(count(asked, "step_outcome", "quality.check")).toBe(2);
+      const passed = git("rev-parse", "HEAD");
+      expect([asked.steps["quality.check"]!.outputs?.commit, asked.steps["gate.run"]!.outputs?.commit]).toEqual([passed, passed]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual(["rework", "read"]);
+      expect(seen[0]!.inputs.feedback).toContain(`HEAD is ${unjudged}, not ${checked}, the commit the quality checks passed`);
     });
 
     it("hands rework the reviewer's findings", async () => {

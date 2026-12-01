@@ -37,8 +37,7 @@ def step():
     name = lib.env("PLAYBOOK_STEP_ID", lib.NAME).rpartition(".")[2]
     if name in ("check", "run"):
         word, said = nth(("passed", "rejected"))
-        outputs = {"commit": TOY_COMMIT} if name == "run" else {}
-        return lib.report(word, said, verdict=word, reason=said, **outputs)
+        return lib.report(word, said, verdict=word, reason=said, commit=TOY_COMMIT)
     if name == "read":
         word, said = nth(("approved", "changes_requested"))
         return lib.report("success", said, verdict=word, findings=said)

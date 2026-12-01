@@ -19,4 +19,6 @@ Report the output `verdict` as `approved` only if you found nothing in 1 to 5.
 Otherwise report `changes_requested` and list each finding in the output
 `findings` as: file and line, what is wrong, and the test that would have caught
 it. Be specific enough that the implementer can act without asking you
-anything.
+anything. Put the most severe finding first and keep `findings` under 3000
+characters: the middle of anything longer is cut from what the implementer is
+handed.

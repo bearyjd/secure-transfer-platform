@@ -14,6 +14,7 @@ inputs:
 outputs:
   verdict: { type: enum, values: [passed, rejected], value: "{{ steps.check.outputs.verdict }}" }
   reason: { type: string, value: "{{ steps.check.outputs.reason }}" }
+  commit: { type: string, value: "{{ steps.check.outputs.commit }}" }
 
 steps:
   - id: check
@@ -22,6 +23,7 @@ steps:
     outputs:
       verdict: { type: enum, values: [passed, rejected] }
       reason: { type: string }
+      commit: { type: string }
     outcomes: [no_verdict, passed, rejected]
     on:
       no_verdict: fail

@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """Step unchanged of the deliver playbook: what is about to be published is the
-commit the gate passed, with nothing uncommitted beside it.
+commit the gate passed, with nothing uncommitted beside it, ignored files
+included.
 
 Input: commit. Anything else gives no judgement, which fails the run.
 """
@@ -25,7 +26,7 @@ def step():
     now = lib.head(root)
     if now != commit:
         raise lib.Refused(f"HEAD is {now}, not {commit}, the commit the gate passed")
-    left = lib.dirty(root)
+    left = lib.unlike_head(root)
     if left:
         raise lib.Refused(f"uncommitted changes beside the commit the gate passed: {', '.join(left)}")
     lib.report("unchanged", f"HEAD is {commit[:12]}, the commit the gate passed")

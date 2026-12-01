@@ -45,8 +45,10 @@ steps:
     script: { run: sent-back }
     outputs:
       feedback: { type: string }
-    outcomes: [first, again]
+    outcomes: [no_verdict, first, again]
     on:
+      no_verdict: fail
+      first: complete
       again: complete
     timeout: 5m
 
@@ -90,6 +92,7 @@ steps:
     inputs:
       task_id: ~
       verdicts: "{{ playbook.inputs.gate }}"
+      checked_commit: "{{ steps.quality.outputs.commit }}"
 
   # max_loops 4: the fifth rejection by the gate asks a person.
   - id: gate_verdict

@@ -2,12 +2,14 @@
 title: Run the gate for a task
 description: >-
   A script runs scripts/gate.sh against origin/main and gives the verdict passed
-  or rejected, with the commit it judged. Without a verdict the run fails.
+  or rejected, with the commit it judged. A HEAD that is not the commit the
+  quality checks passed is rejected. Without a verdict the run fails.
 hidden: true
 manager: { mode: none }
 
 inputs:
   task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+  checked_commit: { type: string, required: true, description: "Full id of the commit the quality checks passed" }
 
 outputs:
   verdict: { type: enum, values: [passed, rejected], value: "{{ steps.run.outputs.verdict }}" }
@@ -17,7 +19,7 @@ outputs:
 steps:
   - id: run
     script: { run: gate }
-    inputs: [task_id]
+    inputs: [task_id, checked_commit]
     outputs:
       verdict: { type: enum, values: [passed, rejected] }
       reason: { type: string }

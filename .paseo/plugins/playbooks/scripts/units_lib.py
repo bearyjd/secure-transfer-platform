@@ -40,6 +40,21 @@ MAKE_VARIABLES = ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKEOVERR
 # all it runs. A change to any of these after the tests author's commit stops it.
 JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.work")
 
+# The plugin keeps the last 4,000 characters of a script's output and reads the
+# report from its last line. A longer line arrives without its start, is read as
+# no report, and the step takes its first outcome. json.dumps writes ASCII, so a
+# line's length here is its length there.
+MAX_REPORT = 3800
+# The outputs that are prose and may be shortened. Any other output is an id, a
+# word or a number and is never changed.
+PROSE = ("reason", "feedback")
+# Room, as cut() counts it, for prose handed from step to step: what a check
+# says, then the same behind the verdict, then as the next step's feedback. Each
+# is larger than the one before, so that nothing is cut twice below a loop limit.
+REASON_ROOM = 3000
+ROUTE_ROOM = 3300
+FEEDBACK_ROOM = 3500
+
 
 class Refused(Exception):
     pass
@@ -58,8 +73,45 @@ def one_line(text, limit=500):
     return "".join(c if c.isprintable() else " " for c in text)[:limit]
 
 
-def report(outcome, summary, summary_limit=2000, **outputs):
-    print(json.dumps({"outcome": outcome, "summary": one_line(summary, summary_limit), "outputs": outputs}))
+def cut(text, room):
+    """text, if it takes at most room characters inside a JSON string; else its
+    start and its end, around a mark that says how many characters of the middle
+    were cut. A quote takes two, a non-ASCII character six or twelve."""
+    def size(chars):
+        return len(json.dumps(chars)) - 2
+
+    if size(text) <= room:
+        return text
+    mark = " [... {} characters cut ...] "
+    half = max(room - len(mark.format(len(text))), 0) // 2
+
+    def fitting(chars):
+        used = count = 0
+        for c in chars:
+            used += size(c)
+            if used > half:
+                break
+            count += 1
+        return count
+
+    first, last = fitting(text), fitting(reversed(text))
+    return text[:first] + mark.format(len(text) - first - last) + text[len(text) - last:]
+
+
+def report(outcome, summary, summary_room=2000, **outputs):
+    """Print the report line, never longer than the plugin reads: the summary and
+    the PROSE outputs are cut until it fits. Raises Refused, and prints nothing,
+    if that is not enough."""
+    summary = one_line(summary, None)
+    room = MAX_REPORT
+    while room > 100:
+        line = json.dumps({
+            "outcome": outcome, "summary": cut(summary, min(room, summary_room)),
+            "outputs": {k: cut(v, room) if k in PROSE else v for k, v in outputs.items()}})
+        if len(line) <= MAX_REPORT:
+            return print(line)
+        room = room * 3 // 4
+    raise Refused(f"the report of outcome {outcome} is longer than the {MAX_REPORT} characters that are read")
 
 
 def main(step):
@@ -227,6 +279,16 @@ def stream(args, cwd):
 def dirty(root):
     """What is not committed, untracked files included; ignored files are not."""
     return names(git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"))
+
+
+def unlike_head(root):
+    """Everything by which the files of the checkout can differ from the commit
+    at HEAD: each entry of git status, ignored files included (go builds them,
+    and the change can commit the .gitignore that hides one), and each file git
+    is told not to compare, as git ls-files -v marks it. No entry is let
+    through."""
+    unseen = [e for e in names(git(root, "ls-files", "-v", "-z")) if not e.startswith("H ")]
+    return uncommitted(root, ["."]) + unseen
 
 
 def compiled(root, judge):
