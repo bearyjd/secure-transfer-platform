@@ -1,0 +1,75 @@
+#!/usr/bin/env -S python3 -I
+"""Step plan of the factory playbook: the tasks this wave builds, from
+tools/plan.py ready --git against a freshly fetched origin/main.
+
+No inputs. Outputs items, a list of {"id": "T-NNN"}: every ready task of role
+implementer. Output left: every other ready task with its role, or "none"; the
+task playbook starts with a unit spec of Go functions and is not started for
+those. Outcomes ready (items is not empty), none_buildable (only left is not)
+and nothing_ready. Gives no judgement, which fails the run, when the fetch
+fails, when a tracked file the harness judged or the plan is read from differs
+from the fresh origin/main, or when a line of the plan's answer is not
+understood.
+"""
+import importlib.util
+import os
+import pathlib
+import re
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+MAIN = "refs/remotes/origin/main"
+# What the harness judged (the playbooks, the gate and its self-test) and what
+# the plan is read from. A task runs off the origin/main of the moment it starts.
+JUDGED = (*lib.JUDGE, "tools", "tasks", "tests/gate-selftest", "acceptance/matrix.toml")
+# A line of plan.py ready: id, two spaces, role padded with spaces, title.
+LINE = re.compile(r"(T-[0-9]{3})  (lead|tests|implementer|infra) +\S.*")
+BUILDS = "implementer"
+
+
+def step():
+    root = lib.checkout()
+    shadow = lib.shadowing(root)
+    if shadow:
+        raise lib.Refused(shadow)
+    lib.git(root, "fetch", "--quiet", "origin", "main")
+    moved = lib.names(lib.git(root, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+                              MAIN, "--", *JUDGED))
+    if moved:
+        raise lib.Refused("this checkout differs from origin/main in what the harness judged or the plan is read "
+                          f"from; start the factory again: {', '.join(moved)}")
+    out = lib.run([sys.executable, "-I", "tools/plan.py", "ready", "--git"], root)
+    if out.returncode != 0:
+        said = out.stderr.decode("utf-8", errors="replace").strip()
+        raise lib.Refused(f"plan.py ready --git failed with status {out.returncode}: {said}")
+    items, left, seen = [], [], set()
+    for line in out.stdout.decode("utf-8").split("\n"):
+        if not line:
+            continue
+        found = LINE.fullmatch(line)
+        if not found or found[1] in seen:
+            raise lib.Refused(f"plan.py ready --git printed a line that is not understood: {line[:200]!r}")
+        seen.add(found[1])
+        if found[2] == BUILDS:
+            items.append({"id": found[1]})
+        else:
+            left.append(f"{found[1]} ({found[2]})")
+    listed = ", ".join(left) or "none"
+    if items:
+        outcome = "ready"
+    else:
+        outcome = "none_buildable" if left else "nothing_ready"
+    said = ", ".join(item["id"] for item in items) or "none"
+    lib.report(outcome, f"to build: {said}; ready and left for a person: {listed}", items=items, left=listed)
+
+
+if __name__ == "__main__":
+    lib.main(step)

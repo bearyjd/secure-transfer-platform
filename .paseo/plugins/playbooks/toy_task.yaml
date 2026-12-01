@@ -20,6 +20,7 @@ inputs:
 
 outputs:
   pr_url: { type: string, value: "{{ steps.deliver.outputs.pr_url }}" }
+  commit: { type: string, value: "{{ steps.gate.outputs.commit }}" }
 
 steps:
   - id: spec_tests
