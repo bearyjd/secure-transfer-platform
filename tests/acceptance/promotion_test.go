@@ -60,7 +60,7 @@ func newPromotionBench(t testing.TB, prog judge.Program) *promotionBench {
 	b.signingKey = b.file("promotion.key", b.promotionKey.Seed())
 	b.outbox, b.state = b.directory("outbox"), b.directory("state")
 	b.ca = netkit.NewAuthority(t, "promotion test CA")
-	b.server, b.client = b.ca.Server(t), b.ca.Client(t, "promotion")
+	b.server, b.client = b.ca.Server(t, netkit.Names(netkit.HighDropName)), b.ca.Client(t, "promotion")
 	b.high = b.newHigh(netkit.ServerConfig{})
 	return b
 }
