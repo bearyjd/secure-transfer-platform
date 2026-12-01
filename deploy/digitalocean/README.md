@@ -4,10 +4,12 @@ A stand-in for the physical hardware and the cloud appliances. Synthetic data
 only. `test.sh` runs the local bench on it; `l4.sh` deploys the platform's
 services on it and probes them ([L4 run](#l4-run)).
 
-**No live cloud run has been made.** The OpenTofu definition has been
+**A live run of the first slice passed on 2026-12-01** (the local bench, as
+merged on `main` at `42c587e`) **and was destroyed. It was not an L4 run:
+`l4.sh` has never been run against a cloud.** The OpenTofu definition is also
 validated and tested with a mocked provider, the scripts and the reaper with
-offline tests and stand-ins. Treat the first real `up` as a test of this code,
-and check the control panel afterwards.
+offline tests and stand-ins. Treat the first run of changed code as a test of
+that code, and check the control panel afterwards.
 
 ## What this stands in for
 
@@ -31,7 +33,7 @@ restricted is in [../../infrastructure/README.md](../../infrastructure/README.md
 - **Peripherals.** No label printer, scanner or touchscreen.
 - **Cloud administrative separation.** One team and one token manage all three
   droplets (see TM-34 in the threat model).
-- **Nothing here is L4 evidence yet.** No live run has been made, and the
+- **Nothing here is L4 evidence yet.** No live L4 run has been made, and the
   probes of `l4.sh` are provisional: AT-20 and AT-21 stay unproven.
 
 ## Cost
