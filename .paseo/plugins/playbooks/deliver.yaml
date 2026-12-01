@@ -1,0 +1,37 @@
+# T-230: publishing as a block. A person's approval comes before it, in the
+# parent. It never merges (roles/integrator).
+title: Open the pull request for a task
+description: >-
+  A script checks that HEAD is still the commit the gate passed, then the
+  integrator pushes the branch and opens a pull request.
+hidden: true
+
+inputs:
+  task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+  commit: { type: string, required: true, description: "Full id of the commit the gate passed" }
+
+outputs:
+  pr_url: { type: string, value: "{{ steps.open_pr.outputs.pr_url }}" }
+
+steps:
+  - id: unchanged
+    script: { run: unchanged }
+    inputs: [commit]
+    outcomes: [no_verdict, unchanged]
+    on:
+      no_verdict: fail
+      unchanged: complete
+    timeout: 5m
+
+  - id: open_pr
+    needs: [unchanged]
+    role:
+      name: integrator
+      prompt: >-
+        Push this branch, at commit {{ inputs.commit }} and nothing else, and
+        open a pull request against main for task {{ inputs.task_id }}. Commit
+        nothing. Do not merge it.
+    inputs: [task_id, commit]
+    outputs:
+      pr_url: { type: string }
+    timeout: 1h

@@ -1,0 +1,245 @@
+#!/usr/bin/env -S python3 -I
+"""Step integrate of the factory playbook: do the commits of this wave's pull
+requests merge with origin/main, and pass together?
+
+Inputs: items (the tasks the plan step listed), results (the fan-out's, one
+entry for each) and left (the ready tasks the wave did not start, or "none").
+Everything happens in a new clone of origin in a temporary directory, which is
+removed: nothing is pushed and no ref or file of this checkout changes.
+
+A task has a commit to check when its run completed and gave both a pr_url and
+a commit. Such a commit must be the head of a branch on origin, and must change
+only what tools/plan.py of origin/main lets its task change, so that what then
+judges the merged tree is origin/main's. The commits are merged onto
+origin/main one after another, and on the result make verify and make
+verify-acceptance run, the latter with the ids plan.py requires for each of the
+tasks (both use the network where their own image and module steps do). A task
+whose "T-NNN: " commit is already on origin/main is not merged again; its ids
+are still required.
+
+Outcome integrated: every task started has such a commit or is on origin/main,
+the checks pass and nothing was left out. incomplete: the checks pass, or there
+was nothing to check, and a task is without one or was left out. broken: a
+commit cannot be checked, changes more than it may, does not merge, or the
+checks fail. The output reason says which. Anything else gives no judgement,
+which fails the run. The pr_url is printed as the integrator reported it:
+nothing here asks the forge about it.
+"""
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+MAIN = "refs/remotes/origin/main"
+ENDS = ("completed", "failed", "canceled", "not_started")
+ACCEPTANCE_ID = re.compile(r"AT-[0-9]{2,4}")
+# Who the throwaway merge commits are by. They are never pushed.
+WHO = {f"GIT_{role}_{part}": value for role in ("AUTHOR", "COMMITTER")
+       for part, value in (("NAME", "factory"), ("EMAIL", "factory@example.invalid"))}
+
+
+def listed(name):
+    """The JSON list of objects in the input of this name."""
+    try:
+        value = json.loads(os.environ.get(name, ""))
+    except (ValueError, RecursionError):
+        value = None
+    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+        raise lib.Refused(f"{name} is not a JSON list of objects")
+    return value
+
+
+def wave():
+    """The tasks started, in order, and each one's result: exactly one for each,
+    or no judgement. The plugin gives an empty list for results too long to
+    keep."""
+    tasks = [entry.get("id") for entry in listed("PLAYBOOK_INPUT_ITEMS")]
+    if (not tasks or not all(isinstance(t, str) and lib.TASK.fullmatch(t) for t in tasks)
+            or len(set(tasks)) != len(tasks)):
+        raise lib.Refused("PLAYBOOK_INPUT_ITEMS does not list task ids, each once")
+    results = {}
+    for entry in listed("PLAYBOOK_INPUT_RESULTS"):
+        key = entry.get("key")
+        if key not in tasks or key in results or entry.get("outcome") not in ENDS:
+            raise lib.Refused(f"PLAYBOOK_INPUT_RESULTS holds an entry that is not understood: {str(entry)[:200]}")
+        results[key] = entry
+    without = [t for t in tasks if t not in results]
+    if without:
+        raise lib.Refused(f"PLAYBOOK_INPUT_RESULTS has no result for {', '.join(without)}: read the child runs")
+    return tasks, results
+
+
+def published(entry):
+    """(commit, pr_url, None), or (None, None, why there is none to check)."""
+    if entry["outcome"] != "completed":
+        return None, None, f"its run was {entry['outcome']}: {str(entry.get('error') or 'no reason given')[:200]}"
+    url, commit = entry.get("output_pr_url"), entry.get("output_commit")
+    if not isinstance(url, str) or not url.strip():
+        # Blocked, or the plugin kept no outputs because the list was too long.
+        return None, None, "its run reported no pull request"
+    if not isinstance(commit, str) or not lib.COMMIT_ID.fullmatch(commit):
+        return None, None, "its run gave no commit with its pull request"
+    return commit, lib.one_line(url, 200), None
+
+
+def plan(tree, *args):
+    return lib.run([sys.executable, "-I", "tools/plan.py", *args], tree)
+
+
+def said(out):
+    return lib.one_line((out.stdout + out.stderr).decode("utf-8", errors="replace").strip(), None)[-600:]
+
+
+def unfit(tree, base, task, commit):
+    """Why this commit cannot go into the merged tree, or None. The checkout of
+    tree stays at base: plan.py and the task list read here are origin/main's."""
+    if lib.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], tree).returncode != 0:
+        return f"origin does not hold its commit {commit}"
+    heads = lib.git(tree, "for-each-ref", f"--points-at={commit}", "--format=%(refname)",
+                    "refs/remotes/origin").decode("utf-8", errors="replace").split()
+    if not [h for h in heads if h not in (MAIN, "refs/remotes/origin/HEAD")]:
+        return f"no branch on origin has its commit {commit} as its head"
+    lib.git(tree, "update-ref", "--no-deref", "HEAD", commit)
+    out = plan(tree, "changes", task, MAIN)
+    lib.git(tree, "update-ref", "--no-deref", "HEAD", base)
+    if out.returncode != 0:
+        return f"its commit {commit} changes what the task may not: {said(out)}"
+    return None
+
+
+def merge(tree, task, commit):
+    """Merge commit into the tree's HEAD. None, or the files that conflict."""
+    args = ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+            "-c", "merge.verifySignatures=false", "merge", "--quiet", "--no-ff", "-m",
+            f"factory: combine {task}", commit]
+    out = subprocess.run(args, cwd=tree, env={**os.environ, **WHO}, capture_output=True)
+    if out.returncode == 0:
+        return None
+    conflicts = lib.names(lib.git(tree, "diff", "--name-only", "-z", "--diff-filter=U"))
+    if not conflicts:
+        raise lib.Refused(f"git merge of {task} failed with status {out.returncode}: {said(out)}")
+    lib.git(tree, "merge", "--abort")
+    return conflicts
+
+
+def required(tree, tasks):
+    """The acceptance ids the merged tree has to pass, as plan.py gives them."""
+    ids = set()
+    for task in tasks:
+        out = plan(tree, "required", task)
+        words = out.stdout.decode("utf-8", errors="replace").split()
+        if out.returncode != 0 or not all(ACCEPTANCE_ID.fullmatch(w) for w in words):
+            raise lib.Refused(f"plan.py required {task} gave no list of ids: {said(out)}")
+        ids.update(words)
+    return sorted(ids)
+
+
+def check(tree, targets):
+    """Why the merged tree does not pass, or None."""
+    shadow = lib.shadowing(tree)
+    if shadow:
+        return shadow
+    for target in targets:
+        status, tail = lib.stream([*lib.MAKE, "--no-print-directory", *target], tree)
+        if status != 0:
+            end = " / ".join(tail)[-1200:]
+            return f"make {target[0]} on the merged tree failed (status {status}): {end}"
+    return None
+
+
+def combine(root, scratch, commits):
+    """Check commits, a list of (task, commit), on a clone of origin in scratch.
+    Returns (what is wrong, as a list; what was checked)."""
+    tree = scratch / "tree"
+    url = lib.git(root, "remote", "get-url", "origin").decode("utf-8").rstrip("\n")
+    # From the checkout, so that a relative address means what it means there.
+    lib.git(root, "clone", "--quiet", "--no-checkout", "--", url, str(tree))
+    base = lib.git(tree, "rev-parse", "--verify", f"{MAIN}^{{commit}}").decode("ascii").strip()
+    lib.git(tree, "checkout", "--quiet", "--detach", base)
+    out = plan(tree, "done")
+    if out.returncode != 0:
+        raise lib.Refused(f"plan.py done failed: {said(out)}")
+    done = set(out.stdout.decode("utf-8", errors="replace").split())
+    fresh = [(task, commit) for task, commit in commits if task not in done]
+    wrong = []
+    for task, commit in fresh:
+        why = unfit(tree, base, task, commit)
+        if why:
+            wrong.append(f"{task}: {why}")
+    # Nothing is merged unless every commit may be: a person sees all that is wrong.
+    if wrong:
+        return wrong, ""
+    for task, commit in fresh:
+        conflicts = merge(tree, task, commit)
+        if conflicts:
+            wrong.append(f"{task}: its commit {commit} conflicts with origin/main or with a task merged before "
+                         f"it, in {', '.join(conflicts)}")
+    if wrong:
+        return wrong, ""
+    ids = required(tree, [task for task, _ in commits])
+    targets = [("verify",)]
+    if ids:
+        targets.append(("verify-acceptance", f"IDS={' '.join(ids)}"))
+    why = check(tree, targets)
+    if why:
+        return [why], ""
+    merged = ", ".join(f"{task} at {commit[:12]}" for task, commit in fresh) or "nothing"
+    already = ", ".join(task for task, _ in commits if task in done)
+    checked = (f"make verify{' and verify-acceptance for ' + ' '.join(ids) if ids else ''} passed on origin/main "
+               f"{base[:12]} with {merged} merged")
+    return [], checked + (f"; already on origin/main: {already}" if already else "")
+
+
+def step():
+    root = lib.checkout()
+    left = os.environ.get("PLAYBOOK_INPUT_LEFT", "")
+    if not left:
+        raise lib.Refused("PLAYBOOK_INPUT_LEFT is missing")
+    tasks, results = wave()
+    commits, urls, without = [], [], []
+    for task in tasks:
+        commit, url, why = published(results[task])
+        if why:
+            without.append(f"{task}: {why}")
+        else:
+            commits.append((task, commit))
+            urls.append(f"{task}: {url}")
+    wrong, checked = [], "nothing to check: no task of this wave opened a pull request"
+    if commits:
+        scratch = pathlib.Path(tempfile.mkdtemp(prefix="stp-factory-")).resolve()
+        try:
+            if scratch.is_relative_to(root):
+                raise lib.Refused(f"the temporary directory {scratch} is inside the checkout")
+            wrong, checked = combine(root, scratch, commits)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    parts = []
+    if wrong:
+        outcome = "broken"
+        parts.append(f"Not to be merged as they are. {'; '.join(wrong)}")
+    else:
+        outcome = "incomplete" if without or left != "none" else "integrated"
+        parts.append(checked)
+    parts.append(f"Without a pull request: {'; '.join(without) or 'none'}")
+    parts.append(f"Ready and not started: {left}")
+    parts.append(f"Pull requests, as reported: {'; '.join(urls) or 'none'}")
+    reason = lib.cut(lib.one_line(". ".join(parts), None), lib.REASON_ROOM)
+    lib.report(outcome, reason, summary_room=1500, reason=reason)
+
+
+if __name__ == "__main__":
+    lib.main(step)
