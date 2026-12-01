@@ -333,7 +333,7 @@ func sync(f map[string]string) int {
 	if !ok {
 		return kit.Refuse("CONFIG_INVALID")
 	}
-	peer, ok := kit.NewPeer(f, "--high-drop", nil)
+	peer, ok := kit.NewPeer(f, "--high-drop", kit.HighDropName, nil)
 	if !ok {
 		return kit.Refuse("CONFIG_INVALID")
 	}
