@@ -155,6 +155,17 @@ func usage(u ...x509.ExtKeyUsage) func(*x509.Certificate) {
 	return func(c *x509.Certificate) { c.ExtKeyUsage = u }
 }
 
+// keyUsage gives a certificate a key usage extension with exactly this value,
+// which the library's template cannot say for a usage of no bits.
+func keyUsage(value ...byte) func(*x509.Certificate) {
+	return func(c *x509.Certificate) {
+		c.KeyUsage = 0
+		c.ExtraExtensions = []pkix.Extension{{
+			Id: asn1.ObjectIdentifier{2, 5, 29, 15}, Critical: true, Value: value,
+		}}
+	}
+}
+
 // statedUsages are the extended key usages of the cases below: whether each
 // states the usage of side. otherSide is the usage of the other side.
 func statedUsages(side, otherSide x509.ExtKeyUsage) map[string]struct {

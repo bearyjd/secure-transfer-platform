@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/url"
 	"slices"
 	"strconv"
@@ -36,6 +39,9 @@ func FuzzNewClient(f *testing.F) {
 	addDrop(testURL, "", good)
 	addDrop(testURL, "*.synthetic.invalid", good)
 	add(testURL, good)
+	noUsage := good
+	noUsage.ServerCA = newCA(f, keyUsage(0x03, 0x01, 0x00)).cert
+	add(testURL, noUsage)
 	add("https://[::1]:1/", good)
 	add("https://high-drop.test:443", good)
 	add("http://user@127.0.0.1:8443/v1?q#f", good)
@@ -75,17 +81,57 @@ func FuzzNewClient(f *testing.F) {
 }
 
 // mustBeAnAuthority fails the test unless an accepted authority file holds a
-// certificate that could have signed another.
+// certificate that could have signed another. It reads the extensions from the
+// encoding itself, not through the certificate parser and its fields, which the
+// code under test uses: basic constraints that say CA, and in a key usage
+// extension, if there is one, the bit for certificate signing (RFC 5280,
+// sections 4.2.1.3 and 4.2.1.9).
 func mustBeAnAuthority(t *testing.T, file []byte) {
 	t.Helper()
 	block, _ := pem.Decode(bytes.TrimLeft(file, " \t\r\n\v\f"))
 	if block == nil {
 		t.Fatalf("accepted authority file %q", file)
 	}
-	c, err := x509.ParseCertificate(block.Bytes)
-	if err != nil || !c.BasicConstraintsValid || !c.IsCA ||
-		(c.KeyUsage != 0 && c.KeyUsage&x509.KeyUsageCertSign == 0) {
-		t.Fatalf("accepted an authority that is none: %q (%v)", file, err)
+	var certificate struct {
+		Signed struct {
+			Version                              int `asn1:"optional,explicit,default:0,tag:0"`
+			Serial                               *big.Int
+			Algorithm, Issuer, Validity, Subject asn1.RawValue
+			PublicKey                            asn1.RawValue
+			IssuerID                             asn1.BitString   `asn1:"optional,tag:1"`
+			SubjectID                            asn1.BitString   `asn1:"optional,tag:2"`
+			Extensions                           []pkix.Extension `asn1:"optional,explicit,tag:3"`
+		}
+		Algorithm asn1.RawValue
+		Signature asn1.BitString
+	}
+	read := func(der []byte, into any) {
+		t.Helper()
+		if _, err := asn1.Unmarshal(der, into); err != nil {
+			t.Fatalf("accepted an authority that cannot be read: %q (%v)", file, err)
+		}
+	}
+	read(block.Bytes, &certificate)
+	authority := false
+	for _, extension := range certificate.Signed.Extensions {
+		switch extension.Id.String() {
+		case "2.5.29.19": // basic constraints
+			var constraints struct {
+				CA         bool `asn1:"optional"`
+				PathLength int  `asn1:"optional"`
+			}
+			read(extension.Value, &constraints)
+			authority = constraints.CA
+		case "2.5.29.15": // key usage
+			var usages asn1.BitString
+			read(extension.Value, &usages)
+			if usages.At(5) != 1 { // keyCertSign
+				t.Fatalf("accepted an authority whose key usage does not sign certificates: %q", file)
+			}
+		}
+	}
+	if !authority {
+		t.Fatalf("accepted an authority that is none: %q", file)
 	}
 }
 
@@ -102,6 +148,8 @@ func FuzzNewServer(f *testing.F) {
 	both := p.ca.server(f, named(string(HighDropName), "*.synthetic.invalid"))
 	add(HighDropName, both.cert, both.key, p.ca.cert, p.gateway.cert, p.management.cert)
 	add(HighDropName, p.server.key, p.server.cert, p.ca.key, p.gateway.key, nil)
+	add(HighDropName, p.server.cert, p.server.key, newCA(f, keyUsage(0x03, 0x01, 0x00)).cert,
+		p.gateway.cert, p.management.cert)
 	add("", nil, nil, nil, nil, nil)
 
 	f.Fuzz(func(t *testing.T, drop string, cert, key, ca, first, second []byte) {
