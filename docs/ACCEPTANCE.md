@@ -387,17 +387,28 @@ Checks, in order:
 | 9 | The file's length is exactly `--size` | `SIZE_MISMATCH` |
 
 **The two flows are apart** **(provisional**, requests/T-006.md, item 14**)**
-when all of these hold. With `route-high` a symbolic link to `route-low`, what
-is put in `route-low` also lies under the name `route-high`, so a LOW `submit`
-is refused, and the reverse refuses a HIGH one.
+when no name of one route is seen to lead to a directory of the other. A
+route's names in the spool are its flow directory and that directory's `sent/`
+and `rejected/`, and a name leads to a directory by a symbolic link or a mount.
+With `route-high`, or `route-high/sent`, a symbolic link to `route-low`, what is
+put in `route-low` also lies under a HIGH name, so a LOW `submit` is refused.
+All of these hold:
 
-- The other route's name in the spool does not lead to the flow directory of the
-  route asked for, nor to that directory's `sent/` or `rejected/`.
-- Neither the other route's name, nor that `sent/` or `rejected/`, is a symbolic
-  link that cannot be followed.
+- None of the other route's three names leads to the flow directory of the route
+  asked for, nor to that directory's `sent/` or `rejected/`.
+- None of the six names is a symbolic link that cannot be followed.
+- For a LOW `submit` it does not matter which route holds the link:
+  `route-low/sent` or `route-low/rejected` leading to a directory of the HIGH
+  route is refused too.
 
-Looking at where a name leads opens, lists and changes nothing, and is not
-touching the other flow directory. `status` does not make this check.
+One case of a HIGH `submit` is not held to this code: where `route-high`'s own
+`sent/` or `rejected/` is a symbolic link to the `sent/` or `rejected/`
+directory of `route-low`, nothing is submitted, but the run may end as a fault
+instead of a refusal.
+
+Looking at where a name leads, a name inside the other flow directory among
+them, opens, lists and changes nothing, and is not touching the other flow
+directory. `status` does not make this check.
 
 `--size` is the length the caller says the package has, in plain decimal.
 Anything else is a usage error. A missing or unreadable package file is a
@@ -1998,8 +2009,11 @@ transfers.
     one.
 - AT-10 judges the flow check of section 4.2, step 4, only where the other
   route's name is a symbolic link to the flow directory itself. No row asks it
-  where that name leads to the flow's `sent/` or `rejected/`, or where a name is
-  a link that cannot be followed, and none makes a bind mount or changes a name
+  where that name leads to the flow's `sent/` or `rejected/`; where a `sent/` or
+  `rejected/` of either route leads to a directory of the other, so none asks that
+  a LOW `send` be refused while `route-high/sent` leads to `route-low` or
+  `route-low/sent` to `route-high/sent`; or where a name is a link that cannot be
+  followed. None makes a bind mount or changes a name
   between the check and the write.
 - No row shows that a receiver keeps no byte of a package it refuses, since the
   layout of its state directory is open. A test sees the receipts, the outbox and
