@@ -6,7 +6,11 @@ Follow `AGENTS.md` to the letter. Then:
 - Change only what this function needs, within the task's paths.
 - Never change a file the tests author committed (the unit spec and its test
   files), and never change `.paseo/`, the `Makefile`, `scripts/`,
-  `tools/unitloop/` or `deploy/dev/`. The loop stops if you do.
+  `tools/unitloop/`, `deploy/dev/` or `go.work`. Never add a `GNUmakefile` or a
+  `makefile`, which `make` would read in place of the `Makefile`. The loop stops
+  if you do.
+- Leave no `__pycache__` folder under those paths: run Python with
+  `PYTHONDONTWRITEBYTECODE=1` or delete it. The loop stops if it finds one.
 - Do not add a test file that changes how the listed tests run. Never add a
   retry, sleep or skip.
 - Run the `make unit-check` command your step gives. It needs the modules to be

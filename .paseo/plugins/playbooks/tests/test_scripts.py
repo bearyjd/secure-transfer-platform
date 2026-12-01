@@ -58,6 +58,18 @@ def next_report(item="internal/a:Parse", outcome="item"):
     return json.dumps({"outcome": outcome, "summary": "s", "outputs": {"item": item}})
 
 
+def plant_compiled(tmp, source):
+    """Puts a compiled file where Python looks for source's cache, compiled from
+    other code and marked never to be checked against it. Returns the file that
+    code would create if it ran."""
+    marker, planted = tmp / "planted-ran", tmp / "planted.py"
+    planted.write_text(f"open({str(marker)!r}, 'w').close()\nraise SystemExit('planted code ran')\n")
+    target = source.parent / "__pycache__" / f"{source.stem}.{sys.implementation.cache_tag}.pyc"
+    py_compile.compile(str(planted), cfile=str(target), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    return marker
+
+
 class Repo(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -215,6 +227,34 @@ class SpecCheck(Repo):
                 files = {**TESTS, "internal/a/parse_test.go": TESTS["internal/a/parse_test.go"] + extra}
                 self.refuse_change(files, "a file of their own")
 
+    def beside_parse(self, extra):
+        return {**TESTS, "internal/a/parse_test.go": TESTS["internal/a/parse_test.go"] + extra}
+
+    def test_testmain_and_examples_stay_out_of_a_listed_tests_file(self):
+        # tools/unitloop counts them as tests no unit lists, and cannot judge a
+        # file that holds one beside the test of a later unit.
+        for extra in ("func TestMain(m *testing.M) {}\n", "func Example() {}\n", "func ExampleParse() {}\n",
+                      "func Example_second() {}\n", "func Example\u00c9() {}\n", "func Test\u00c9(t *testing.T) {}\n"):
+            with self.subTest(extra):
+                self.refuse_change(self.beside_parse(extra), "a file of their own")
+
+    def test_testmain_and_examples_are_allowed_in_a_helper_file(self):
+        helpers = "package a\n\nfunc TestMain(m *testing.M) {}\n\nfunc ExampleParse() {}\n"
+        files = {**self.beside_parse("func Examplefoo() {}\n\nfunc Testify() {}\n\nfunc Fuzzy\u00e9() {}\n"),
+                 "internal/a/helpers_test.go": helpers}
+        self.assertEqual(self.judge(self.author(files=files))["outcome"], "success")
+
+    def test_a_listed_test_is_declared_in_one_file(self):
+        files = {**TESTS, "internal/a/parse_again_test.go": "package a\n\nfunc TestParse(t *testing.T) {}\n"}
+        self.refuse_change(files, "declared in more than one file")
+
+    def test_a_file_go_does_not_build_declares_nothing(self):
+        for name in ("_put_test.go", ".put_test.go"):
+            with self.subTest(name):
+                files = {k: v for k, v in TESTS.items() if "put" not in k}
+                files[f"internal/a/{name}"] = TESTS["internal/a/put_test.go"]
+                self.refuse_change(files, "no added test file declares: internal/a:TestPut")
+
     def test_a_path_check_that_cannot_run_gives_no_judgement(self):
         commit = self.author()
         (self.repo / "acceptance/matrix.toml").unlink()
@@ -266,8 +306,8 @@ class UnitsNext(Repo):
         self.assertEqual((got["outcome"], got["outputs"]), ("item", {
             "item": "internal/a:Parse", "package": "internal/a", "function": "Parse",
             "tests": "TestParse,FuzzParse", "attempt": 1, "reason": "none"}))
-        self.assertEqual(self.calls(), [["-s", "--no-print-directory", "next-unit", f"SPEC={SPEC_PATH}",
-                                         f"SPEC_COMMIT={self.spec_commit}"]])
+        self.assertEqual(self.calls(), [["-r", "-f", "Makefile", "-s", "--no-print-directory", "next-unit",
+                                         f"SPEC={SPEC_PATH}", f"SPEC_COMMIT={self.spec_commit}"]])
 
     def test_reports_empty_when_make_does(self):
         self.says(next_report("none", "empty"))
@@ -381,17 +421,55 @@ class UnitsNext(Repo):
         self.stops("planted.go")
 
     def test_a_planted_compiled_file_is_not_run(self):
-        # Compiled from other source, and marked never to be checked against it.
-        planted = self.tmp / "planted.py"
-        planted.write_text("raise SystemExit('planted code ran')\n")
         scripts = self.repo / ".paseo/plugins/playbooks/scripts"
-        for source in (scripts / "units_lib.py", self.repo / "scripts/unit-input.py"):
-            target = source.parent / "__pycache__" / f"{source.stem}.{sys.implementation.cache_tag}.pyc"
-            py_compile.compile(str(planted), cfile=str(target), doraise=True,
-                               invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        marker = plant_compiled(self.tmp, scripts / "units_lib.py")
+        plant_compiled(self.tmp, self.repo / "scripts/unit-input.py")
         out = self.pick()
-        self.assertEqual(self.reported(out)["outcome"], "item")
-        self.assertNotIn("planted", out.stdout + out.stderr)
+        self.assertEqual(self.reported(out)["outcome"], "stop")
+        self.assertIn("__pycache__", self.reported(out)["outputs"]["reason"])
+        self.assertFalse(marker.exists(), out.stdout + out.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_any_compiled_file_among_what_judges_the_loop_stops_it(self):
+        for i, (path, ignore) in enumerate((("scripts/__pycache__/export-tree.cpython-0.pyc", ""),
+                                            ("scripts/__pycache__/x.pyc", "__pycache__/\n"),
+                                            ("tools/unitloop/__pycache__/x.pyc", "*.pyc\n"),
+                                            (".paseo/plugins/playbooks/scripts/__pycache__/x.pyc", ""))):
+            with self.subTest(path):
+                self.git("clean", "-qfdx")
+                (self.repo / ".git/info/exclude").write_text(ignore)
+                self.write(path, "x")
+                self.stops("__pycache__", run=f"p{i}")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_makefile_read_before_makefile_stops_the_loop(self):
+        for i, name in enumerate(("GNUmakefile", "makefile")):
+            with self.subTest(name):
+                self.git("reset", "-q", "--hard", self.spec_commit)
+                self.git("clean", "-qfdx")
+                (self.repo / ".git/info/exclude").write_text("")
+                self.write(name, "next-unit:\n")
+                self.stops(name, run=f"u{i}")
+                (self.repo / ".git/info/exclude").write_text(name + "\n")
+                self.stops(name, run=f"i{i}")
+                self.git("add", "-f", name)
+                self.git("commit", "-q", "-m", "T-020: change")
+                self.stops(name, run=f"c{i}")
+                (self.repo / name).unlink()
+                (self.repo / name).symlink_to("nowhere")
+                self.commit()
+                self.stops(name, run=f"l{i}")
+        self.assertEqual(self.calls(), [])
+
+    def test_such_a_makefile_stops_the_loop_even_unchanged_since_the_tests_authors_commit(self):
+        for i, name in enumerate(("GNUmakefile", "makefile")):
+            with self.subTest(name):
+                self.git("checkout", "-q", "-B", f"m{i}", "origin/main")
+                self.write(name, "next-unit:\n")
+                self.commit()
+                self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+                self.stops(name, commit=self.author(), run=f"r{i}")
+        self.assertEqual(self.calls(), [])
 
     def test_a_judge_file_written_while_judging_stops_the_loop(self):
         self.stops("uncommitted changes", env={"FAKE_TOUCH": str(self.repo / "Makefile")})
@@ -430,6 +508,86 @@ class UnitsNext(Repo):
         self.assertEqual(self.reported(out)["outcome"], "item")
         reports = [line for line in out.stdout.split("\n") if line.startswith("{")]
         self.assertEqual(len(reports), 1, out.stdout)
+
+
+class RealMake(Repo):
+    """units-next and units-deps with the real make, which chooses the file it
+    reads, and the real unit-input.py."""
+
+    def setUp(self):
+        super().setUp()
+        self.marker = self.tmp / "planted-ran"
+        shutil.copy(ROOT / "scripts/export-tree.py", self.repo / "scripts/export-tree.py")
+        self.write("Makefile", "next-unit:\n"
+                   '\t@python3 -I scripts/unit-input.py next "$$SPEC_COMMIT" "$$SPEC" HEAD >/dev/null\n'
+                   f"\t@echo '{next_report()}'\n"
+                   "dev-deps:\n\t@true\n")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.spec_commit = self.author()
+        self.planted = (f"next-unit:\n\t@touch '{self.marker}'\n\t@echo '{next_report('none', 'empty')}'\n"
+                        f"dev-deps:\n\t@touch '{self.marker}'\n")
+
+    def pick(self, run="run_1"):
+        return self.reported(self.script("units-next", run=run, task_id="T-020", spec_commit=self.spec_commit))
+
+    def test_the_makefile_judges(self):
+        got = self.pick()
+        self.assertEqual((got["outcome"], got["outputs"]["item"]), ("item", "internal/a:Parse"), got)
+        self.assertEqual(self.reported(self.script("units-deps"))["outcome"], "success")
+        self.assertEqual(self.git("status", "--porcelain", "--ignored").strip(), "")
+
+    def test_a_makefile_read_before_makefile_is_not_run(self):
+        for i, name in enumerate(("GNUmakefile", "makefile")):
+            with self.subTest(name):
+                self.write(name, self.planted)
+                got = self.pick(run=f"r{i}")
+                self.assertEqual(got["outcome"], "stop", got)
+                self.assertIn(name, got["outputs"]["reason"])
+                self.assert_no_judgement(self.script("units-deps"), name)
+                self.assertFalse(self.marker.exists())
+                (self.repo / name).unlink()
+
+    def test_make_does_not_remake_the_makefile_from_a_file_beside_it(self):
+        # make's built-in rules copy Makefile.sh over an older Makefile.
+        before = (self.repo / "Makefile").read_text()
+        self.write("Makefile.sh", self.planted)
+        os.utime(self.repo / "Makefile", (1_000_000_000, 1_000_000_000))
+        for step in (self.pick, lambda: self.reported(self.script("units-deps"))):
+            got = step()
+            self.assertEqual((self.marker.exists(), (self.repo / "Makefile").read_text()), (False, before), got)
+
+    def test_a_compiled_file_planted_for_a_script_make_runs_is_not_run(self):
+        # unit-input.py loads export-tree.py by its path, which reads its cache.
+        marker = plant_compiled(self.tmp, self.repo / "scripts/export-tree.py")
+        got = self.pick()
+        self.assertFalse(marker.exists(), got)
+        self.assertEqual(got["outcome"], "stop", got)
+
+
+class Planted(Repo):
+    def test_no_file_beside_the_scripts_is_imported_in_place_of_a_module(self):
+        commit = self.author()
+        scripts = self.repo / ".paseo/plugins/playbooks/scripts"
+        marker = self.tmp / "planted-ran"
+        code = f"open({str(marker)!r}, 'w').close()\nraise SystemExit('planted code ran')\n"
+        self.env.update(PATH=f"{self.tmp}{os.pathsep}{os.environ['PATH']}")
+        (self.tmp / "make").write_text("#!/bin/sh\nexit 0\n")
+        (self.tmp / "make").chmod(0o755)
+        for planted in ("tempfile.py", "subprocess.py", "tomllib.py", "units_lib/__init__.py"):
+            with self.subTest(planted):
+                self.write(f".paseo/plugins/playbooks/scripts/{planted}", code)
+                for name, step in (("spec-check", "check"), ("units-next", "pick"), ("units-deps", "deps"),
+                                   ("toy-spec", "write"), ("toy-units-next", "pick")):
+                    out = self.script(name, step=step, run=f"r{len(planted)}-{name}", task_id="T-020",
+                                      spec_commit=commit, units="parse:1")
+                    self.assertFalse(marker.exists(), f"{name}: {out.stdout}{out.stderr}")
+                    outcome = self.reported(out)["outcome"]
+                    self.assertEqual(outcome, {"spec-check": "rejected", "units-next": "stop",
+                                               "units-deps": "success", "toy-spec": "success",
+                                               "toy-units-next": "item"}[name], out.stdout)
+                path = scripts / planted.split("/")[0]
+                shutil.rmtree(path) if path.is_dir() else path.unlink()
 
 
 class ReadReport(unittest.TestCase):
@@ -484,6 +642,11 @@ class Roles(unittest.TestCase):
         writer = self.provider("tests-writer")
         for role in ("implementer", "unit-implementer"):
             self.assertNotEqual(writer, self.provider(role), role)
+
+    def test_the_unit_implementer_is_told_what_stops_the_loop(self):
+        text = " ".join((PLAYBOOKS / "roles/unit-implementer/instructions.md").read_text().split())
+        for name in ("`GNUmakefile`", "`makefile`", "`__pycache__`", "`go.work`"):
+            self.assertIn(name, text)
 
     def test_the_playbooks_use_those_roles_and_override_no_agent(self):
         for name, roles in (("spec_tests", ["tests-writer"]), ("units", ["unit-implementer"] * 2)):

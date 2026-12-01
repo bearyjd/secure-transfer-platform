@@ -26,6 +26,13 @@ TASK = re.compile(r"T-[0-9]{3}")
 COMMIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 
+# make as the loop runs it on the host: this file and no other, and none of the
+# built-in rules, which would remake it from a file beside it (Makefile.sh).
+MAKE = ("make", "-r", "-f", "Makefile")
+# GNU make reads these before Makefile when no file is named, as in the
+# container, where the Makefile's own recipes run plain make.
+SHADOWS = ("GNUmakefile", "makefile")
+
 
 class Refused(Exception):
     pass
@@ -101,6 +108,13 @@ def uncommitted(root, paths):
     included."""
     return names(git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
                      "--ignored=matching", "--", *paths))
+
+
+def shadowing(root):
+    """Why make cannot be trusted to read the Makefile, or None. Any entry of
+    such a name counts: committed or not, ignored or not, a link to nothing."""
+    found = [name for name in SHADOWS if os.path.lexists(root / name)]
+    return f"make would read {' and '.join(found)} in place of the Makefile" if found else None
 
 
 class Attempts:
