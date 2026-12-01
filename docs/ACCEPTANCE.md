@@ -559,17 +559,59 @@ TLS and certificate rules are cryptographic choices that need a person
 - **HTTP/1.1.** A client program works against a server that offers only
   `http/1.1` in ALPN. The judge's clients offer no other protocol. Every request
   with a body carries `Content-Length`.
+- **The form of a request.** A client program sends no request but in this form
+  **(provisional**: the points requests/T-005.md, item 23, marks so**)**:
+  - Its target is in origin-form (RFC 9112, section 3.2.1): it begins with `/`,
+    holds visible ASCII characters alone and no `#`, and each `%` in it is
+    followed by two hexadecimal digits. It is never an absolute URI, a host and
+    port, or `*`.
+  - `Host`, `Content-Length`, `Transfer-Encoding` and `Trailer` fields are
+    written by the program's HTTP transport alone, whatever their capitals: there
+    is one `Host` field, naming the URL's host and port, no second spelling of
+    any of these, no `Transfer-Encoding` and no `Trailer`.
+  - It asks for no other protocol and no tunnel: no `Upgrade` field, no
+    `upgrade` option in a `Connection` field, and its method is not `CONNECT`.
 - **A client authenticates the server before it sends any HTTP byte**: the
   server's certificate chains to the certificate in `--server-ca`, is valid for
-  the URL's host, is byte for byte the certificate in `--server-cert`, **and**
-  names the drop that the client's own route leads to (below). All four, on every
-  connection, a resumed one included. A server that fails any of them is
-  `SERVER_UNTRUSTED`.
+  the URL's host, is byte for byte the certificate in `--server-cert`, states the
+  server authentication usage (below), **and** names the drop that the client's
+  own route leads to (below). All five, on every connection, a resumed one
+  included. A server that fails any of them is `SERVER_UNTRUSTED`.
 - **A server authenticates the client in the handshake**: a client certificate
-  is required, it chains to the certificate in `--client-ca`, and it is byte
-  for byte one of the role certificates the server was given. Otherwise the
-  handshake fails and no HTTP request is answered. The role is the one whose
-  flag held that certificate; nothing is read from a name in it.
+  is required, it chains to the certificate in `--client-ca`, it states the
+  client authentication usage (below), and it is byte for byte one of the role
+  certificates the server was given. Otherwise the handshake fails and no HTTP
+  request is answered. The role is the one whose flag held that certificate;
+  nothing is read from a name in it.
+- **A chain shows an issuer's signature.** A certificate that is both the
+  configured authority and the one a peer presents, so that the chain is that
+  certificate alone, is accepted only if it signed itself: its issuer is its
+  subject, byte for byte, and its signature verifies under its own key.
+  Otherwise it does not chain to the authority: at a client that is
+  `SERVER_UNTRUSTED`, and a server's handshake fails
+  **(provisional**, cryptographic: what shows that it signed itself;
+  requests/T-005.md, item 23**)**.
+- **A certificate states a usage** when its extended key usage extension lists
+  it. One without that extension does not state it, and neither does one that
+  lists any purpose (`anyExtendedKeyUsage`) without it. This is judged at the
+  handshake, on the certificate that the peer presents as its own. Further
+  usages beside the one required are allowed, the other side's among them
+  **(provisional**, cryptographic; requests/T-005.md, item 23**)**.
+- **An authority's usages.** No usage need be stated by a certificate
+  authority's certificate. The Go library nevertheless applies the usages that
+  an authority names to what it issued: a chain in which an authority has an
+  extended key usage extension that lists neither the required usage nor any
+  purpose is refused. So an authority limited to client authentication issues no
+  server certificate that is accepted, and the reverse.
+- **A client sends no HTTP byte to a server that does not ask for its
+  certificate** in the handshake. That server fails none of the five checks
+  above, so it is `SERVER_UNAVAILABLE` and not `SERVER_UNTRUSTED`
+  **(provisional**, the code; requests/T-005.md, item 23**)**.
+- **A client takes no `101` answer** (Switching Protocols), whether or not it
+  has the upgrade fields: it closes the connection and uses nothing of the
+  answer or of what follows it. The attempt counts as one with no complete
+  answer, `SERVER_UNAVAILABLE`, and not as another status
+  **(provisional**, the code; requests/T-005.md, item 23**)**.
 - **Certificate validity times are judged by the system clock.** `--now` has no
   effect on TLS (this is an exception to section 2.5).
 - There is no revocation. A certificate stops being accepted when it is no
@@ -605,26 +647,37 @@ names a drop is part of D-19, which is open.
 - A certificate **names** a drop when one of its DNS subject alternative names is
   that drop's name, exactly as written. A wildcard, other capitals, a final dot,
   the subject's common name or any other field does not count.
+- A DNS name **covers** a drop's name when, in any capitals and with or without
+  one final dot, it has as many labels as that name and each label matches the
+  one in its place, where each `*` stands for any characters of one label, none
+  included. So `*.synthetic.invalid` and `low-*.synthetic.invalid` cover
+  LOW-DROP's name, and `*.invalid` covers neither drop's
+  **(provisional**, cryptographic; requests/T-005.md, item 23**)**.
 - A client refuses a certificate that does not name its drop. It also refuses one
-  that has the **other** drop's name among its DNS names, in any capitals and
-  with or without a final dot, also when it names the client's drop too. Other
-  DNS names are allowed.
-- The rule comes on top of the other three checks: the very certificate in
+  with a DNS name that covers the **other** drop's name, also when it names the
+  client's drop too. Other DNS names are allowed.
+- The rule comes on top of the other four checks: the very certificate in
   `--server-cert` is refused if its names are wrong. Like them it is judged
   before any HTTP byte is sent.
-- A receiver does not judge the names in its own certificate.
+- **A receiver judges its own certificate by the same rule.** The drop is the one
+  its appliance record's `role` names, `HIGH-DROP` or `LOW-DROP`, and nothing
+  else says it. It starts only with a `--tls-cert` that names that drop and has
+  no DNS name covering the other's; otherwise the start is `CONFIG_INVALID`
+  (section 7.1).
 
 The rule guards against a client that is given the other drop's URL and
-certificate files. It does not help where a certificate was issued with the wrong
-drop's name alone, or where a program takes its route from the wrong appliance
-record.
+certificate files, and against a receiver that is given the other drop's
+identity. It does not help where a certificate was issued with the wrong drop's
+name alone and the program given it takes itself for that drop, or where a
+program takes its route from the wrong appliance record.
 
 ### 5.2 Certificates a test makes
 
 Each test makes, at test time, with the standard library: ECDSA P-256 keys; a
-self-signed CA; for each drop a server certificate whose subject alternative
-names are the IP address `127.0.0.1` and, as a DNS name, that drop's name
-(section 5.1), with the server authentication usage; and a client
+self-signed CA, whose basic constraints say that it is one and whose key usage
+is certificate signing; for each drop a server certificate whose subject
+alternative names are the IP address `127.0.0.1` and, as a DNS name, that
+drop's name (section 5.1), with the server authentication usage; and a client
 certificate for each identity, with the client authentication usage. Every
 certificate is valid from an hour before the time it is made to a day after,
 and has its own key and serial number. One CA may issue them all, so that only
@@ -645,8 +698,22 @@ read, or is not in its form, makes the run `CONFIG_INVALID`. All three forms
 are **(provisional)** and a cryptographic choice (requests/T-005.md, item 3).
 
 A program does not judge a configured certificate's issuer, host, validity or
-drop name when it reads the file. Section 5.1 judges them at each connection
-**(provisional**, cryptographic; requests/T-005.md, item 2**)**.
+usage when it reads the file, nor the drop name of a certificate it pins.
+Section 5.1 judges them at each connection **(provisional**, cryptographic;
+requests/T-005.md, item 2**)**. Three things are judged when the files are read,
+and a file that fails one is not in its form:
+
+- `--server-ca` and `--client-ca` hold a certificate authority's certificate:
+  its basic constraints say so, and its key usage extension, if it has one,
+  includes certificate signing. An extension that is there and names no usage at
+  all does not include it. So a certificate that is no authority's is never its
+  own issuer. A self-signed authority may also be the certificate a peer is
+  pinned to (section 5.1, "A chain shows an issuer's signature")
+  **(provisional**, cryptographic: when and how this is judged;
+  requests/T-005.md, item 23**)**.
+- A receiver's `--tls-cert` names its drop (section 5.1).
+- No role certificate a receiver is given has the public key of its `--tls-cert`
+  (section 7).
 
 | Flags | Content |
 | --- | --- |
@@ -784,10 +851,10 @@ this: no test can change the state directory). The first row that holds decides
 | The attempt | Effect | Code |
 | --- | --- | --- |
 | The server shows a certificate that fails section 5.1. Nothing of the request is sent | stays queued | `SERVER_UNTRUSTED` |
-| No complete answer: no connection, a failed handshake, a connection closed early, a time limit | stays queued | `SERVER_UNAVAILABLE` |
+| No complete answer: no connection, a failed handshake, a connection closed early, a time limit; also a server that asks for no client certificate, and a `101` answer (section 5.1, **provisional**, requests/T-005.md, item 23) | stays queued | `SERVER_UNAVAILABLE` |
 | Status 200, members `result` (`"COLLECTED"` or `"DUPLICATE"`), `transfer_id`, `package_digest`, both matching what was sent | **acknowledged**: no run sends it again | |
 | Status 409, members `result` (`"QUARANTINED"`), `transfer_id`, `package_digest`, `code` (`"CONFLICT"` or `"INCONSISTENT"`), id and digest matching | **held**: kept, and no run sends it again | the answer's `code` |
-| Anything else: another status, a redirect, a body that is not exactly one of the two above | stays queued | `NOT_ACKNOWLEDGED` |
+| Anything else: another status but `101`, a redirect, a body that is not exactly one of the two above | stays queued | `NOT_ACKNOWLEDGED` |
 
 An answer acknowledges or holds only if it is also as section 5.5 says: the
 content type `application/json`, at most 4096 bytes. Without either it is
@@ -910,13 +977,14 @@ receiver serve --appliance <file> --signing-key <file> --state <dir>
 | `--promotion-outbox` | Where LOW-DROP leaves collected packages for promotion (section 7.6). Required for LOW-DROP, not accepted for HIGH-DROP |
 | `--now` | The time written as `received_at` |
 
-The role certificates have different public keys.
+The role certificates have different public keys, and none of them has the
+public key of the certificate in `--tls-cert`.
 
 ### 7.1 Starting and stopping
 
 | Step | Check | Code |
 | --- | --- | --- |
-| 1 | The appliance file (section 5.4), the signing key, the certificate and key files, the address, the flags the role requires and refuses, the distinct role keys | `CONFIG_INVALID` |
+| 1 | The appliance file (section 5.4), the signing key, the certificate and key files (section 5.3), the address, the flags the role requires and refuses, role keys distinct from each other and from the `--tls-cert` key, a `--tls-cert` that names the role's drop (section 5.1) | `CONFIG_INVALID` |
 | 2 | `--now` is not given when the `environment` is `production` | `TEST_CLOCK_REFUSED` |
 | 3 | `--state` is an existing directory | `STATE_UNAVAILABLE` |
 | 4 | For LOW-DROP, `--promotion-outbox` is an existing directory | `OUTBOX_UNAVAILABLE` |
@@ -1305,8 +1373,8 @@ the whole run: the appliance file, URL and certificate and key files
 | Code | When |
 | --- | --- |
 | `SERVER_UNTRUSTED` | The server shows a certificate that fails section 5.1. No request is sent |
-| `SERVER_UNAVAILABLE` | No complete answer |
-| `BAD_RESPONSE` | Anything but status 200, `application/json`, at most 8388608 bytes, exactly the member `receipts`, an array of strings that are each padded base64 |
+| `SERVER_UNAVAILABLE` | No complete answer; also a server that asks for no client certificate, and a `101` answer (section 5.1, **provisional**, requests/T-005.md, item 23) |
+| `BAD_RESPONSE` | Any other answer that is not status 200, `application/json`, at most 8388608 bytes, exactly the member `receipts`, an array of strings that are each padded base64 |
 
 **A limit of this interface** **(provisional**, requests/T-005.md, item 18**)**:
 the one answer holds every receipt HIGH-DROP has signed, so once it is over
@@ -1947,10 +2015,17 @@ transfers.
   with the wrong issuer or validity. At each end: a peer that stops at TLS 1.2.
   They do not examine certificate usage fields, cipher suites, key exchange,
   rotation or revocation.
+- Of the rules of sections 5.1, 5.3 and 7 added after the reviews of the TLS
+  code (requests/T-005.md, item 23), no row asks for any: the form of a request;
+  a certificate that is its own authority and did not sign itself; a certificate
+  without its side's usage, or an authority whose usages exclude it; an
+  authority file that holds no authority's certificate; a server that asks for
+  no client certificate; a `101` answer; a receiver started with a certificate
+  that does not name its drop alone, or with a role on its own key.
 - Of the drop name (section 5.1), no row shows that a wildcard, other capitals, a
   final dot or a common name does not count, that the other drop's name is
-  refused in other capitals or with a final dot, that other DNS names are
-  allowed, or what a client does on a resumed connection.
+  refused in other capitals, with a final dot or under a `*`, that other DNS
+  names are allowed, or what a client does on a resumed connection.
 - No test has a receiver sign enough receipts to reach the limit of section 9.2.
 - Audit events (record 9) and gateway receipts (record 6) are not observed. No
   load, rate limit, quota or paging is tested, and no cloud database.
