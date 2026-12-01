@@ -80,7 +80,7 @@ func run(args []string) int {
 		now = &n
 	}
 	key, ok1 := kit.SigningKey(f["--signing-key"], a, records.PromotionSigning)
-	peer, ok2 := kit.NewPeer(f, "--high-drop", now)
+	peer, ok2 := kit.NewPeer(f, "--high-drop", kit.HighDropName, now)
 	if !ok1 || !ok2 || f["--destination"] == a.ID || f["--mode"] != records.Automatic {
 		return kit.Refuse("CONFIG_INVALID")
 	}
