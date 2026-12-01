@@ -1273,7 +1273,8 @@ describe("the factory playbook", () => {
       // A script of the run's worktree comes from origin/main, so a broken one is committed there.
       if (script) await writeFile(path.join(dir, ".paseo/plugins/playbooks/scripts", script[0]), `#!/bin/sh\n${script[1]}\n`);
       git(dir, "commit", "-q", "--allow-empty", "-a", "-m", "plan: this run");
-      git(dir, "push", "-q", "--force", "origin", "HEAD:main");
+      git(origin, "update-ref", "refs/heads/main", start);
+      git(dir, "push", "-q", "origin", "HEAD:main");
       git(dir, "fetch", "-q", "origin");
       await rm(log, { force: true });
       for (const name of ["STUB_TASKS", "STUB_FAILS"]) delete process.env[name];
