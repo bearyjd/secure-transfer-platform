@@ -199,7 +199,9 @@ L4 row above says what is intended, not what happens today.
 
 A defect found at a higher level than it could have been caught is fixed
 twice: once in the code, once by adding the lower-level test that would
-have caught it.
+have caught it. For a merged task whose fix is in Go, the `escape_fix`
+playbook (section 12) takes the test first and has a script see it fail
+before the fix is written.
 
 ## 11. The cloud test environment
 
@@ -224,8 +226,9 @@ The workflow is defined as YAML playbooks for the Paseo Playbooks plugin
 (`lerenn/paseo-playbooks`), in `.paseo/plugins/playbooks/`. The choices made
 in building them are **provisional**: they are listed in
 [requests/T-212.md](requests/T-212.md), [requests/T-204.md](requests/T-204.md),
-[requests/T-230.md](requests/T-230.md) and
-[requests/T-231.md](requests/T-231.md).
+[requests/T-230.md](requests/T-230.md),
+[requests/T-231.md](requests/T-231.md) and
+[requests/T-241.md](requests/T-241.md).
 
 | File | What it does |
 | --- | --- |
@@ -238,9 +241,12 @@ in building them are **provisional**: they are listed in
 | `gate.yaml` | A script runs `scripts/gate.sh` against `origin/main` |
 | `review.yaml` | A read-only reviewer on another provider than the implementer |
 | `deliver.yaml` | A script checks that HEAD is the commit the gate passed; the integrator pushes it and opens the pull request |
+| `escape_fix.yaml` | One escaped defect: record it, the lower-level test, seen to fail, then the fix, seen to turn it green, then as `task` from the quality checks on |
+| `metrics.yaml` | The after-task of `task` and `escape_fix`: one record of what the run saw (section 13) |
 | `milestone.yaml` | Hidden. The earlier name; it runs `factory` and nothing else |
 | `roles/tests-writer/` | Writes a task's unit spec and tests, not its code |
 | `roles/unit-implementer/` | Builds one function |
+| `roles/regression-tests-writer/` | Writes the test an escaped defect slipped past, not its fix |
 | `roles/implementer/` | Fixes a task that was sent back, under `AGENTS.md` |
 | `roles/reviewer/` | Read-only, looks for ways to pass the gate and still be wrong |
 | `roles/integrator/` | Pushes the branch and opens the pull request; never merges |
@@ -299,12 +305,37 @@ Ready tasks of the other roles are built by hand or with
 - **Honest stops.** A task that cannot finish ends `blocked`.
 - **Own worktree.** `task` runs in its own git worktree off `origin/main`.
 - **A person approves** before any pull request is opened.
-- **Not run:** no step runs the red-first check (`make verify-red`).
+- **Not run:** no step of `task` runs the red-first check (`make verify-red`);
+  `escape_fix` does.
 - **Done is read from git.** A task counts as done, so that the tasks
   depending on it are ready, when a commit subject on `origin/main` starts
   `T-NNN: ` (id, colon, space). Merge pull requests by squash with such a
   title and keep it as the subject. The ratchet (section 5) is wider: any
   subject starting with the id.
+
+### An escaped defect
+
+`escape_fix` takes the task whose code holds the defect, a short name for the
+defect, the level it was found at (L4, L5 or L6) and what was seen. It builds a
+fix only for a task that is merged.
+
+1. A script records the escape, so that it is counted however the run ends.
+2. The regression tests writer, on another provider than the implementer, adds
+   new test files only.
+3. A script runs `make verify-red`: every added test must run on the code as it
+   is and fail there. A test that does not build there is rejected.
+4. The implementer fixes the code and may not change those tests.
+5. A script runs `make verify-red` again, which must pass: the same tests fail
+   on base and pass on the branch.
+6. The quality checks, the gate, the review, a person's approval and the pull
+   request, as in `task`.
+
+The order of test and fix is in the branch and its pull request; a squash merge
+puts both into one commit of main. The scripts show that the tests tell the code
+before the fix from the code after it, not that they test the defect: that is
+for the review and the person. A defect that only a test outside the task's
+paths can show (an acceptance test, a test of another language) ends the run
+blocked.
 
 ### Starting it
 
@@ -323,6 +354,24 @@ the same change.
 plugin.
 
 ## 13. What to measure
+
+Each run of `task` and of `escape_fix` that ends, completed or failed, leaves
+one record: the attempts (units, rework, quality, gate and review runs), the
+tests seen to pass only sometimes, the mutation score of the last quality run
+that reached one, and the escapes. It is a line of `records.jsonl` in a private
+directory outside the checkout (`STP_METRICS_STATE_DIR`, else
+`$XDG_STATE_HOME/stp-metrics`, else `~/.local/state/stp-metrics`), on the host
+that ran it. A run restarted and
+ended again leaves another line with the same run id; the last one counts. What
+this does not cover **(provisional, [requests/T-241.md](requests/T-241.md))**:
+
+- A canceled run, and work done outside these playbooks, leave no record.
+- The flaky count is a lower bound: it holds only what the gate's repeat steps,
+  the unit loop and the red check saw. It is `null` when nothing in the run
+  looked.
+- An escape is counted only when `escape_fix` is started for it.
+- Much of a record is read from the output of processes that ran the change's
+  own code. It is for looking at the process, and no verdict rests on it.
 
 | Measure | Why |
 | --- | --- |
