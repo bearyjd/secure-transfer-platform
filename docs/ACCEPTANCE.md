@@ -1544,9 +1544,16 @@ Then, in this order:
 3. It records that it wrote the package into the flow directory, which is not
    `CDS_SUBMITTED`, and prints its line.
 
-SOURCE makes the checks of step 14, and of step 12 of section 10.6, itself and
-before it records anything, so a run refused there uses no transfer id and
-counts no attempt. The adapter checks again when it submits.
+SOURCE makes the checks of step 14, and of step 12 of section 10.6, by calling
+the flow check that the CDS adapter exports, `CheckSubmissionFlow` of
+`./integration/cds` (task T-030), with the spool and the route of the
+authorization, for `retry` the recorded one. It calls it **before it records a
+transfer or an attempt**. A refusal of that call is the run's refusal, with its
+code, so a run refused there uses no transfer id and counts no attempt; a fault
+of it is a fault of the run, with nothing recorded. The call changes nothing, and
+its success promises nothing about a later moment: the adapter checks again when
+it submits (review checks that SOURCE calls it and makes no flow check of its own
+in its place).
 
 **Nothing is created in the spool before step 1 of this list is durable**
 (review checks the durability; section 10.9 checks the order). If the adapter
@@ -1657,6 +1664,16 @@ not one after that.
   authorization again where the spool shows nothing of the id. This is a
   requirement on the deployment: nothing in this interface tells a lost state
   directory from a new one, and no row shows that a deployment meets it.
+- **What that requirement does not cover** (requests/T-006.md, item 2):
+  - a state directory lost in another way, such as a failed or replaced disk, a
+    replaced appliance or a deliberate deletion;
+  - an older copy of the state put back, by a restore or a rolled back snapshot:
+    what was recorded after the copy was made, ids, attempts and failures, is
+    forgotten, and nothing in this interface detects it;
+  - another SOURCE appliance, or a second state directory on one appliance: each
+    knows only its own records, and takes the same unexpired authorization;
+  - who may read, change or remove the directory, and how it is protected at
+    rest (D-19 and D-26 are open).
 - SOURCE writes no content and no provenance in clear to any file. After a run,
   one that was killed included, no file under `--state`, `--spool`, `HOME` or
   `TMPDIR` holds the content or a provenance text as it was given.
@@ -1903,7 +1920,10 @@ transfers.
 - SOURCE: its memory of used ids is its state directory. One that loses it takes
   an unexpired authorization again if the spool shows nothing of the id, and
   another SOURCE appliance takes it too. Section 10.7 requires that the
-  directory survive reimaging; nothing here shows that it does.
+  directory survive reimaging and says what that does not cover; nothing here
+  shows that it does survive, or that an older copy put back is noticed.
+- SOURCE: the AT-10 rows judge what a refused run leaves, not which code makes
+  the flow check of section 10.5.
 - SOURCE: the rows look at the spool after a run, so a file created and removed
   during one is seen only by a test that watches the directory. A crash point is
   the program's word. Nothing here shows what survives a power failure, an
