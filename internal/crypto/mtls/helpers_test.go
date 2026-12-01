@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"io"
 	"math/big"
@@ -145,6 +146,32 @@ func notYetValid(c *x509.Certificate) {
 
 func usage(u ...x509.ExtKeyUsage) func(*x509.Certificate) {
 	return func(c *x509.Certificate) { c.ExtKeyUsage = u }
+}
+
+// statedUsages are the extended key usages of the cases below: whether each
+// states the usage of side. otherSide is the usage of the other side.
+func statedUsages(side, otherSide x509.ExtKeyUsage) map[string]struct {
+	change func(*x509.Certificate)
+	states bool
+} {
+	type c = struct {
+		change func(*x509.Certificate)
+		states bool
+	}
+	return map[string]c{
+		"its side's":              {usage(side), true},
+		"both sides'":             {usage(otherSide, side), true},
+		"any purpose and its own": {usage(x509.ExtKeyUsageAny, side), true},
+		"no usage":                {usage(), false},
+		"any purpose alone":       {usage(x509.ExtKeyUsageAny), false},
+		"any purpose and another": {usage(x509.ExtKeyUsageAny, otherSide), false},
+		"the other side's":        {usage(otherSide), false},
+		// An identifier of the range that RFC 5612 sets aside for examples.
+		"an unknown usage alone": {func(t *x509.Certificate) {
+			t.ExtKeyUsage = nil
+			t.UnknownExtKeyUsage = []asn1.ObjectIdentifier{{1, 3, 6, 1, 4, 1, 32473, 1}}
+		}, false},
+	}
 }
 
 // named replaces a certificate's DNS names.

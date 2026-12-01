@@ -78,7 +78,6 @@ func TestClientAcceptsOtherForms(t *testing.T) {
 				c.IPAddresses, c.DNSNames = nil, []string{"receiver.test", string(HighDropName)}
 			})},
 		{"an IPv6 address", "https://[::1]:9/", "[::1]:9", a.identity, a.server(t, addresses("::1"))},
-		{"a certificate that names no usage", testURL, testAuthority, a.identity, a.server(t, usage())},
 		{"a certificate that is its own authority", testURL, testAuthority, selfSigned.identity, selfSigned.identity},
 	}
 	for _, tc := range cases {
@@ -144,6 +143,36 @@ func TestClientRefusesAnUntrustedServer(t *testing.T) {
 			}
 			if n := dials.Load(); n != 1 {
 				t.Errorf("%d connections, want 1", n)
+			}
+		})
+	}
+}
+
+// A server's certificate states the server authentication usage. One that names
+// no usage, or any purpose alone, does not. The authority names none: the rule
+// is for the certificate that a peer shows.
+func TestClientNeedsTheServerUsage(t *testing.T) {
+	p := newPKI(t)
+	for name, tc := range statedUsages(x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth) {
+		t.Run(name, func(t *testing.T) {
+			server := p.ca.server(t, tc.change)
+			dial, results := rawServer(rawConfig(server.tls), okReply)
+			files := p.clientFiles()
+			files.ServerCert = server.cert
+			c, _ := newTestClient(t, testURL, files, dial)
+			body, _, err := get(t, c)
+			got := <-results
+			if tc.states {
+				if err != nil || body != "ok" {
+					t.Fatalf("got %q, %v", body, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrPeerUntrusted) {
+				t.Errorf("error %v, want ErrPeerUntrusted", err)
+			}
+			if len(got.request) != 0 || got.handshake == nil {
+				t.Errorf("server received %q, handshake %v; want nothing", got.request, got.handshake)
 			}
 		})
 	}
@@ -332,6 +361,11 @@ func TestPinRefusesWhatWasNotVerified(t *testing.T) {
 		"the pinned bytes, naming the other drop": func(s *tls.ConnectionState) {
 			other := *leaf
 			other.DNSNames = []string{string(LowDropName)}
+			s.PeerCertificates = []*x509.Certificate{&other}
+		},
+		"the pinned bytes, stating no usage": func(s *tls.ConnectionState) {
+			other := *leaf
+			other.ExtKeyUsage = nil
 			s.PeerCertificates = []*x509.Certificate{&other}
 		},
 		"another certificate first": func(s *tls.ConnectionState) {

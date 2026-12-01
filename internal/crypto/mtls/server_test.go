@@ -187,6 +187,31 @@ func TestServerRefusesOtherClients(t *testing.T) {
 	}
 }
 
+// A role certificate states the client authentication usage. It is judged at
+// the handshake, so a server starts with any.
+func TestServerNeedsTheClientUsage(t *testing.T) {
+	p := newPKI(t)
+	for name, tc := range statedUsages(x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth) {
+		t.Run(name, func(t *testing.T) {
+			client := p.ca.client(t, tc.change)
+			files := p.serverFiles()
+			files.Roles["gateway"] = client.cert
+			var count atomic.Int32
+			m := serve(t, files, roles(&count))
+			got := talk(t, m, p.peer(client.tls), plainGet)
+			if tc.states {
+				if !bytes.HasSuffix(got.answer, []byte("gateway")) || count.Load() != 1 {
+					t.Fatalf("answered %q, %v", got.answer, got.handshake)
+				}
+				return
+			}
+			if len(got.answer) != 0 || count.Load() != 0 {
+				t.Errorf("answered %q; %d requests reached the handler", got.answer, count.Load())
+			}
+		})
+	}
+}
+
 func TestServerGivesPlaintextNoAnswer(t *testing.T) {
 	p := newPKI(t)
 	var count atomic.Int32
@@ -371,6 +396,11 @@ func TestServerDropsARequestWithoutARole(t *testing.T) {
 		"TLS 1.2":                 func(s *tls.ConnectionState) { s.Version = tls.VersionTLS12 },
 		"no certificate":          func(s *tls.ConnectionState) { s.PeerCertificates = nil },
 		"not verified":            func(s *tls.ConnectionState) { s.VerifiedChains = nil },
+		"a role certificate that states no usage": func(s *tls.ConnectionState) {
+			other := *gateway
+			other.ExtKeyUsage = nil
+			s.PeerCertificates = []*x509.Certificate{&other}
+		},
 		"no role certificate": func(s *tls.ConnectionState) {
 			s.PeerCertificates = []*x509.Certificate{stranger, gateway}
 		},

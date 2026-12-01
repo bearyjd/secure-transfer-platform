@@ -216,8 +216,9 @@ func NewClient(serverURL string, drop DropName, files ClientFiles) (*Client, err
 	return c, nil
 }
 
-// pinned returns the check that a server's certificate is the configured one
-// and names the drop, on top of the library's verification of it.
+// pinned returns the check that a server's certificate is the configured one,
+// states the server authentication usage and names the drop, on top of the
+// library's verification of it.
 func pinned(certificate []byte, drop DropName) func(tls.ConnectionState) error {
 	return func(state tls.ConnectionState) error {
 		if !checked(state) {
@@ -225,6 +226,9 @@ func pinned(certificate []byte, drop DropName) func(tls.ConnectionState) error {
 		}
 		if !bytes.Equal(state.PeerCertificates[0].Raw, certificate) {
 			return fmt.Errorf("server certificate is not the pinned one: %w", ErrPeerUntrusted)
+		}
+		if !states(state.PeerCertificates[0], x509.ExtKeyUsageServerAuth) {
+			return fmt.Errorf("server certificate does not state the server authentication usage: %w", ErrPeerUntrusted)
 		}
 		if !drop.namedBy(state.PeerCertificates[0]) {
 			return fmt.Errorf("server certificate does not name the drop %s alone: %w", drop, ErrPeerUntrusted)
@@ -264,7 +268,8 @@ func (c *Client) connect(ctx context.Context, network, address string, config *t
 }
 
 // handshakeError says whether a failed handshake failed on the server's
-// certificate: the library's verification of it, the pin, or the drop name.
+// certificate: the library's verification of it, the pin, the usage, or the drop
+// name.
 func handshakeError(err error) error {
 	var verification *tls.CertificateVerificationError
 	if errors.As(err, &verification) {

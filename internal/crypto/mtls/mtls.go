@@ -8,10 +8,12 @@
 //
 //   - TLS 1.3 only, and HTTP/1.1 only.
 //   - The peer's certificate chains to the one configured certificate
-//     authority, is current by the system clock, carries the usage of its side
-//     where it names usages, and is byte for byte a configured certificate. A
-//     server's certificate is also valid for the host in the URL, and names the
-//     drop the client was made for (DropName).
+//     authority, is current by the system clock, states the extended key usage
+//     of its side (server or client authentication; a certificate that names no
+//     usage, or any purpose alone, does not), and is byte for byte a configured
+//     certificate. A server's certificate is also valid for the host in the URL,
+//     and names the drop the client was made for (DropName). No usage is asked
+//     of the authority.
 //   - A client sends a request only to a server that asked for its certificate,
 //     and a server answers one only to a client that showed a role certificate.
 //   - A server starts only with a certificate that names its own drop alone.
@@ -46,6 +48,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	stpcrypto "github.com/bearyjd/secure-transfer-platform/internal/crypto"
 )
@@ -57,7 +60,8 @@ var (
 	ErrConfig = errors.New("invalid TLS configuration")
 	// ErrPeerUntrusted reports a server whose certificate is not the pinned
 	// one, does not chain to the configured authority, is not valid for the
-	// URL's host, is not current, or does not name the client's drop alone.
+	// URL's host, is not current, does not state the server authentication
+	// usage, or does not name the client's drop alone.
 	// Nothing of the request was sent. A server that fails in any other way, one
 	// that offers only an older TLS or asks for no client certificate among them,
 	// does not match it.
@@ -198,6 +202,14 @@ func pool(authority *x509.Certificate) *x509.CertPool {
 func checked(state tls.ConnectionState) bool {
 	return state.Version == tls.VersionTLS13 && !state.DidResume &&
 		len(state.PeerCertificates) > 0 && len(state.VerifiedChains) > 0
+}
+
+// states reports whether a certificate that a peer showed states the extended
+// key usage of the peer's side. The library also accepts one that names no usage
+// at all, and one for any purpose; here neither counts, nor does any purpose
+// beside the other side's. A certificate may state further usages.
+func states(certificate *x509.Certificate, usage x509.ExtKeyUsage) bool {
+	return slices.Contains(certificate.ExtKeyUsage, usage)
 }
 
 // http1Only returns the protocols of both ends: HTTP/1.1 and no other.
