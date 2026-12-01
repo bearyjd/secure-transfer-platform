@@ -5,11 +5,12 @@ one HIGH and one LOW transfer, then two rejection cases (invalid
 authorizations, wrong-route packages), with no manual input. From the
 repository's root:
 
-    make -f Makefile -f tests/end-to-end/demo.mk demo
+    make demo
 
-The shorter `make demo` needs a target in the root Makefile, which is protected
-(docs/requests/T-110.md). `make verify` runs the demonstration too, without
-showing its output.
+The target is in the root Makefile and is provisional
+(docs/requests/T-003.md). It shows the demonstration's output and fails unless
+the test's PASS line is printed. `make verify` runs the demonstration too,
+without showing its output.
 
 It builds `transferctl`, `control`, `source`, `gateway`, `receiver`,
 `promotion` and `clapet-sim`, makes new synthetic keys and certificates, and
