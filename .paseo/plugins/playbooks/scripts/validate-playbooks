@@ -1,0 +1,126 @@
+#!/usr/bin/env -S python3 -I
+"""Step validate of the harness playbook, and the check CI runs: validate the
+playbooks of the checkout with the paseo-playbooks plugin's own loader.
+
+    python3 -I .paseo/plugins/playbooks/scripts/validate-playbooks
+
+Each run fetches the plugin at the commit validate/pin.json names and installs
+the packages of validate/package-lock.json (both use the network) in a
+temporary directory, so nothing kept from an earlier run takes part. Reports
+passed, or fails: also when anything could not be fetched or run.
+"""
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+VALIDATOR = pathlib.Path(__file__).resolve().parent.parent / "validate"
+# As validate.mjs counts them.
+FOLDERS = (".paseo/plugins/playbooks", ".paseo/playbooks")
+PLAYBOOK = re.compile(r"\.ya?ml$")
+REPOSITORY = re.compile(r"(?:https://|file:///)[A-Za-z0-9._~/-]+")
+MAX_PIN_BYTES = 4096
+
+
+def read_pin(path):
+    """The plugin's repository and full commit id, and nothing else."""
+    with open(path, "rb") as f:
+        data = f.read(MAX_PIN_BYTES + 1)
+    try:
+        pin = json.loads(data.decode("utf-8")) if len(data) <= MAX_PIN_BYTES else None
+    except (ValueError, RecursionError):
+        pin = None
+    if not (isinstance(pin, dict) and set(pin) == {"repository", "commit"}
+            and all(isinstance(v, str) for v in pin.values())
+            and REPOSITORY.fullmatch(pin["repository"]) and lib.COMMIT_ID.fullmatch(pin["commit"])):
+        raise lib.Refused(f"{path} must hold a repository (https or file URL) and a full commit id, and nothing else")
+    return pin
+
+
+def environment():
+    """The environment of git, npm and node: nothing in it points git at another
+    repository or hands node options or modules."""
+    return {k: v for k, v in os.environ.items() if not (k.startswith("GIT_") or k in ("NODE_OPTIONS", "NODE_PATH"))}
+
+
+def command(args, cwd):
+    out = subprocess.run(args, cwd=cwd, env=environment(), capture_output=True)
+    if out.returncode != 0:
+        said = (out.stderr or out.stdout).decode("utf-8", errors="replace")
+        for line in said.splitlines():
+            print("  | " + line)
+        raise lib.Refused(f"{' '.join(args[:2])} failed with status {out.returncode}: "
+                          f"{(said.strip().splitlines() or [''])[-1]}")
+    return out.stdout
+
+
+def fetch(pin, directory):
+    """The plugin at the pinned commit, in a new repository."""
+    command(["git", "init", "--quiet", str(directory)], directory.parent)
+    command(["git", "fetch", "--quiet", "--depth", "1", "--no-tags", pin["repository"], pin["commit"]], directory)
+    command(["git", "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", pin["commit"]], directory)
+    got = command(["git", "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"], directory)
+    if got.decode("ascii", errors="replace").strip() != pin["commit"]:
+        raise lib.Refused("the fetched plugin is not at the pinned commit")
+
+
+def playbook_files(root):
+    return sum(1 for folder in FOLDERS if (root / folder).is_dir()
+               for name in os.listdir(root / folder) if PLAYBOOK.search(name))
+
+
+def verdict(out, files):
+    """Raises Refused unless validate.mjs ended with status 0 and said, on its
+    last line, that all of the checkout's playbook files are valid."""
+    text = out.stdout.decode("utf-8", errors="replace")
+    for line in (text + out.stderr.decode("utf-8", errors="replace")).splitlines():
+        print("  | " + line)
+    if out.returncode != 0:
+        errors = [line for line in text.splitlines() if line.startswith("error: ")]
+        raise lib.Refused(f"the playbooks are not valid (status {out.returncode}): "
+                          f"{errors[0] if errors else 'see the output'}")
+    try:
+        got = json.loads(text.rstrip("\n").split("\n")[-1])
+    except (ValueError, RecursionError):
+        got = None
+    # Compared as text: as values, 1 would pass for true.
+    wanted = {"valid": True, "playbooks": files, "errors": 0}
+    if files == 0 or json.dumps(got, sort_keys=True) != json.dumps(wanted, sort_keys=True):
+        raise lib.Refused(f"validate.mjs did not report all {files} playbook file(s) valid")
+
+
+def step():
+    root = lib.checkout()
+    pin = read_pin(VALIDATOR / "pin.json")
+    with tempfile.TemporaryDirectory(prefix="stp-validate-") as made:
+        work = pathlib.Path(made).resolve()
+        if work.is_relative_to(root):
+            raise lib.Refused("the temporary directory is inside the checkout")
+        fetch(pin, work / "plugin")
+        for name in ("package.json", "package-lock.json"):
+            shutil.copyfile(VALIDATOR / name, work / name)
+        command(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], work)
+        files = playbook_files(root)
+        out = subprocess.run(["node", str(VALIDATOR / "validate.mjs"), str(work / "plugin"), str(root), str(work)],
+                             cwd=work, env=environment(), capture_output=True)
+        verdict(out, files)
+    lib.report("passed", f"{files} playbook(s) valid at {lib.head(root)[:12]}, "
+                         f"judged by paseo-playbooks {pin['commit'][:12]}")
+
+
+if __name__ == "__main__":
+    lib.main(step)

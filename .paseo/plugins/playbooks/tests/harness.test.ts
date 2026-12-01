@@ -6,6 +6,12 @@
 // real scripts, each role step replaced by a scripted stub and make by a
 // stand-in. No role runs. This is not a run on a Paseo daemon.
 //
+// T-204: runs the harness playbook the same way, with its real scripts and
+// stand-ins for npm, node and make, and runs validate/validate.mjs on this
+// repository and on broken copies of its playbooks, with the plugin's loader.
+// That also needs esbuild in SPIKE_NODE_MODULES; yaml comes from the plugin
+// checkout.
+//
 // From the repository root, with the two variables set as in
 // docs/spikes/factory.md:
 //
@@ -14,8 +20,8 @@
 //
 // No polling and no sleeps: each wait resolves on the RunStore's own change
 // notifications, and a hang is caught by the runner's test timeout.
-import { execFileSync } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -109,7 +115,7 @@ describe("loading", () => {
   it("loads every playbook of the repository without errors", () => {
     expect(entries.size).toBeGreaterThanOrEqual(12);
     expect(Object.fromEntries([...entries].filter(([, e]) => e.errors.length).map(([id, e]) => [id, e.errors]))).toEqual({});
-    for (const id of ["spec_tests", "units", "toy_spec_tests", "toy_units", "toy_spec_units"]) expect(entries.get(id)?.hidden).toBe(true);
+    for (const id of ["harness", "spec_tests", "units", "toy_spec_tests", "toy_units", "toy_spec_units"]) expect(entries.get(id)?.hidden).toBe(true);
   });
 
   it.each(["spec_tests", "units"])("the toy of %s keeps its steps, outcomes, outputs and routes", (id) => {
@@ -369,5 +375,209 @@ describe("the toy task", () => {
     expect([r.status, r.gates.length]).toEqual(["completed", 0]);
     expect(count(r, "step_outcome", "implement")).toBe(100);
     expect(outcome(r, "pick")).toBe("stop");
+  });
+});
+
+/** Stands in for npm, node and make as the harness scripts call them. */
+const STAND_IN = `#!/usr/bin/env python3
+import json, os, pathlib, sys
+name = pathlib.Path(sys.argv[0]).name
+if os.environ.get("STUB_FAILS") == name:
+    sys.exit(1)
+if name == "node":
+    root = pathlib.Path(sys.argv[3])
+    files = len(list((root / ".paseo/plugins/playbooks").glob("*.yaml")))
+    print(json.dumps({"valid": True, "playbooks": files, "errors": 0}))
+if name == "make":
+    print("gate-selftest-check: PASS: stand-in")
+    print("gate-selftest: 31 of 31 case(s): 31 pass, 0 pending, 0 fail")
+`;
+
+describe("the harness playbook", () => {
+  const saved = { ...process.env };
+  let dir = "";
+  const folder = () => path.join(dir, ".paseo/plugins/playbooks");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+  beforeAll(async () => {
+    Object.assign(process.env, {
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@invalid",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@invalid",
+    });
+    // A local repository stands in for the plugin's.
+    const plugin = path.join(scratch, "harness-plugin");
+    await mkdir(plugin);
+    await writeFile(path.join(plugin, "loader"), "stand-in\n");
+    git(plugin, "init", "-q", "-b", "main");
+    git(plugin, "add", "-A");
+    git(plugin, "commit", "-q", "-m", "start");
+
+    dir = path.join(scratch, "harness-repo");
+    await cp(path.join(repo, ".paseo/plugins/playbooks"), folder(), {
+      recursive: true,
+      filter: (from) => !["node_modules", "__pycache__"].includes(path.basename(from)),
+    });
+    await writeFile(path.join(folder(), "validate/pin.json"), JSON.stringify({ repository: `file://${plugin}`, commit: git(plugin, "rev-parse", "HEAD") }));
+    await writeFile(path.join(dir, "Makefile"), "");
+    for (const name of ["npm", "node", "make"]) {
+      const file = path.join(scratch, "harness-bin", name);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, STAND_IN);
+      await chmod(file, 0o755);
+    }
+    process.env.PATH = `${path.join(scratch, "harness-bin")}${path.delimiter}${saved.PATH}`;
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "start");
+  });
+
+  afterAll(() => {
+    for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+    Object.assign(process.env, saved);
+  });
+
+  const harness = () => run("harness", {}, { playbook: entries.get("harness")!.playbook!, dir });
+
+  it("is two script steps and no agent, ending pass or fail", () => {
+    const playbook = entries.get("harness")!.playbook!;
+    expect(playbook.outcomes).toEqual(["pass", "fail"]);
+    expect(playbook.managerMode).toBe("none");
+    expect(playbook.steps.map((s) => [s.id, s.role, s.needs])).toEqual([
+      ["validate", undefined, []],
+      ["selftest", undefined, ["validate"]],
+    ]);
+  });
+
+  it("ends pass when the playbooks are valid and the self-test passes", async () => {
+    const r = await harness();
+    expect([r.status, r.gates.length, outcome(r, "validate"), outcome(r, "selftest")]).toEqual(["completed", 0, "passed", "passed"]);
+    expect(runOutcomes(r)).toEqual([expect.stringMatching(/^selftest .*\bpass\b/)]);
+  });
+
+  it.each(["npm", "node"])("ends fail, and runs no self-test, when %s fails in validate", async (program) => {
+    process.env.STUB_FAILS = program;
+    const r = await harness().finally(() => delete process.env.STUB_FAILS);
+    expect([r.status, r.gates.length, outcome(r, "validate"), r.steps.selftest!.attempts.length]).toEqual(["completed", 0, "failure", 0]);
+    expect(runOutcomes(r)).toEqual([expect.stringMatching(/^validate .*\bfail\b/)]);
+  });
+
+  it("ends fail when the self-test fails", async () => {
+    process.env.STUB_FAILS = "make";
+    const r = await harness().finally(() => delete process.env.STUB_FAILS);
+    expect([r.status, r.gates.length, outcome(r, "selftest"), count(r, "step_outcome", "selftest")]).toEqual(["completed", 0, "failure", 1]);
+    expect(runOutcomes(r)).toEqual([expect.stringMatching(/^selftest .*\bfail\b/)]);
+  });
+
+  it.each([
+    ["validate-playbooks", "validate", "exit 0"],
+    ["validate-playbooks", "validate", `echo '{"outcome": "success"}'`],
+    ["validate-playbooks", "validate", `echo '{"outcome": "pass"}'`],
+    ["harness-selftest", "selftest", "exit 0"],
+    ["harness-selftest", "selftest", `echo '{"outcome": "success"}'`],
+    ["harness-selftest", "selftest", `echo '{"outcome": "passed"}'; exit 1`],
+  ])("never ends pass when %s of step %s only does: %s", async (script, step, body) => {
+    const file = path.join(folder(), "scripts", script);
+    const real = await readFile(file);
+    await writeFile(file, `#!/bin/sh\n${body}\n`);
+    const r = await harness().finally(() => writeFile(file, real));
+    expect([r.status, r.gates.length]).toEqual(["completed", 0]);
+    expect(runOutcomes(r)).toEqual([expect.stringMatching(new RegExp(`^${step} .*\\bfail\\b`))]);
+  });
+
+  it("cannot be used as a block without a route for fail", async () => {
+    const probe = path.join(scratch, "probe");
+    await cp(folder(), path.join(probe, ".paseo/plugins/playbooks"), { recursive: true });
+    const write = (name: string, on: string) => writeFile(path.join(probe, `.paseo/plugins/playbooks/${name}.yaml`), `title: p\nsteps:\n  - id: check\n    playbook: { name: harness }\n${on}`);
+    await write("probe_unrouted", "");
+    await write("probe_routed", "    on: { fail: fail }\n");
+    const found = new Map((await loadPlaybooks(probe)).entries.map((entry) => [entry.id, entry.errors]));
+    expect(found.get("probe_routed")).toEqual([]);
+    expect(found.get("probe_unrouted")!.join(" ")).toContain('outcome "fail" of playbook "harness" needs an `on` entry');
+  });
+});
+
+describe("validate.mjs, with the plugin's own loader", () => {
+  const FOLDER = ".paseo/plugins/playbooks";
+  let work = "";
+  let copies = 0;
+
+  beforeAll(async () => {
+    work = path.join(scratch, "validator");
+    for (const name of ["server", "shared", "package.json", "tsconfig.json"]) await cp(path.join(checkout, name), path.join(work, "plugin", name), { recursive: true });
+    // The packages of validate/package-lock.json, from what is installed here.
+    await mkdir(path.join(work, "node_modules"));
+    const local = process.env.SPIKE_NODE_MODULES!;
+    for (const [name, from] of [["esbuild", local], ["@esbuild", local], ["zod", local], ["yaml", path.join(checkout, "node_modules")]]) {
+      await symlink(path.join(from!, name!), path.join(work, "node_modules", name!));
+    }
+  });
+
+  const validate = (root: string) => {
+    const out = spawnSync(process.execPath, [path.join(repo, FOLDER, "validate/validate.mjs"), path.join(work, "plugin"), root, work], { encoding: "utf8" });
+    return { status: out.status, said: out.stdout + out.stderr, last: out.stdout.trimEnd().split("\n").at(-1)! };
+  };
+  const files = async (root: string) => (await readdir(path.join(root, FOLDER))).filter((name) => name.endsWith(".yaml")).length;
+
+  it("finds every playbook of this repository valid", async () => {
+    const out = validate(repo);
+    expect(out.status, out.said).toBe(0);
+    expect(JSON.parse(out.last)).toEqual({ valid: true, playbooks: await files(repo), errors: 0 });
+  });
+
+  const copy = async () => {
+    const root = path.join(scratch, `broken-${++copies}`);
+    await cp(path.join(repo, ".paseo"), path.join(root, ".paseo"), {
+      recursive: true,
+      filter: (from) => !["node_modules", "__pycache__"].includes(path.basename(from)),
+    });
+    return root;
+  };
+  const edit = async (root: string, name: string, from: string, to: string) => {
+    const file = path.join(root, FOLDER, name);
+    const text = await readFile(file, "utf8");
+    expect(text).toContain(from);
+    await writeFile(file, text.replace(from, to));
+  };
+  const add = async (root: string, name: string, text: string) => {
+    await mkdir(path.dirname(path.join(root, name)), { recursive: true });
+    await writeFile(path.join(root, name), text);
+  };
+
+  it.each<[string, (root: string) => Promise<unknown>, string]>([
+    ["a file that is not YAML", (r) => add(r, `${FOLDER}/bad.yaml`, "title: [\n"), "bad.yaml"],
+    ["an unknown key under a step's script", (r) => edit(r, "harness.yaml", "run: harness-selftest", "run: harness-selftest, pol: 1m"), 'Unrecognized key: "pol"'],
+    ["a needed step that is not there", (r) => edit(r, "harness.yaml", "needs: [validate]", "needs: [validat]"), 'needs unknown step "validat"'],
+    ["a script that is not there", (r) => edit(r, "harness.yaml", "run: harness-selftest", "run: absent"), "scripts/absent not found"],
+    ["a script that is not executable", (r) => chmod(path.join(r, FOLDER, "scripts/harness-selftest"), 0o644), "not executable"],
+    ["an outcome with no route", (r) => edit(r, "harness.yaml", "      passed: { end: pass }\n", ""), 'outcome "passed" needs an `on` entry'],
+    ["an end that is no outcome", (r) => edit(r, "harness.yaml", "passed: { end: pass }", "passed: { end: green }"), '"green" is not an outcome'],
+    ["a sub-playbook that is not there", (r) => add(r, `${FOLDER}/bad.yaml`, "title: b\nsteps:\n  - id: a\n    playbook: { name: absent }\n"), "absent"],
+    ["a role that is not there", (r) => rm(path.join(r, FOLDER, "roles/implementer"), { recursive: true }), "implementer"],
+    ["a broken file in the legacy folder", (r) => add(r, ".paseo/playbooks/old.yaml", "steps: 1\n"), ".paseo/playbooks/old.yaml"],
+    ["a broken file in a profile no project turned on", (r) => add(r, `${FOLDER}/profiles/extra/bad.yaml`, "steps: 1\n"), "profiles/extra/bad.yaml"],
+    ["a folder without playbooks", async (r) => { for (const name of await readdir(path.join(r, FOLDER))) if (name.endsWith(".yaml")) await rm(path.join(r, FOLDER, name)); }, "no playbook files"],
+    ["no playbooks folder", (r) => rm(path.join(r, ".paseo"), { recursive: true }), "no playbook files"],
+  ])("rejects %s", async (_, breakIt, said) => {
+    const root = await copy();
+    await breakIt(root);
+    const out = validate(root);
+    expect(out.status, out.said).toBe(1);
+    expect(JSON.parse(out.last).valid).toBe(false);
+    expect(out.said).toContain(said);
+  });
+
+  // What the plugin's loader, and so its validate_playbooks tool, does not see.
+  it.each([
+    ["a playbook key", "hidden: true", "hidden: true\nnonsense: 1"],
+    ["a misspelt step key", "timeout: 3h", "timout: 3h"],
+  ])("accepts %s the loader does not know", async (_, from, to) => {
+    const root = await copy();
+    await edit(root, "harness.yaml", from, to);
+    const out = validate(root);
+    expect(out.status, out.said).toBe(0);
   });
 });
