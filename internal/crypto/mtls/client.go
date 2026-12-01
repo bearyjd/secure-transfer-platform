@@ -16,6 +16,10 @@ import (
 	"time"
 )
 
+// errNotAsked reports a server that completed a handshake without asking for the
+// client's certificate.
+var errNotAsked = errors.New("the server asked for no client certificate")
+
 // errSwitched reports a server that answered 101 Switching Protocols.
 var errSwitched = errors.New("the server switched protocols")
 
@@ -199,7 +203,9 @@ func pinned(certificate []byte, drop DropName) func(tls.ConnectionState) error {
 }
 
 // connect opens a connection and completes its handshake, so that every check
-// of the server has passed before a byte of HTTP can be written.
+// of the server has passed before a byte of HTTP can be written. config is this
+// connection's own. A server that asked for no certificate in the handshake
+// would take the request from anyone, so its connection is closed unused.
 func (c *Client) connect(ctx context.Context, network, address string, config *tls.Config) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
@@ -207,10 +213,21 @@ func (c *Client) connect(ctx context.Context, network, address string, config *t
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
+	// The library calls this only for a server that asks for a certificate, and
+	// within the handshake below.
+	asked, show := false, config.GetClientCertificate
+	config.GetClientCertificate = func(request *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		asked = true
+		return show(request)
+	}
 	conn := tls.Client(raw, config)
 	if err := conn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close() // the handshake's error is the one to report
 		return nil, handshakeError(err)
+	}
+	if !asked {
+		_ = raw.Close() // the missing request is the error to report
+		return nil, fmt.Errorf("handshake: %w", errNotAsked)
 	}
 	return conn, nil
 }
@@ -251,6 +268,9 @@ func (c *Client) URL() string {
 // asks for no other protocol and no tunnel: it has no Upgrade field, no
 // "upgrade" in a Connection field, and its method is not CONNECT. Otherwise the
 // error is ErrRequest and no connection is opened.
+//
+// The request goes only to a server that asked for the client's certificate in
+// the handshake.
 //
 // An error that matches ErrPeerUntrusted means that nothing of the request was
 // sent. After any other error, the server may or may not have received it.
