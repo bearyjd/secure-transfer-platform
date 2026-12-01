@@ -1,0 +1,17 @@
+diff --git a/internal/printer/selftestprint/keepcase_test.go b/internal/printer/selftestprint/keepcase_test.go
+new file mode 100644
+index 0000000..ee84b03
+--- /dev/null
++++ b/internal/printer/selftestprint/keepcase_test.go
+@@ -0,0 +1,11 @@
++package selftestprint
++
++import "testing"
++
++func TestHeaderKeepsCase(t *testing.T) {
++	got := Header(1, "a")
++	want := "JOB 000001  a"
++	if got != want {
++		t.Fatalf("Header() = %q, want %q", got, want)
++	}
++}

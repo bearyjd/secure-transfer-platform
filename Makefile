@@ -5,13 +5,28 @@
 # (or docker). Two steps use the network, before any check runs, and both are
 # verified: building the image (base pinned by digest, tools checked against
 # the Go checksum database) and downloading modules listed in go.sum
-# (verify-red also downloads those of the base's go.sum).
+# (verify-red also downloads those of the base's go.sum). unit-check and
+# next-unit run no networked step: they need the image and the modules to be
+# there already.
 #
-#   make verify                       format, vet, lint, vulnerability scan, tests
+#   make verify                       format, vet, lint, vulnerability scan, tests,
+#                                     golden vector cross-check
 #   make verify-acceptance IDS="AT-01 AT-02"
 #   make verify-repeat BASE=origin/main
 #   make verify-judged BASE=origin/main IDS="AT-01 AT-02"
 #   make verify-red BASE=origin/main  new tests fail on base and pass on the branch
+#   make verify-quality BASE=origin/main
+#                                     changed lines of Go run by tests; a fuzz
+#                                     target for exported functions taking input
+#   make verify-mutation BASE=origin/main
+#                                     edit the changed functions and require the
+#                                     tests to fail; slow, not a step of the gate.
+#                                     MUTATION_JOBS=<n> test runs at one time
+#   make -s --no-print-directory next-unit SPEC=<unit spec>
+#                                     the first unfinished function of the spec
+#   make unit-check SPEC=<unit spec> UNIT=<package>:<function> [BASE=<ref>]
+#                                     test that function's package with the race
+#                                     detector; coverage of the changed lines
 #   make dev-shell                    a shell inside the image
 #   make dev-image-refresh            rebuild the image, new vulnerability snapshot
 #   make gate-selftest                every gate self-test fixture gets its verdict
@@ -153,6 +168,96 @@ verify-red: dev-deps
 	if [ "$$failed" -ne 0 ]; then echo "verify-red: FAIL"; exit 1; fi; \
 	echo "verify-red: PASS"
 
+# The quality checks (tools/quality), both of the commit at HEAD against where
+# it left BASE. fuzz: every exported function that the change adds or changes,
+# and that takes input from outside, is called by a fuzz target. coverage: at
+# least 90% of the changed lines of Go that hold statements are run by the tests
+# of their own package (D-28, provisional). scripts/quality-input.py takes both
+# trees from git, here, and pipes them into the check's container, which holds
+# them on its own tmpfs: nothing is written on the host. Each check runs in a
+# container of its own, without a network, the fuzz check first, which runs none
+# of the change's tests; both run even when the first fails. Uncommitted changes
+# are not judged.
+verify-quality: dev-deps
+	@test -n "$(BASE)" || { echo "verify-quality: BASE is required"; exit 1; }; \
+	head=$$(git rev-parse --verify 'HEAD^{commit}') || exit 1; \
+	$(DEV_ID) \
+	failed=0; \
+	for check in fuzz coverage; do \
+		python3 -I scripts/quality-input.py "$(BASE)" "$$head" | \
+			$(DEV_CHECK) -i "$$id" \
+			bash -euc 'mkdir /cache/quality; IFS= read -r request; printf "%s\n" "$$request" >/cache/quality/request.json; tar -x -C /cache/quality -f -; test -f /cache/quality/complete; chmod -R a-w /cache/quality; exec make --no-print-directory verify-quality CHECK="$$0" QUALITY=/cache/quality' "$$check" || \
+			failed=1; \
+	done; \
+	if [ "$$failed" -ne 0 ]; then echo "verify-quality: FAIL"; exit 1; fi; \
+	echo "verify-quality: PASS"
+
+# The mutation check (tools/mutation), of the commit at HEAD against where it
+# left BASE: tests must kill at least 70% of the mutants of the functions the
+# change adds or changes (D-29, provisional). The input is that of
+# verify-quality, from scripts/quality-input.py, piped into one container without
+# a network, which holds both trees, the build cache and the runs' temporary
+# directories on its own tmpfs: the check writes nothing on the host, and
+# whatever else a test writes goes with the container. Every mutant is run there,
+# so this takes far longer than the other checks, and scripts/gate.sh does not
+# run it. MUTATION_JOBS, if set, is how many test runs go on at one time.
+# Uncommitted changes are not judged.
+verify-mutation: dev-deps
+	@test -n "$(BASE)" || { echo "verify-mutation: BASE is required"; exit 1; }; \
+	case "$$MUTATION_JOBS" in *[!0-9]*) echo "verify-mutation: MUTATION_JOBS must be a number"; exit 1;; esac; \
+	head=$$(git rev-parse --verify 'HEAD^{commit}') || exit 1; \
+	$(DEV_ID) \
+	python3 -I scripts/quality-input.py "$(BASE)" "$$head" | \
+		$(DEV_CHECK) -i "$$id" \
+		bash -euc 'mkdir /cache/mutation; IFS= read -r request; printf "%s\n" "$$request" >/cache/mutation/request.json; tar -x -C /cache/mutation -f -; test -f /cache/mutation/complete; chmod -R a-w /cache/mutation; exec make --no-print-directory verify-mutation MUTATION=/cache/mutation MUTATION_JOBS="$$0"' "$$MUTATION_JOBS" || \
+		{ echo "verify-mutation: FAIL"; exit 1; }; \
+	echo "verify-mutation: PASS"
+
+# The unit loop (tools/unitloop): quick feedback while a task is built one
+# function at a time. Not a gate: scripts/gate.sh alone decides. The unit spec
+# is described in scripts/unit-input.py.
+#
+# Neither target builds the image or downloads a module, so neither uses the
+# network; run make dev-deps once first. Unlike a check of the gate, they keep
+# the Go build cache between runs, which is what keeps them short: one directory
+# for each checkout and image under $(DEV_CACHE)/unit, which no other target
+# mounts. Code from the change can write to it. Delete it at any time.
+#
+# unit-check runs one package's tests once. next-unit runs each package that has
+# a unit ready to run once, up to the first unfinished unit, and a few more
+# times when such a run fails (tools/unitloop). Each run takes as long as that
+# package's tests under the race detector.
+#
+# UNIT_PREPARE sets id (the image) and cache (the build cache's directory).
+UNIT_PREPARE = id=$$(bash scripts/dev-image-id.sh check '$(ENGINE)' '$(DEV_IID)' '$(DEV_INPUTS)') || \
+		{ echo "unit loop: no toolchain image for these inputs; run make dev-deps once (it uses the network)"; exit 1; }; \
+	key=$$(printf '%s %s' '$(CURDIR)' '$(DEV_INPUTS)' | sha256sum | cut -c1-32) || exit 1; \
+	cache="$(DEV_CACHE)/unit/$$key"; mkdir -p "$$cache" || exit 1
+# The request, and for next-unit the tree, come in on standard input and are
+# held on the container's own tmpfs: no other file is written on the host.
+UNIT_RUN = $(ENGINE) run --rm -i --network=none $(DEV_USER) $(DEV_SRC) \
+	-v "$(DEV_CACHE)/mod:/go/pkg/mod:ro,z" -v "$$cache:/cache:z" --tmpfs /judge:rw,exec,mode=1777 \
+	-e GOPROXY=off -e GOTOOLCHAIN=local
+
+# Judges the working tree, committed or not.
+unit-check: dev-check-host
+	@test -n "$$SPEC" && test -n "$$UNIT" || \
+		{ echo "usage: make unit-check SPEC=<unit spec> UNIT=<package>:<function> [BASE=<ref>]"; exit 1; }; \
+	$(UNIT_PREPARE); \
+	request=$$(python3 -I scripts/unit-input.py check "$$SPEC" "$$UNIT" "$${BASE:-origin/main}") || exit 1; \
+	printf '%s\n' "$$request" | \
+		$(UNIT_RUN) "$$id" bash -euc 'cat >/judge/request.json; exec make --no-print-directory unit-check'
+
+# Judges the commit at HEAD, so that the answer comes from what is in git. The
+# stream holds bytes a shell variable cannot, so it goes straight through the
+# pipe; if the script fails it writes nothing, and the container fails too.
+next-unit: dev-check-host
+	@test -n "$$SPEC" || { echo "usage: make next-unit SPEC=<unit spec>"; exit 1; }; \
+	$(UNIT_PREPARE); \
+	head=$$(git rev-parse --verify 'HEAD^{commit}') || exit 1; \
+	python3 -I scripts/unit-input.py next "$$SPEC" "$$head" | \
+		$(UNIT_RUN) "$$id" bash -euc 'IFS= read -r request; printf "%s\n" "$$request" >/judge/request.json; tar -x -C /judge -f -; test -f /judge/complete; chmod -R a-w /judge/head; exec make --no-print-directory next-unit'
+
 dev-check-host:
 	@test -n "$(ENGINE)" || { echo "need podman or docker"; exit 1; }
 	@echo '$(DEV_INPUTS)' | grep -qxE '[0-9a-f]{64}' || { echo "could not hash $(DEV_DIR)"; exit 1; }
@@ -227,6 +332,8 @@ vulndb-fresh:
 verify: in-image vulndb-fresh
 	$(MAKE) -C clapet test BUILD=/tmp/clapet-build
 	python3 -I tools/plan.py check
+	@echo "== golden vectors: the reference decoder agrees with every one (tools/refdecode.py)"
+	python3 -I tools/refdecode.py
 	@echo "== format"
 	@out=$$(gofmt -l . 2>&1); status=$$?; \
 	if [ "$$status" -ne 0 ] || [ -n "$$out" ]; then echo "gofmt: exit $$status; failed or needs formatting:"; echo "$$out"; exit 1; fi
@@ -246,6 +353,10 @@ verify: in-image vulndb-fresh
 		go test -race -count=1 -skip '$(ACCEPTANCE_TESTS)' $$acc; \
 	fi
 	python3 -I tools/test_plan.py
+	python3 -I tools/test_refdecode.py
+	python3 -I tools/test_unit_input.py
+	python3 -I tools/test_quality_input.py
+	python3 -I tools/test_mutation_make.py
 
 # Run the named acceptance tests (space-separated ids such as "AT-01 AT-02").
 # Test functions are named Test_AT_NN. Every named id must run and pass: the
@@ -304,6 +415,51 @@ verify-red: in-image
 	test -d "$(FORKDIR)" && test -d "$(HEADDIR)" || { echo "verify-red: FORKDIR '$(FORKDIR)' and HEADDIR '$(HEADDIR)' must be directories"; exit 1; }; \
 	go run ./tools/verifyred -side '$(SIDE)' -fork "$(FORKDIR)" -head "$(HEADDIR)" -work /cache/verify-red
 
+# One check of verify-quality. QUALITY holds the request and the two trees the
+# host piped in; the tool is built from the checkout, not from them. QUALITY and
+# QUALITY_BIN are variables so that tools/test_quality_input.py can run this
+# recipe in a directory of its own.
+QUALITY     := /cache/quality
+QUALITY_BIN := /tmp/quality
+
+verify-quality: in-image
+	@case "$(CHECK)" in fuzz|coverage) ;; *) echo "verify-quality: CHECK must be fuzz or coverage, not '$(CHECK)'"; exit 1;; esac; \
+	test -f '$(QUALITY)/complete' || { echo "verify-quality: no complete input in $(QUALITY)"; exit 1; }; \
+	go build -o '$(QUALITY_BIN)' ./tools/quality || exit 1; \
+	'$(QUALITY_BIN)' -check '$(CHECK)' -input '$(QUALITY)'
+
+# The mutation check in the image. MUTATION holds the request and the two trees
+# the host piped in; the tool is built from the checkout, not from them. What it
+# writes goes under MUTATION_TMP, on the tmpfs, so that an edit that writes
+# without end fills that and not the host's disk. The three are variables so
+# that tools/test_mutation_make.py can run this recipe in directories of its own.
+MUTATION     := /cache/mutation
+MUTATION_BIN := /tmp/mutation
+MUTATION_TMP := /cache/t
+
+verify-mutation: in-image
+	@test -f '$(MUTATION)/complete' || { echo "verify-mutation: no complete input in $(MUTATION)"; exit 1; }; \
+	go build -o '$(MUTATION_BIN)' ./tools/mutation || exit 1; \
+	mkdir -p '$(MUTATION_TMP)' || exit 1; \
+	TMPDIR='$(MUTATION_TMP)' '$(MUTATION_BIN)' -input '$(MUTATION)' -jobs "$${MUTATION_JOBS:-0}"
+
+# The container side of the unit loop. The checkout is read-only; the tool is
+# built from it. JUDGE is where the host's side puts the request and the tree.
+# It and UNITLOOP_BIN are variables so that tools/test_unit_input.py can run
+# these recipes in a directory of its own.
+JUDGE        := /judge
+UNITLOOP_BIN := /tmp/unitloop
+UNITLOOP = test -s '$(JUDGE)/request.json' && go build -o '$(UNITLOOP_BIN)' ./tools/unitloop && \
+	'$(UNITLOOP_BIN)' -input '$(JUDGE)/request.json'
+
+unit-check: in-image
+	@$(UNITLOOP) -mode check -root "$(CURDIR)"
+
+# The tree judged is the one the host piped in.
+next-unit: in-image
+	@test -f '$(JUDGE)/complete' || { echo "next-unit: no complete tree in $(JUDGE)"; exit 1; }
+	@$(UNITLOOP) -mode next -root '$(JUDGE)/head'
+
 gate-selftest:
 	@echo "gate-selftest runs on the host: it needs git and the container engine"; exit 1
 
@@ -311,4 +467,4 @@ gate-selftest:
 
 endif
 
-.PHONY: verify verify-acceptance verify-repeat verify-judged verify-red
+.PHONY: verify verify-acceptance verify-repeat verify-judged verify-red verify-quality verify-mutation unit-check next-unit
