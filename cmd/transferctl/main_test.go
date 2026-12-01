@@ -348,6 +348,20 @@ func TestPackageInspect(t *testing.T) {
 	// An appliance that trusts no manifest key accepts no package.
 	refused(t, inspect(d.record(devControl), data), "UNTRUSTED_KEY")
 	refused(t, inspect(other.record(devHighGateway), data), "UNTRUSTED_KEY")
+	// HIGH-DROP trusts these keys of LOW-DROP, each for its own purpose, and
+	// neither signs a package.
+	drop := d.record(devHighDrop)
+	trusted := must(appliance.Parse(read(t, drop)))(t).Trusted
+	for _, purpose := range []string{appliance.PromotionSigning, appliance.ReceiptSigningLow} {
+		public := d.key(t, devLowDrop, purpose).VerifyKey().Bytes()
+		if !slices.ContainsFunc(trusted, func(k appliance.TrustEntry) bool {
+			return k.ApplianceID == devLowDrop && k.Purpose == purpose && bytes.Equal(k.PublicKey[:], public)
+		}) {
+			t.Fatalf("HIGH-DROP's record does not trust the %s key of %s", purpose, devLowDrop)
+		}
+		signed := d.aPackageOf(t, devLowDrop, purpose, "LOW", []byte("opaque synthetic ciphertext"))
+		refused(t, inspect(drop, signed), "UNTRUSTED_KEY")
+	}
 	refused(t, inspect(gateway, flipped(data, 0)), "INCONSISTENT")
 	for _, bad := range [][]byte{nil, data[:len(data)-1], append(bytes.Clone(data), 0), []byte("text")} {
 		if r := inspect(gateway, bad); r.status != exitRefused {
