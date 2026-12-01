@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"maps"
 	"net"
 	"net/http"
@@ -141,6 +143,10 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 // check of the certificate. "OPTIONS *" reaches handler like any other
 // request. No time limit is set on a request's body or on the answer; handler
 // sets one with http.ResponseController where it needs it.
+//
+// Serve logs nothing. What net/http would report, failed handshakes and a
+// handler's panic among them, is dropped: a program that wants to know of a
+// panic in its handler recovers it there.
 func (s *Server) Serve(ctx context.Context, inner net.Listener, handler http.Handler) error {
 	if s == nil || s.config == nil || s.role == nil {
 		return fmt.Errorf("mtls: server was not constructed: %w", ErrConfig)
@@ -154,6 +160,9 @@ func (s *Server) Serve(ctx context.Context, inner net.Listener, handler http.Han
 		MaxHeaderBytes:               maxHeaderBytes,
 		DisableGeneralOptionsHandler: true,
 		Protocols:                    http1Only(),
+		// Left unset, net/http writes to the global default logger, lines that
+		// hold what a peer sent among them.
+		ErrorLog: log.New(io.Discard, "", 0),
 	}
 	server.SetKeepAlivesEnabled(false)
 

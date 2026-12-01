@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -272,6 +273,60 @@ func TestServerOptionsAsteriskReachesTheHandler(t *testing.T) {
 	got := talk(t, m, p.peer(p.gateway.tls), "OPTIONS * HTTP/1.1\r\nHost: "+testAuthority+"\r\n\r\n")
 	if !bytes.HasPrefix(got.answer, []byte("HTTP/1.1 403 ")) || !bytes.HasSuffix(got.answer, []byte("OPTIONS *")) {
 		t.Fatalf("answered %q, %v", got.answer, got.handshake)
+	}
+}
+
+// Serve writes nothing to the standard library's default logger, which is global
+// and which net/http uses unless a server is given another. Its lines hold what
+// a peer sent. The default logger is the process's, so this test runs alone.
+func TestServeDoesNotUseTheDefaultLogger(t *testing.T) {
+	p := newPKI(t)
+	s, err := NewServer(HighDropName, p.serverFiles())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	var logged bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(previous)
+
+	m := newMemory()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	var count atomic.Int32
+	go func() {
+		done <- s.Serve(ctx, m, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			count.Add(1)
+			panic("synthetic: the handler failed")
+		}))
+	}()
+	// Three things that net/http logs: bytes that are no TLS, a failed
+	// handshake, and a handler that panics.
+	plain, err := m.dial(t.Context(), "tcp", testAuthority)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	if _, err := io.WriteString(plain, plainGet); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := io.ReadAll(plain); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	_ = plain.Close()
+	talk(t, m, p.peer(), plainGet)
+	talk(t, m, p.peer(p.gateway.tls), plainGet)
+	// Serve returns once every connection is done with, its logging included.
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	log.SetOutput(previous)
+	if count.Load() != 1 {
+		t.Errorf("%d requests reached the handler, want 1", count.Load())
+	}
+	if logged.Len() != 0 {
+		t.Errorf("the default logger got:\n%s", logged.String())
 	}
 }
 
