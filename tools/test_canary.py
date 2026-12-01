@@ -7,8 +7,9 @@ step script of the canary playbook.
 Each run is made against a throwaway repository that stands in for main, whose
 scripts/gate.sh is a small stand-in: no test runs the real gate, make or a
 container. Offline; no third-party packages. A test that waits for a process
-reads a pipe it holds, never the clock; the two tests of the time limit give a
-gate that never ends a limit of one second.
+reads a pipe it holds, never the clock; the tests of a time limit give a gate
+that never ends a limit of one second, and a git call that never ends one of
+five.
 """
 import datetime
 import hashlib
@@ -18,6 +19,7 @@ import os
 import pathlib
 import random
 import re
+import select
 import shutil
 import signal
 import stat
@@ -405,6 +407,183 @@ class RunTest(Fixture):
         self.assertEqual(self.runs(), [])
 
 
+class GitLimitTest(Fixture):
+    """A git call that cannot finish: a fetch over ssh whose ssh command, a
+    stand-in, waits on a pipe that is never written. Nothing is contacted."""
+
+    SOURCE = "ssh://stalled.invalid/main.git"
+
+    def setUp(self):
+        super().setUp()
+        self.started, self.alive, never = self.tmp / "started", self.tmp / "alive", self.tmp / "never"
+        for fifo in (self.started, self.alive, never):
+            os.mkfifo(fifo)
+        # Holds the write end of alive until it dies.
+        ssh = self.tmp / "ssh"
+        put(ssh, f"#!/bin/sh\nexec 9>'{self.alive}'\necho go >'{self.started}'\nexec cat '{never}'\n", 0o755)
+        self.home = self.tmp / "home"
+        put(self.home / ".gitconfig", f"[core]\n\tsshCommand = {ssh}\n[ssh]\n\tvariant = simple\n")
+        # The user's settings are the ones in home.
+        self.environ = {k: v for k, v in GIT_ENV.items() if not k.startswith("GIT_")}
+        self.environ["HOME"] = str(self.home)
+        self.environ.pop("XDG_CONFIG_HOME", None)
+        self.addCleanup(self.release, never)
+        # Both opened before ssh starts, so none of its own opens waits.
+        self.reader = os.open(self.alive, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, self.reader)
+        self.go = os.open(self.started, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, self.go)
+
+    def release(self, never):
+        """Let a stand-in a failed test left behind end."""
+        try:
+            os.close(os.open(never, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass  # Nothing waits on it.
+
+    def assert_nothing_is_left(self):
+        # End of file only once every process holding the write end is gone.
+        ready, _, _ = select.select([self.reader], [], [], 60)
+        self.assertEqual(ready, [self.reader], "a process of the git call is left")
+        self.assertEqual(os.read(self.reader, 1), b"")
+
+    def test_a_git_call_over_its_time_ends_the_run_without_a_verdict(self):
+        def hung(signum, frame):
+            raise AssertionError("the run was still going after 60 seconds")
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, hung))
+        self.addCleanup(signal.alarm, 0)
+        signal.alarm(60)
+        with unittest.mock.patch.object(canary, "GIT_TIMEOUT", 5):
+            status = self.canary("--source", self.SOURCE, source=False, environ=self.environ)
+        signal.alarm(0)
+        self.assertEqual(status, 2, self.said)
+        self.assertEqual(self.said[-1], "canary: NO VERDICT: Refused: git fetch did not finish in 5 seconds")
+        self.assertEqual(self.records("end")[0]["verdict"], "error")
+        self.assertEqual(os.read(self.go, 8), b"go\n", "the fetch was running")
+        self.assert_nothing_is_left()
+        self.assertEqual(self.runs(), [])
+
+    def test_a_run_stopped_while_git_waits_leaves_no_process(self):
+        put(self.checkout / "repo/scripts/canary.py", (ROOT / "scripts/canary.py").read_text())
+        with subprocess.Popen(
+                [sys.executable, "-I", str(self.checkout / "repo/scripts/canary.py"), "run", "--source", self.SOURCE,
+                 "--state", str(self.state)],
+                env=self.environ, stdout=subprocess.PIPE, text=True) as run:
+            os.set_blocking(self.go, False)
+            ready, _, _ = select.select([self.go], [], [], 600)
+            self.assertEqual(ready, [self.go])
+            run.send_signal(signal.SIGTERM)
+            out, _ = run.communicate(timeout=600)
+        self.assertEqual(run.returncode, 2, out)
+        self.assertEqual(out.splitlines()[-1], "canary: NO VERDICT: the run was told to stop")
+        self.assert_nothing_is_left()
+
+
+class JudgedRecordTest(Fixture):
+    """The main record says what was judged, and whether this was the run a
+    clock starts."""
+
+    def blob(self):
+        return git(self.source, "rev-parse", "HEAD:tools/canary/canaries.toml").strip()
+
+    def origin(self, url):
+        git(self.tmp, "init", "-q", str(self.checkout))
+        subprocess.run(["git", "config", "remote.origin.url", url], cwd=self.checkout, env=GIT_ENV, check=True)
+
+    def last(self, event):
+        return self.records(event)[-1]
+
+    def test_a_run_without_options_is_nightly(self):
+        self.origin(str(self.source))
+        self.assertEqual(self.canary(source=False), 0, self.said)
+        main = self.last("main")
+        self.assertEqual((main["source"], main["ref"], main["catalog"], main["partial"], main["nightly"]),
+                         (str(self.source), "refs/heads/main", {"from": "main", "blob": self.blob()}, False, True))
+        self.assertIs(self.last("end")["nightly"], True)
+
+    def test_a_run_given_what_to_judge_is_not_nightly(self):
+        self.origin(str(self.source))
+        put(self.tmp / "same.toml", CATALOG)
+        for args in (["--source", str(self.source)], ["--ref", "refs/heads/main"],
+                     ["--catalog", str(self.tmp / "same.toml")], ["--case", "extra-file"]):
+            with self.subTest(args):
+                self.assertEqual(self.canary(*args, source=False), 0, self.said)
+                self.assertIs(self.last("main")["nightly"], False)
+                self.assertIs(self.last("end")["nightly"], False)
+
+    def test_a_run_that_reads_nothing_still_says_whether_it_was_nightly(self):
+        self.assertEqual(self.canary("--ref", "refs/heads/absent"), 2, self.said)
+        self.assertIs(self.last("end")["nightly"], False)
+
+    def test_a_catalog_given_by_file_is_recorded_by_its_digest(self):
+        one = CATALOG.split("[[canary]]")[0] + "[[canary]]" + CATALOG.split("[[canary]]")[2]
+        put(self.tmp / "one.toml", one)
+        self.assertEqual(self.canary("--catalog", str(self.tmp / "one.toml")), 0, self.said)
+        main = self.last("main")
+        self.assertEqual(main["catalog"], {"from": "file", "sha256": hashlib.sha256(one.encode()).hexdigest()})
+        self.assertEqual((main["source"], main["nightly"]), (str(self.source), False))
+
+    def rewritten(self, url, to):
+        """An environment whose user's git settings read url as to."""
+        put(self.tmp / "home/.gitconfig", f'[url "{to}"]\n\tinsteadOf = {url}\n')
+        environ = {k: v for k, v in GIT_ENV.items() if not k.startswith("GIT_")}
+        environ.pop("XDG_CONFIG_HOME", None)
+        return {**environ, "HOME": str(self.tmp / "home")}
+
+    def assert_not_kept(self, secret):
+        self.assertNotIn(secret, (self.state / "results.jsonl").read_text())
+        self.assertNotIn(secret, "\n".join(self.said))
+
+    def test_credentials_in_the_source_are_not_recorded(self):
+        url = "https://someone:hunter2@example.invalid/main.git"
+        self.assertEqual(self.canary("--source", url, source=False,
+                                     environ=self.rewritten(url, str(self.source))), 0, self.said)
+        self.assertEqual(self.last("main")["source"], "https://example.invalid/main.git")
+        self.assert_not_kept("hunter2")
+        self.assert_not_kept("someone")
+
+    def test_credentials_are_not_in_what_a_failed_run_says(self):
+        for url in ("https://someone:hunter2@example.invalid/main.git",
+                    "https://example.invalid/main.git?token=hunter2",
+                    "someone:hunter2@example.invalid:main.git"):
+            for source in (url, url + "\n"):
+                with self.subTest(source):
+                    environ = self.rewritten(url, str(self.tmp / "hunter2-absent"))
+                    self.assertEqual(self.canary("--source", source, source=False, environ=environ), 2, self.said)
+                    self.assert_not_kept("hunter2")
+
+    def test_how_a_source_is_shown(self):
+        for source, shown in (
+                ("/srv/main.git", "/srv/main.git"),
+                ("/srv/a@b.git", "/srv/a@b.git"),
+                ("file:///srv/main.git", "file:///srv/main.git"),
+                ("https://example.invalid/a.git", "https://example.invalid/a.git"),
+                ("https://u@example.invalid/a.git", "https://example.invalid/a.git"),
+                ("https://u:p@ss@example.invalid/a.git", "https://example.invalid/a.git"),
+                ("https://u:p/ss@example.invalid/a.git", "https://example.invalid/a.git"),
+                ("https://example.invalid/a.git?t=s#f", "https://example.invalid/a.git"),
+                ("https://example.invalid/a.git#s", "https://example.invalid/a.git"),
+                ("https://u:p?ss@example.invalid/a.git", "https://(withheld)"),
+                ("https://u:p#ss@example.invalid/a.git", "https://(withheld)"),
+                ("https://example.invalid/a.git?t=s@x", "https://(withheld)"),
+                ("hg::https://u:p@example.invalid/a", "hg::https://example.invalid/a"),
+                ("git@example.invalid:a.git", "example.invalid:a.git"),
+                ("u:p/ss@example.invalid:a.git", "example.invalid:a.git"),
+                ("example.invalid:a.git", "example.invalid:a.git")):
+            with self.subTest(source):
+                self.assertEqual(canary.shown_source(source), shown)
+
+    def test_any_source_is_shown_without_raising(self):
+        chance = random.Random(240)
+        for _ in range(2000):
+            source = "".join(chance.choice("ab:/@?#.\n\0 ") for _ in range(chance.randrange(24)))
+            shown = canary.shown_source(source)
+            self.assertLessEqual(len(shown), len(source) + len("(withheld)"), repr(source))
+            if "://" in source:
+                self.assertNotRegex(shown.partition("://")[2], r"[@?#]", repr(source))
+
+
 class RecordTest(Fixture):
     def test_a_state_directory_in_the_checkout_is_refused_and_not_made(self):
         for given in (self.checkout, self.checkout / "state"):
@@ -701,6 +880,16 @@ class ScheduleTest(unittest.TestCase):
                      "Persistent=true", "WantedBy=timers.target"):
             self.assertIn(line, text.splitlines())
         self.assertIn("OnCalendar=*-*-* 23:59:00", self.said("--at", "23:59")[1])
+
+    def test_the_service_has_a_time_limit_over_what_a_whole_run_may_take(self):
+        # systemd gives a oneshot service none unless the unit says one.
+        text = self.said()[1]
+        service = text[text.index("[Service]"):text.index("[Timer]")]
+        found = re.findall(r"^TimeoutStartSec=([0-9]+)h$", service, re.MULTILINE)
+        self.assertEqual(len(found), 1, service)
+        entries = tomllib.loads((ROOT / "tools/canary/canaries.toml").read_text())["canary"]
+        pipelines = len(entries) + len({e["task"] for e in entries})
+        self.assertGreater(int(found[0]) * 3600, pipelines * (canary.TIMEOUT + canary.GRACE))
 
     def test_a_time_or_a_path_it_cannot_write_is_refused(self):
         for at in ("24:00", "3:17", "03:60", "03:17:00", "daily", "03:17\nExecStartPre=/bin/true"):

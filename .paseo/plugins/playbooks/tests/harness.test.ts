@@ -1383,12 +1383,13 @@ describe("the canary playbook", () => {
   it("is one script step in a worktree of its own, with no agent, that anyone can start", () => {
     expect(entries.get("canary")!.hidden).toBe(false);
     expect(canary().steps.map((s) => [s.id, s.role])).toEqual([["run", undefined]]);
-    expect([canary().managerMode, canary().outcomes]).toEqual(["none", ["detected", "missed"]]);
+    expect([canary().managerMode, canary().outcomes]).toEqual(["none", ["detected"]]);
     expect(JSON.stringify(canary().isolation)).toContain("worktree");
     const step = canary().steps[0]!;
     expect(step.outcomes[0]).toBe("no_verdict");
     const on = step.on as Record<string, unknown>;
-    expect([on.no_verdict, on.failure]).toEqual([expect.objectContaining({ kind: "fail" }), expect.objectContaining({ kind: "fail" })]);
+    const fail = expect.objectContaining({ kind: "fail" });
+    expect([on.no_verdict, on.missed, on.failure]).toEqual([fail, fail, fail]);
   });
 
   describe("run with its real scripts, on a stand-in for main whose gate is a stand-in", () => {
@@ -1441,7 +1442,7 @@ describe("the canary playbook", () => {
 
     it.each([
       ["rejects the bug for its reason", "if grep -q BROKEN internal/value.txt; then echo caught; exit 1; fi", "completed", "detected"],
-      ["accepts the bug", "true", "completed", "missed"],
+      ["accepts the bug", "true", "failed", "missed"],
       ["rejects everything", "echo caught; exit 1", "failed", "no_verdict"],
     ])("when main's gate %s", async (_, check, status, found) => {
       await put(path.join(dir, "scripts/gate.sh"), gate(check), 0o755);
@@ -1453,15 +1454,17 @@ describe("the canary playbook", () => {
       expect(entry.errors).toEqual([]);
       const r = await run("canary", {}, { playbook: entry.playbook!, dir });
       expect(r.status, r.failure ?? "").toBe(status);
-      if (status === "completed") {
+      // A miss fails the run; its report keeps the outcome and the reason. No verdict has neither.
+      if (found !== "no_verdict") {
         expect(outcome(r, "run")).toBe(found);
-        expect(runOutcomes(r)).toEqual([expect.stringMatching(new RegExp(`\\b${found}\\b`))]);
-        expect(String(r.steps.run!.outputs?.reason)).toContain(`canary: ${found.toUpperCase()}: `);
+        expect(JSON.stringify(r.steps.run!.attempts.at(-1)!.report)).toContain(`canary: ${found.toUpperCase()}: `);
       }
+      if (found === "missed") expect(r.failure).toContain('ended with "missed"');
+      if (status === "completed") expect(runOutcomes(r)).toEqual([expect.stringMatching(new RegExp(`\\b${found}\\b`))]);
       // Main is as it was, and the run recorded what it found.
       expect(git(path.join(scratch, "canary/origin.git"), "rev-parse", "main")).toBe(main);
       const records = (await readFile(path.join(scratch, "canary/state/results.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-      expect(records.at(-1)).toMatchObject({ event: "end", verdict: status === "completed" ? found : "error" });
+      expect(records.at(-1)).toMatchObject({ event: "end", verdict: found === "no_verdict" ? "error" : found, nightly: true });
     });
   });
 });

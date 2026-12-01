@@ -17,6 +17,9 @@ run:
   4. for each canary, makes a new scratch repository with no remote, injects the
      bug, commits it there and runs `scripts/gate.sh TASK origin/main`.
 
+A git call over GIT_TIMEOUT seconds and a pipeline run over --timeout are ended,
+and give no verdict.
+
 Each canary gets one verdict:
   detected  the pipeline exited non-zero and printed every line the canary expects
   missed    the pipeline exited 0: it accepted the bug
@@ -32,9 +35,13 @@ Records are appended to results.jsonl in the state directory (--state, else
 STP_CANARY_STATE_DIR, else $XDG_STATE_HOME/stp-canary, else
 ~/.local/state/stp-canary), one JSON object a line: a "start", a "result" for
 each canary as soon as it is known, and an "end". A "start" with no "end" is a
-run that was cut off. The pipeline's output is kept beside them in logs/. The
-directory must be private to this user and outside the checkout. Nothing is
-written to the checkout, and nothing is pushed anywhere.
+run that was cut off. The "main" record says what was judged: the source,
+without a user, password or query, the ref and commit, and the catalog (main's
+blob id, or the SHA-256 of the --catalog file). "nightly", there and in "end",
+is true only without --source, --ref, --catalog and --case: another run says
+nothing of the origin's main. The pipeline's output is kept beside them in
+logs/. The directory must be private to this user and outside the checkout.
+Nothing is written to the checkout, and nothing is pushed anywhere.
 
 schedule prints a systemd user service and timer that run this every night. It
 installs nothing.
@@ -44,6 +51,7 @@ No third-party packages.
 import argparse
 import dataclasses
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -76,6 +84,13 @@ MAX_LOG_BYTES = 32 << 20
 # Seconds one pipeline run may take, and what a stopped one gets to end in.
 TIMEOUT = 3600
 GRACE = 30
+# Seconds one git call may take, so that a fetch that stalls ends the run.
+GIT_TIMEOUT = 600
+# The bound of the printed service on a whole run: systemd sets none for a
+# oneshot service by itself.
+UNIT_TIMEOUT = "8h"
+# The ref of the source that is judged unless the caller names one.
+SOURCE_REF = "refs/heads/main"
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 TASK = re.compile(r"T-[0-9]{3}")
@@ -217,15 +232,28 @@ def git_environment(environ, isolated):
     return env
 
 
-def git(cwd, environ, *args, isolated=True):
+def git(cwd, environ, *args, isolated=True, repeat=True):
+    """What git printed. A call over GIT_TIMEOUT seconds is ended, with what it
+    started. repeat=False keeps git's own words out of the refusal."""
     command = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
                "-c", "protocol.ext.allow=never", *args]
-    out = subprocess.run(command, cwd=cwd, env=git_environment(environ, isolated), capture_output=True,
-                         stdin=subprocess.DEVNULL)
-    if out.returncode != 0:
-        said = out.stderr.decode("utf-8", errors="replace").strip()
-        raise Refused(f"git {args[0]} failed with status {out.returncode}: {one_line(said)}")
-    return out.stdout
+    # A group of its own, so that ssh or a remote helper can be ended with git.
+    with subprocess.Popen(command, cwd=cwd, env=git_environment(environ, isolated), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
+        try:
+            out, err = process.communicate(timeout=GIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise Refused(f"git {args[0]} did not finish in {GIT_TIMEOUT} seconds") from None
+        finally:
+            if process.returncode is None:
+                stop_group(process, signal.SIGKILL)
+                process.wait()
+    if process.returncode != 0:
+        said = one_line(err.decode("utf-8", errors="replace").strip())
+        if not repeat:
+            said = "what git said is left out, because the source may hold credentials"
+        raise Refused(f"git {args[0]} failed with status {process.returncode}: {said}")
+    return out
 
 
 def default_source(root, environ):
@@ -238,11 +266,30 @@ def default_source(root, environ):
     return url
 
 
+def shown_source(source):
+    """source as it is recorded and said: without a user, password, query or
+    fragment, any of which may be a credential. A URL in which they cannot be
+    told from the rest is withheld whole. A path is kept as it is."""
+    scheme, url, rest = source.partition("://")
+    if url:
+        cut = re.search(r"[?#]", rest)
+        if cut:
+            if "@" in rest[cut.start():]:
+                return f"{scheme}://(withheld)"
+            rest = rest[:cut.start()]
+        return f"{scheme}://{rest.rpartition('@')[2]}"
+    # user@host:path
+    if re.match(r"[^/]+:", source):
+        return source.rpartition("@")[2]
+    return source
+
+
 def fetch_main(source, ref, mirror, environ):
     """Fetch ref of source into a new bare repository at mirror, which only
     reads source. Returns the commit id."""
+    shown = shown_source(source)
     if not source or source.startswith("-") or not source.isprintable():
-        raise Refused(f"the source {source[:200]!r} is not allowed")
+        raise Refused(f"the source {shown[:200]!r} is not allowed")
     if not REF.fullmatch(ref):
         raise Refused(f"the ref {ref[:200]!r} must be a full ref name")
     git(mirror.parent, environ, "init", "--quiet", "--bare", "--template=", str(mirror))
@@ -250,7 +297,7 @@ def fetch_main(source, ref, mirror, environ):
     # source would be read from inside the mirror: default_source and main make
     # a path absolute.
     git(mirror, environ, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", source,
-        f"+{ref}:{MAIN_REF}", isolated=False)
+        f"+{ref}:{MAIN_REF}", isolated=False, repeat=shown == source)
     sha = git(mirror, environ, "rev-parse", "--verify", f"{MAIN_REF}^{{commit}}").decode("ascii").strip()
     if not COMMIT_ID.fullmatch(sha):
         raise Refused("cannot read the commit that was fetched")
@@ -459,27 +506,39 @@ def stamp(moment):
 
 # ----------------------------------------------------------------------- run
 
+def is_nightly(options):
+    """Whether the caller chose nothing of what is judged, as the printed timer
+    and the playbook do not. Only such a run speaks of the origin's main and
+    main's own catalog."""
+    return not options.case and all(v is None for v in (options.source, options.ref, options.catalog))
+
+
 def judged_run(options, environ, records, logs, work, results, say):
     """Fill results, {canary name: verdict}, for one run in the directory work."""
     source = options.source or default_source(options.root, environ)
+    ref = SOURCE_REF if options.ref is None else options.ref
     mirror = work / "main.git"
-    sha = fetch_main(source, options.ref, mirror, environ)
+    sha = fetch_main(source, ref, mirror, environ)
     if options.catalog:
         with open(options.catalog, "rb") as f:
             data = f.read(MAX_CATALOG_BYTES + 1)
+        catalog = {"from": "file", "sha256": hashlib.sha256(data).hexdigest()}
     else:
         entry = git(mirror, environ, "ls-tree", "-l", sha, "--", CATALOG).split()
         if len(entry) < 4 or entry[0] not in (b"100644", b"100755") or int(entry[3]) > MAX_CATALOG_BYTES:
-            raise Refused(f"{options.ref} at {sha[:12]} holds no catalog {CATALOG} of a size that is read")
-        data = git(mirror, environ, "cat-file", "blob", entry[2].decode("ascii"))
+            raise Refused(f"{ref} at {sha[:12]} holds no catalog {CATALOG} of a size that is read")
+        blob = entry[2].decode("ascii")
+        data = git(mirror, environ, "cat-file", "blob", blob)
+        catalog = {"from": "main", "blob": blob}
     canaries = load_catalog(data)
     known = {c.name for c in canaries}
     unknown = sorted(set(options.case) - known)
     if unknown:
         raise Refused(f"no canary named {', '.join(unknown)}")
     chosen = [c for c in canaries if not options.case or c.name in options.case]
-    records.write("main", commit=sha, ref=options.ref, canaries=[c.name for c in chosen],
-                  partial=len(chosen) != len(canaries))
+    records.write("main", source=shown_source(source), commit=sha, ref=ref, catalog=catalog,
+                  canaries=[c.name for c in chosen], partial=len(chosen) != len(canaries),
+                  nightly=is_nightly(options))
     say(f"canary: main is {sha}; {len(chosen)} of {len(canaries)} canaries")
 
     controls = {}
@@ -564,7 +623,7 @@ def run(options, environ, clock, token, say):
         except Exception as e:  # Anything at all: a crash is never a verdict.
             failure = one_line(f"{type(e).__name__}: {e}", 1000)
         verdict = overall(results, failure)
-        records.write("end", verdict=verdict, results=results, reason=failure or "")
+        records.write("end", verdict=verdict, results=results, reason=failure or "", nightly=is_nightly(options))
     except Exception as e:  # The records cannot be kept: nothing is claimed.
         verdict = overall(results, "no record")
         failure = one_line(f"the run could not be recorded: {type(e).__name__}: {e}", 1000)
@@ -593,6 +652,7 @@ Description=Canary: inject known bugs into a scratch copy of main
 
 [Service]
 Type=oneshot
+TimeoutStartSec={UNIT_TIMEOUT}
 WorkingDirectory={root}
 ExecStart={python} -I {root}/scripts/canary.py run
 
@@ -627,7 +687,7 @@ def parser():
     commands = top.add_subparsers(dest="command", required=True)
     one = commands.add_parser("run", help="inject the bugs and record the verdicts")
     one.add_argument("--source", help="repository to read main from; default: this checkout's origin")
-    one.add_argument("--ref", default="refs/heads/main", help="full ref name read from the source")
+    one.add_argument("--ref", help=f"full ref name read from the source; default: {SOURCE_REF}")
     one.add_argument("--catalog", help="catalog file in place of the one main holds")
     one.add_argument("--case", action="append", default=[], help="run only this canary (repeatable)")
     one.add_argument("--state", help="directory of the records")
