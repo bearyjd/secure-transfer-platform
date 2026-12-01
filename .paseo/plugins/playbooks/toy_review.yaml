@@ -1,0 +1,25 @@
+# T-230 toy of review: a script stub in place of the reviewer. Hidden, no agents.
+title: "Toy: review a change"
+description: >-
+  T-230 toy. The stub gives the verdicts its input names, one for each attempt.
+  Nothing is reviewed.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  task_id: { type: string, default: toy-task }
+  commit: { type: string, default: "0000000000000000000000000000000000000000" }
+  verdicts: { type: string, default: "approved" }
+
+outputs:
+  verdict: { type: enum, values: [approved, changes_requested], value: "{{ steps.read.outputs.verdict }}" }
+  findings: { type: string, value: "{{ steps.read.outputs.findings }}" }
+
+steps:
+  - id: read
+    script: { run: toy-checks }
+    inputs: [verdicts]
+    outputs:
+      verdict: { type: enum, values: [approved, changes_requested] }
+      findings: { type: string }
+    timeout: 1m

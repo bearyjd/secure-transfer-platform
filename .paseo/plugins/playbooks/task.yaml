@@ -1,71 +1,163 @@
+# T-230: one task as composed blocks. A playbook step cannot send the run back,
+# so each block that can reject is followed by a verdict step (scripts/route)
+# whose goto leads to sent_back and rework; quality, the gate and the review
+# then run again.
+# The loop limits are those of AGENTS.md rule "When you are stuck" and of the
+# earlier task playbook (docs/requests/T-230.md). Past a limit the plugin asks a
+# person.
 title: Build one task
 description: >-
-  One task from tasks/tasks.toml, from brief to pull request: implement,
-  pass the gate, survive an adversarial review, then wait for a person.
+  One task from tasks/tasks.toml, from brief to pull request: its tests first,
+  then one function at a time, the quality checks, the gate, an adversarial
+  review, a person's approval, and the pull request. It builds tasks that have
+  functions to list in a unit spec; any other ends blocked or at a loop limit.
 isolation: worktree
 manager:
   prompt: >-
     You only brief steps and choose outcomes. Never edit files yourself and
-    never mark a step successful that the gate script failed.
+    never mark a step successful that a script step failed. Pass on the
+    reviewer's verdict and findings exactly as reported.
+outcomes: [success, blocked]
 
 inputs:
   task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
 
 outputs:
-  pr_url: { type: string }
+  pr_url: { type: string, value: "{{ steps.deliver.outputs.pr_url }}" }
 
 steps:
-  - id: implement
+  - id: spec_tests
+    playbook: { name: spec_tests }
+    inputs: [task_id]
+    on:
+      blocked: { end: blocked }
+
+  - id: units
+    needs: [spec_tests]
+    playbook: { name: units }
+    inputs:
+      task_id: ~
+      spec_commit: "{{ steps.spec_tests.outputs.spec_commit }}"
+    on:
+      blocked: { end: blocked }
+
+  # Every goto from below leads here. On the first pass it says so, and rework is
+  # skipped.
+  - id: sent_back
+    needs: [units]
+    script: { run: sent-back }
+    outputs:
+      feedback: { type: string }
+    outcomes: [no_verdict, first, again]
+    on:
+      no_verdict: fail
+      first: complete
+      again: complete
+    timeout: 5m
+
+  - id: rework
+    needs: [sent_back]
+    when: { steps.sent_back.outcome: again }
     role:
       name: implementer
       prompt: >-
-        Your task is {{ inputs.task_id }}. Run
-        `python3 tools/plan.py prompt {{ inputs.task_id }}` and do exactly what
-        it says. Read AGENTS.md first. Commit your work; every commit message
-        must start with "{{ inputs.task_id }}: ". This is attempt {{ attempt }},
-        loop {{ loop }}: if you were sent back, read the previous report and
-        fix what it names before anything else.
-    inputs: [task_id]
+        Task {{ inputs.task_id }} was sent back. Fix what the feedback names.
+        Feedback: {{ inputs.feedback }}
+        (end of the feedback). The tests writer's commit is
+        {{ inputs.spec_commit }}: change no file it added or changed except
+        your request file, and nothing under .paseo/, scripts/, tools/ or
+        deploy/dev/, nor the Makefile or go.work. You may add new test files.
+        Check with `make verify-quality BASE=origin/main`,
+        `make verify-mutation BASE=origin/main` and
+        `scripts/gate.sh {{ inputs.task_id }} origin/main`. Commit everything;
+        every commit message must start with "{{ inputs.task_id }}: ". After
+        five failed gate runs, or when finishing would break a rule of
+        AGENTS.md, write docs/requests/{{ inputs.task_id }}.md, commit it and
+        report blocked.
+    inputs:
+      task_id: ~
+      spec_commit: "{{ steps.spec_tests.outputs.spec_commit }}"
+      feedback: "{{ steps.sent_back.outputs.feedback }}"
     outcomes: [success, blocked]
     on:
-      blocked: end
+      blocked: { end: blocked }
+    timeout: 2h
 
-  # The gate decides, not an agent. It reads the task id from the commit
-  # messages, so it cannot be pointed at a different task.
-  - id: gate
-    needs: [implement]
-    script: { run: gate }
-    timeout: 30m
+  - id: quality
+    needs: [rework]
+    playbook: { name: quality }
+    inputs:
+      task_id: ~
+      spec_commit: "{{ steps.spec_tests.outputs.spec_commit }}"
+
+  - id: quality_verdict
+    needs: [quality]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.quality.outputs.verdict }}"
+      reason: "{{ steps.quality.outputs.reason }}"
+    outcomes: [no_verdict, passed, rejected]
     on:
-      failure: { goto: implement, max_loops: 5 }
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: sent_back, max_loops: 4 }
+    timeout: 5m
+
+  # The gate decides, not an agent.
+  - id: gate
+    needs: [quality_verdict]
+    playbook: { name: gate }
+    inputs:
+      task_id: ~
+      checked_commit: "{{ steps.quality.outputs.commit }}"
+
+  # max_loops 4: the fifth rejection by the gate asks a person.
+  - id: gate_verdict
+    needs: [gate]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.gate.outputs.verdict }}"
+      reason: "{{ steps.gate.outputs.reason }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: sent_back, max_loops: 4 }
+    timeout: 5m
 
   - id: review
-    needs: [gate]
-    role:
-      name: reviewer
-      prompt: >-
-        Review the commits on this branch for task {{ inputs.task_id }} against
-        origin/main. The gate has passed. Find how this change could pass the
-        gate and still be wrong.
-    inputs: [task_id]
-    outcomes: [approved, changes_requested]
+    needs: [gate_verdict]
+    playbook: { name: review }
+    inputs:
+      task_id: ~
+      commit: "{{ steps.gate.outputs.commit }}"
+
+  - id: review_verdict
+    needs: [review]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.review.outputs.verdict }}"
+      reason: "{{ steps.review.outputs.findings }}"
+    outcomes: [no_verdict, passed, rejected]
     on:
-      changes_requested: { goto: implement, max_loops: 3 }
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: sent_back, max_loops: 3 }
+    timeout: 5m
 
   - id: approve
-    needs: [review]
+    needs: [review_verdict]
     gate:
-      question: "Task {{ playbook.inputs.task_id }} passed the gate and the review. Approve to open the pull request, or reject with a comment to send it back."
+      question: "Task {{ playbook.inputs.task_id }} passed the quality checks, the gate and the review at commit {{ steps.gate.outputs.commit }}. Approve to open the pull request, or reject with a comment to send it back."
+      choices:
+        approved: { label: Approve }
+        rejected: { label: Reject, comment: required, color: danger }
     on:
-      rejected: { goto: implement }
+      rejected: { goto: sent_back }
 
-  - id: open_pr
+  - id: deliver
     needs: [approve]
-    role:
-      name: integrator
-      prompt: >-
-        Push this branch and open a pull request against main for task
-        {{ inputs.task_id }}. Do not merge it.
-    inputs: [task_id]
-    outputs:
-      pr_url: { type: string }
+    playbook: { name: deliver }
+    inputs:
+      task_id: ~
+      commit: "{{ steps.gate.outputs.commit }}"
