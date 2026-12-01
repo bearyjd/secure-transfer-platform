@@ -1,0 +1,25 @@
+#!/usr/bin/env -S python3 -I
+"""Step deps of the units playbook: build the toolchain image and download the
+modules (make dev-deps, which uses the network), once, before the loop. make
+next-unit and make unit-check do neither."""
+import os
+import pathlib
+import subprocess
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import units_lib as lib  # noqa: E402
+
+
+def step():
+    status = subprocess.run(["make", "dev-deps"], cwd=lib.checkout()).returncode
+    if status != 0:
+        raise lib.Refused(f"make dev-deps failed with status {status}")
+    lib.report("success", "the toolchain image and the modules are there")
+
+
+if __name__ == "__main__":
+    lib.main(step)

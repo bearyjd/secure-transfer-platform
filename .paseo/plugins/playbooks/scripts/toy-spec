@@ -1,0 +1,33 @@
+#!/usr/bin/env -S python3 -I
+"""Toy (T-200's toy task): plays both steps of the toy_spec_tests playbook,
+with the outcomes and outputs of spec_tests. The check sends the first commit
+back once. It reads and writes no file of the checkout."""
+import os
+import pathlib
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import units_lib as lib  # noqa: E402
+
+# Not a commit: the toy has none.
+TOY_COMMIT = "0" * 40
+
+
+def step():
+    name = lib.env("PLAYBOOK_STEP_ID", lib.NAME).rpartition(".")[2]
+    attempt = int(lib.env("PLAYBOOK_ATTEMPT", lib.re.compile(r"[1-9][0-9]{0,5}")))
+    if name == "write":
+        return lib.report("success", f"toy tests written, attempt {attempt}", spec_commit=TOY_COMMIT)
+    if name != "check":
+        raise lib.Refused(f"toy-spec plays no step {name!r}")
+    if attempt == 1:
+        return lib.report("rejected", "toy: the first commit is sent back", spec_commit="none", units=0)
+    lib.report("success", "toy commit accepted",
+               spec_commit=lib.env("PLAYBOOK_INPUT_SPEC_COMMIT", lib.COMMIT_ID), units=2)
+
+
+if __name__ == "__main__":
+    lib.main(step)
