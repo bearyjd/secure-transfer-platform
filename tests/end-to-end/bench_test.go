@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -309,11 +310,8 @@ func (d *demo) strangersAuthorization() string {
 	return out
 }
 
-// readSymbol reads the QR symbol of a label picture in software. Where the
-// symbol stands is taken from the printer package's own drawing of the same
-// record: the library's search for a symbol in a picture misses some good ones
-// (docs/requests/T-020.md), so it is not used.
-func (d *demo) readSymbol(picture string, envelope []byte) string {
+// controlKeys are the verification keys of CONTROL's own appliance record.
+func (d *demo) controlKeys() wire.KeySet {
 	config, err := appliance.Parse(d.read(d.record("control-01")))
 	if err != nil {
 		d.t.Fatalf("read CONTROL's record: %v", err)
@@ -326,11 +324,19 @@ func (d *demo) readSymbol(picture string, envelope []byte) string {
 		}
 		own = append(own, wire.TrustedKey{ApplianceID: config.ApplianceID, Key: key})
 	}
-	issuers, err := wire.NewKeySet(own)
+	keys, err := wire.NewKeySet(own)
 	if err != nil {
 		d.t.Fatalf("CONTROL's keys: %v", err)
 	}
-	drawn, err := printer.Render(envelope, issuers)
+	return keys
+}
+
+// readSymbol reads the QR symbol of a label picture in software. Where the
+// symbol stands is taken from the printer package's own drawing of the same
+// record: the library's search for a symbol in a picture misses some good ones
+// (docs/requests/T-020.md), so it is not used.
+func (d *demo) readSymbol(picture string, envelope []byte) string {
+	drawn, err := printer.Render(envelope, d.controlKeys())
 	if err != nil {
 		d.t.Fatalf("draw the label again: %v", err)
 	}
@@ -422,6 +428,30 @@ func (d *demo) write(path string, data []byte) string {
 		d.t.Fatalf("write: %v", err)
 	}
 	return path
+}
+
+// holds requires a regular file somewhere under dir to hold exactly data. It
+// assumes nothing about how dir is laid out.
+func (d *demo) holds(dir string, data []byte) {
+	d.t.Helper()
+	found := false
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		held, err := os.ReadFile(path) //nolint:gosec // A file of the bench.
+		if err != nil {
+			return err
+		}
+		found = found || bytes.Equal(held, data)
+		return nil
+	})
+	if err != nil {
+		d.t.Fatalf("look through %s: %v", d.short(dir), err)
+	}
+	if !found {
+		d.t.Fatalf("%s: no file holds the %d bytes that must be kept there", d.short(dir), len(data))
+	}
 }
 
 // absent requires that nothing is at path.

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
+	"github.com/bearyjd/secure-transfer-platform/internal/provenance"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/cdssim"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/judge"
 )
@@ -98,7 +99,8 @@ func TestMilestoneDemo(t *testing.T) {
 	}
 
 	d.step(5, "Create a valid signed QR authorization")
-	d.note("The record CONTROL signed in step 4 verifies under the keys SOURCE trusts.")
+	d.note("The record CONTROL signed in step 4 verifies under the keys SOURCE trusts,")
+	d.note("and under CONTROL's own keys it holds the five Ws entered in step 2.")
 	for _, route := range routes() {
 		d.verifyAuthorization(sent[route])
 	}
@@ -239,13 +241,16 @@ func (d *demo) invalidAuthorizations(sent map[string]*transfer) *transfer {
 // wrongRoute has SOURCE package a transfer of each route aside, and then plays a
 // fault that puts each package into the other route's flow, as no program of
 // the platform does. The gateway of that side must quarantine it and send it
-// nowhere.
+// nowhere: it keeps the bytes, and neither receiver's state changes.
 func (d *demo) wrongRoute(promoted *transfer) []*transfer {
 	var all []*transfer
 	aside := d.path("aside")
 	for _, route := range routes() {
 		d.mkdir("aside", flow(route))
 	}
+	// A receiver records a package it refuses and signs no receipt for it, so
+	// the lack of a receipt alone does not show that nothing was sent.
+	untouched := judge.Unchanged(d.t, d.path("drop-high-state"), d.path("drop-low-state"))
 	for _, route := range routes() {
 		wrong := other(route)
 		x := d.authorize(route, "misplaced-"+strings.ToLower(route))
@@ -254,6 +259,7 @@ func (d *demo) wrongRoute(promoted *transfer) []*transfer {
 		d.pack(x, aside)
 		d.note("FAULT PLAYED BY THIS DEMONSTRATION: the %s package is moved into %s.", route, flow(wrong))
 		from, to := filepath.Join(aside, flow(route), x.name()), filepath.Join(d.ingress, flow(wrong), x.name())
+		refused := d.read(from)
 		if err := os.Rename(from, to); err != nil {
 			d.t.Fatalf("misplace the package: %v", err)
 		}
@@ -263,6 +269,7 @@ func (d *demo) wrongRoute(promoted *transfer) []*transfer {
 			"quarantined": []any{map[string]any{"name": x.name(), "code": "WRONG_ROUTE"}},
 		})
 		d.gateway(wrong).answers(judge.Refused, line)
+		d.holds(d.path("gateway-"+strings.ToLower(wrong)+"-state"), refused)
 		for _, drop := range routes() {
 			if got := d.dropReceipts(drop, "/v1/receipts/"+x.id); len(got) != 0 {
 				d.t.Fatalf("%s-DROP has %d receipts for the refused transfer %s", drop, len(got), x.id)
@@ -273,16 +280,26 @@ func (d *demo) wrongRoute(promoted *transfer) []*transfer {
 	}
 	d.onlyPromotable(promoted)
 	d.promote().accepts(promotionLine(nil))
+	untouched("the wrong-route packages")
+	d.note("Neither receiver's state has changed, and each gateway holds the package it refused.")
 	return all
 }
 
+// fiveWs are the synthetic five Ws that step 2 enters for the route.
+func fiveWs(route string) provenance.Provenance {
+	return provenance.Provenance{
+		Who:   "synthetic collector",
+		What:  "synthetic " + route + " sample",
+		When:  1750000000,
+		Where: "development bench",
+		Why:   "milestone demonstration",
+	}
+}
+
 func (d *demo) enterProvenance(route string) {
+	five := fiveWs(route)
 	data, err := json.Marshal(map[string]any{
-		"who":   "synthetic collector",
-		"what":  "synthetic " + route + " sample",
-		"when":  1750000000,
-		"where": "development bench",
-		"why":   "milestone demonstration",
+		"who": five.Who, "what": five.What, "when": five.When, "where": five.Where, "why": five.Why,
 	})
 	if err != nil {
 		d.t.Fatalf("write the five Ws: %v", err)
@@ -326,6 +343,15 @@ func (d *demo) verifyAuthorization(x *transfer) {
 	d.same(line, map[string]string{
 		"transfer_id": x.id, "route": x.route, "authorization_digest": x.digest, "issuer": "control-01",
 	})
+	// transferctl shows no provenance, so the signed record is read here.
+	record, err := authorization.VerifyRecord(d.read(x.authorization), d.controlKeys())
+	if err != nil {
+		d.t.Fatalf("verify the authorization of %s: %v", x.route, err)
+	}
+	if want := fiveWs(x.route); record.Provenance != want {
+		d.t.Fatalf("the signed authorization of %s holds %+v, want the five Ws entered, %+v",
+			x.route, record.Provenance, want)
+	}
 }
 
 // label has CONTROL draw the label and reads the authorization back from the

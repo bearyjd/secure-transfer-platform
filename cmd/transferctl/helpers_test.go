@@ -155,14 +155,23 @@ func production(t testing.TB, path string) string {
 // aPackage is a package of d's SOURCE for the route.
 func (d deployment) aPackage(t testing.TB, route authorization.Route, content []byte) []byte {
 	t.Helper()
+	return d.aPackageOf(t, devSource, appliance.ManifestSigning, route, content)
+}
+
+// aPackageOf is a package that names the appliance as its source and is signed
+// with that appliance's key of the purpose.
+func (d deployment) aPackageOf(
+	t testing.TB, source, purpose string, route authorization.Route, content []byte,
+) []byte {
+	t.Helper()
 	id := must(authorization.NewTransferID(time.Unix(at, 0), crypto.Random()))(t)
 	m := manifest.Manifest{
-		TransferID: id, Source: devSource, Route: route,
+		TransferID: id, Source: source, Route: route,
 		AuthorizationDigest: must(crypto.Sum([]byte("synthetic authorization")))(t),
 		ProcessedAt:         at, Recipients: []authorization.Route{route},
 	}
 	// The ciphertext is opaque to everything here.
-	return must(manifest.Build(m, content, d.key(t, devSource, appliance.ManifestSigning)))(t)
+	return must(manifest.Build(m, content, d.key(t, source, purpose)))(t)
 }
 
 // aReceipt is a signed receipt of one of d's drops.
