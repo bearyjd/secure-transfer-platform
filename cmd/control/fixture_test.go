@@ -26,9 +26,9 @@ const provenanceFile = `{"who":"MARK-who Synthetic Person","what":"MARK-what syn
 	`"when":1790000000,"where":"MARK-where test bench","why":"MARK-why unit test"}`
 
 // testRandom returns bytes that depend only on the label. It stands in for the
-// system's random source, which the shipped program does not have yet
-// (docs/requests/T-060.md). The keys made from it are development keys that
-// anyone can compute.
+// system's random source where a test wants the same bytes every time
+// (main_test.go runs the program with the real one). The keys made from it are
+// development keys that anyone can compute.
 func testRandom(t testing.TB, label string) *rand.ChaCha8 {
 	t.Helper()
 	seed, err := crypto.Sum([]byte("control test: " + label))
