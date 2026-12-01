@@ -14,7 +14,9 @@ main() {
 	packages=()
 	case $host in
 	bench) user=bench packages=(make git) ;;
-	high-drop | low-drop) user=stp ;;
+	# For rootless podman under a lingering user, that user's D-Bus. Recommended
+	# packages are left out below, so it is asked for by name.
+	high-drop | low-drop) user=stp packages=(dbus-user-session) ;;
 	*)
 		echo "provision.sh: the host is bench, high-drop or low-drop" >&2
 		exit 2
