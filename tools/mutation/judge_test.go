@@ -368,7 +368,6 @@ func TestUnjudgedFilesAndPackagesFail(t *testing.T) {
 }
 
 func TestAPackageThatUsesCgoFails(t *testing.T) {
-	t.Setenv("CGO_ENABLED", "1")
 	head := module(t, map[string]string{"p/p.go": "package p\n\nfunc F(a int) int { return a + 1 }\n"})
 	var out bytes.Buffer
 	c := &checker{head: head, report: &report{out: &out}, now: clock()}
@@ -484,5 +483,27 @@ func TestReportLines(t *testing.T) {
 	broken.say("b")
 	if first == nil || !errors.Is(broken.err, first) {
 		t.Errorf("%v, %v", first, broken.err)
+	}
+}
+
+// A function that no test run sees does not end the judging of those after it.
+func TestAnUnseenFunctionDoesNotHideTheNext(t *testing.T) {
+	head := module(t, map[string]string{
+		"p/a.go": "package p\n\nfunc First(a int) int { return a }\n",
+		"p/b.go": "package p\n\nfunc Second(a int) int { return a }\n",
+	})
+	changed, _ := changedFunctions(module(t, nil), head)
+	pkg, problem, err := load(context.Background(), goCommand, head, "p")
+	if err != nil || problem != "" {
+		t.Fatalf("%q, %v", problem, err)
+	}
+	// The first function's file as one the package is not built from.
+	delete(pkg.files, "p/a.go")
+	pkg.names = []string{"p/b.go"}
+	c := &checker{head: head, report: &report{out: &bytes.Buffer{}}, now: clock()}
+	found, err := c.candidates(pkg, changed)
+	if err != nil || len(found) != 1 || found[0].function != "Second" ||
+		len(c.results) != 1 || c.results[0].function != "First" {
+		t.Errorf("%+v, %+v, %v", found, c.results, err)
 	}
 }

@@ -357,6 +357,7 @@ var table = map[int]func(int) int{
 		n++
 		return n
 	},
+	2 + 2: nil,
 }
 
 func asm(n int) int

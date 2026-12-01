@@ -222,3 +222,64 @@ func TestHasTests(t *testing.T) {
 		}
 	}
 }
+
+// Two texts are equal only if the compiler reads the same tokens: layout and
+// comments are nothing, and the end of a line that ends a statement is a token.
+func TestCodeText(t *testing.T) {
+	for _, c := range [][2]string{
+		{"func f() { a(); b() }", "func f() {\n\ta() // first\n\n\t/* then */ b();\n}\n"},
+		{"var x = []int{1, 2}", "var x = []int{1, 2}\n"},
+		{"var (\n\tx = 1\n)", "var (x = 1;)"},
+	} {
+		if codeText([]byte(c[0])) != codeText([]byte(c[1])) {
+			t.Errorf("%q and %q differ", c[0], c[1])
+		}
+	}
+	for _, c := range [][2]string{
+		{"func f() { return\ng() }", "func f() { return g() }"},
+		{"func f() { x\n++y }", "func f() { x++\ny }"},
+		{"func f() { a(); b() }", "func f() { a() b() }"},
+		{`var x = "a"`, `var x = "b"`},
+		{"var x = 1", "var y = 1"},
+		{"var x = a < b", "var x = a <= b"},
+		{"var x = ab", "var x = a.b"},
+	} {
+		if codeText([]byte(c[0])) == codeText([]byte(c[1])) {
+			t.Errorf("%q and %q are the same", c[0], c[1])
+		}
+	}
+}
+
+// What is passed over does not end the reading of what comes after it.
+func TestWhatIsPassedOverDoesNotHideWhatFollows(t *testing.T) {
+	fork := module(t, map[string]string{"p/a.go": "package p\n\nfunc {\n", "p/b.go": "package p\n\nfunc Same() {}\n",
+		"p/a_test.go": "package p\n"})
+	head := module(t, map[string]string{
+		"p/a_test.go": "package p\n",
+		"p/b.go": `package p
+
+func Same() {}
+
+func asm()
+
+const c = 1
+
+var plain = 2
+
+var (
+	other = 3
+	hook  = func() {}
+)
+
+func After() {}
+`,
+		"q/a.go":      "package q\n\nfunc {\n",
+		"q/a_test.go": "package q\n",
+		"q/b.go":      "package q\n\nfunc Later() {}\n",
+	})
+	got, findings := changedNames(fork, head)
+	wanted := []string{"p/b.go:13:hook", "p/b.go:16:After", "q/b.go:3:Later"}
+	if !slices.Equal(got, wanted) || len(findings) != 1 {
+		t.Errorf("changed %q, findings %q, want %q", got, findings, wanted)
+	}
+}

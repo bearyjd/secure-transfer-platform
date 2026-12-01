@@ -31,6 +31,7 @@ func TestReadRun(t *testing.T) {
 		"stopped by the go command":       {killedByGo, 1, timedOut},
 		"not built":                       {eventUnbuilt, 1, unbuilt},
 		"not built, whatever the status":  {eventUnbuilt, 0, unbuilt},
+		"a failed build's event alone":    {eventStart + `{"Action":"build-fail","ImportPath":"p"}`, 1, unbuilt},
 		"a failed build named alone":      {eventStart + `{"Action":"fail","Package":"p","FailedBuild":"p"}`, 1, unbuilt},
 		"nothing":                         {"", 0, noVerdict},
 		"nothing and a failure":           {"", 1, noVerdict},
