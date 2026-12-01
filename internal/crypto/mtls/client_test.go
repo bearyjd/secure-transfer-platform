@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func get(t *testing.T, c *Client) (string, int, error) {
@@ -609,6 +610,122 @@ func TestClientRefusesReservedHeaders(t *testing.T) {
 	})
 	if err != nil || !bytes.Contains(wire, []byte("\r\nX-Host: synthetic\r\n")) {
 		t.Errorf("ordinary fields: error %v, server received %q", err, wire)
+	}
+}
+
+// A connection is used for one request and its answer. A request that asks to
+// switch protocols or to open a tunnel is not sent.
+func TestClientRefusesUpgradeAndTunnelRequests(t *testing.T) {
+	for name, change := range map[string]func(*http.Request){
+		"an Upgrade field":        func(r *http.Request) { r.Header.Set("Upgrade", "synthetic") },
+		"an upgrade field":        func(r *http.Request) { r.Header["upgrade"] = []string{"synthetic"} },
+		"an empty UPGRADE field":  func(r *http.Request) { r.Header["UPGRADE"] = nil },
+		"Connection: Upgrade":     func(r *http.Request) { r.Header.Set("Connection", "Upgrade") },
+		"upgrade among others":    func(r *http.Request) { r.Header.Set("Connection", "keep-alive,\t UPGRADE ,x") },
+		"upgrade in a later line": func(r *http.Request) { r.Header["Connection"] = []string{"close", "upgrade"} },
+		"a lowercase connection":  func(r *http.Request) { r.Header["connection"] = []string{"uPgRaDe"} },
+		// With no path, the target of CONNECT goes out as a host and a port.
+		"CONNECT":              func(r *http.Request) { r.Method, r.URL.Path = http.MethodConnect, "" },
+		"CONNECT with a path":  func(r *http.Request) { r.Method = http.MethodConnect },
+		"CONNECT in lowercase": func(r *http.Request) { r.Method = "connect" },
+	} {
+		if err, wire := sendChanged(t, change); !errors.Is(err, ErrRequest) || wire != nil {
+			t.Errorf("%s: error %v, server received %q; want ErrRequest and no connection", name, err, wire)
+		}
+	}
+	err, wire := sendChanged(t, func(r *http.Request) { r.Header.Set("Connection", "close, x-upgrade") })
+	if err != nil || !bytes.HasPrefix(wire, []byte("GET /v1/receipts ")) {
+		t.Errorf("another option: error %v, server received %q", err, wire)
+	}
+}
+
+// silentAfter is a server of the test's own which answers one request with reply
+// and then says no more, leaving the connection open. It reports what arrived
+// after the request's header once the client has ended the connection.
+func silentAfter(t *testing.T, certificate tls.Certificate, reply string) (
+	func(context.Context, string, string) (net.Conn, error), <-chan []byte) {
+	t.Helper()
+	after := make(chan []byte, 1)
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		client, server := pipe()
+		t.Cleanup(func() { _ = server.Close() })
+		ctx = context.WithoutCancel(ctx)
+		go func() {
+			conn := tls.Server(server, rawConfig(certificate))
+			if err := conn.HandshakeContext(ctx); err != nil {
+				return
+			}
+			var request []byte
+			chunk := make([]byte, 4096)
+			for !bytes.Contains(request, []byte("\r\n\r\n")) {
+				n, err := conn.Read(chunk)
+				request = append(request, chunk[:n]...)
+				if err != nil {
+					return
+				}
+			}
+			_, _ = io.WriteString(conn, reply) // the client's side is judged
+			rest, _ := io.ReadAll(conn)        // returns when the client ends it
+			_, more, _ := bytes.Cut(request, []byte("\r\n\r\n"))
+			after <- append(more, rest...)
+		}()
+		return client, nil
+	}, after
+}
+
+// The transport hands over the connection itself with a 101 answer that has the
+// upgrade fields, also to a request that asked for none, and the request's
+// context then bounds no read of it. So no 101 answer is returned.
+func TestClientReturnsNoSwitchedConnection(t *testing.T) {
+	// Far longer than anything here takes: it tells a hang from a slow host.
+	const patience = 20 * time.Second
+	p := newPKI(t)
+	for name, reply := range map[string]string{
+		"with the upgrade fields": "HTTP/1.1 101 Switching Protocols\r\nUpgrade: synthetic\r\nConnection: Upgrade\r\n\r\n",
+		"without them":            "HTTP/1.1 101 Switching Protocols\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dial, after := silentAfter(t, p.server.tls, reply)
+			c, _ := newTestClient(t, testURL, p.clientFiles(), dial)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL()+"/v1/receipts", nil)
+			if err != nil {
+				t.Fatalf("request: %v", err)
+			}
+			response, err := c.Do(request)
+			if ctx.Err() != nil {
+				t.Fatalf("Do returned only once its context had ended")
+			}
+			if response != nil {
+				// What a caller does next: read the body, for a short time.
+				defer func() { _ = response.Body.Close() }()
+				read := make(chan error, 1)
+				short := time.AfterFunc(100*time.Millisecond, cancel)
+				defer short.Stop()
+				go func() {
+					_, err := io.ReadAll(response.Body)
+					read <- err
+				}()
+				select {
+				case err := <-read:
+					t.Fatalf("status %d returned; reading its body ended with %v", response.StatusCode, err)
+				case <-time.After(patience):
+					t.Fatalf("status %d returned; reading its body outlived the request's context", response.StatusCode)
+				}
+			}
+			if err == nil || errors.Is(err, ErrRequest) || errors.Is(err, ErrPeerUntrusted) {
+				t.Errorf("error %v, want one that is neither ErrRequest nor ErrPeerUntrusted", err)
+			}
+			select {
+			case more := <-after:
+				if len(more) != 0 {
+					t.Errorf("the server received %q after the request", more)
+				}
+			case <-time.After(patience):
+				t.Errorf("the connection was left open")
+			}
+		})
 	}
 }
 
