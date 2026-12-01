@@ -3,8 +3,10 @@
 //
 // A transfer id that has a record is used for ever: nothing here removes one
 // (retention is D-26, open). The record is the only memory there is: a SOURCE
-// that loses its state directory does not know what it has sent
-// (docs/requests/T-006.md, item 2).
+// that loses its state directory does not know what it has sent. The directory
+// must therefore survive reimaging of the appliance, which is the deployment's to
+// provide: nothing here tells a lost directory, or an older copy put back, from
+// the right one (docs/requests/T-006.md, item 2).
 //
 // The layout is SOURCE's own and not part of any interface:
 //

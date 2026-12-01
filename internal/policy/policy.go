@@ -2,9 +2,11 @@
 // of docs/ACCEPTANCE.md section 10.3, and the question whether it releases a
 // transfer (ADR 0007; D-14, provisional).
 //
-// The file's form is a test format and a proposal nobody has approved
-// (docs/requests/T-006.md, item 6). It decides no handling rule: D-13 is open.
-// A SOURCE in a production environment must not release anything by it.
+// The file's form is a synthetic test format. The owner has answered that this
+// work builds it, as strict JSON marked synthetic-test whose retry limit is the
+// present policy's; what that answer leaves open is provisional
+// (docs/requests/T-006.md, item 6). It decides no handling rule: D-13 is open. A
+// SOURCE in a production environment must not release anything by it.
 //
 // A policy only narrows. It names no key, flow, directory or destination, and
 // nothing it can say changes a transfer's route. Reading is strict: whatever is

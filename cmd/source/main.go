@@ -11,15 +11,22 @@
 // file, its release policy and what it remembers, encrypts the file, signs a
 // manifest and writes one package into one flow of the CDS ingress spool.
 //
-// That whole section is a proposal nobody has approved (docs/requests/T-006.md
-// and T-050.md): what separates a replay from an authorized retry (D-11), the
-// policy file's form (D-13, D-14), and, as cryptographic choices that need a
-// person, which keys a package is encrypted to, what a retry sends and which
-// signing key is taken.
+// That section is provisional. The owner has answered, for this work, what
+// separates a replay from an authorized retry, the test policy's form, which
+// recipient keys a package needs and what a retry sends; what those answers leave
+// open is still a proposal, and no decision's status changes by them (D-11, D-13,
+// D-14; docs/requests/T-006.md and T-050.md). Which keys a package is encrypted
+// to, what a retry sends and which signing key is taken are cryptographic choices
+// whose code a person still has to review.
 //
 // A package goes into the flow of the authorization's signed route and no other,
-// only through the CDS adapter. There is no queue: a run that cannot write fails,
-// and nothing is sent later unless a person asks for it by name.
+// only through the CDS adapter. The adapter is asked whether that flow can take
+// it before anything is recorded. There is no queue: a run that cannot write
+// fails, and nothing is sent later unless a person asks for it by name.
+//
+// The state directory is SOURCE's whole memory of the transfer ids it has used.
+// It must survive reimaging of the appliance, and nothing here can tell a lost
+// one, or an older copy put back, from the right one.
 //
 // SOURCE knows nothing of a package beyond the spool. Nothing it prints or
 // records says that a transfer was delivered: only a signed collection receipt
@@ -56,6 +63,9 @@ const (
 type system struct {
 	// now is the system clock.
 	now func() time.Time
+	// checkFlow asks the CDS adapter whether a route's flow can take a package,
+	// before anything is recorded: the adapter's CheckSubmissionFlow.
+	checkFlow func(spool string, route cds.Route) error
 	// submit puts a package into a flow of the ingress spool: the CDS adapter's
 	// Submit.
 	submit func(cds.Submission) (cds.Submitted, error)
@@ -65,7 +75,7 @@ type system struct {
 }
 
 func theSystem() system {
-	return system{now: time.Now, submit: cds.Submit, die: killSelf}
+	return system{now: time.Now, checkFlow: cds.CheckSubmissionFlow, submit: cds.Submit, die: killSelf}
 }
 
 // killSelf sends SIGKILL to this process, which then does nothing more: no
