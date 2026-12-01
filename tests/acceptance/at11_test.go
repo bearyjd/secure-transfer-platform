@@ -56,7 +56,7 @@ func corruptedAtIntake(t testing.TB, prog judge.Program, role string) {
 		label += ": then the unchanged package"
 		b.run(label, b.drop, collectedNow(p))
 		b.uploads(label, b.drop, p)
-		b.status(label)
+		b.holdsModel(label)
 	}
 }
 
@@ -75,7 +75,7 @@ func corruptedAfterwards(t testing.TB, prog judge.Program, role string) {
 	waiting := b.own("queued while a copy is corrupted")
 	b.send(waiting)
 	away := peer(netkit.RefusedURL(b.t), b.ca, b.server, b.client)
-	b.runWith(role+": queued while the receiver is away", b.flags(away), report{
+	b.runWith(role+": queued while the receiver is away", b.gatewayFlags(away), report{
 		received: []pack{waiting}, pending: pendingAll("SERVER_UNAVAILABLE", waiting),
 	})
 	b.deliver(waiting.name(), waiting.corrupted(0).bytes)
@@ -86,15 +86,15 @@ func corruptedAfterwards(t testing.TB, prog judge.Program, role string) {
 	})
 	b.uploads(label+": the queued bytes are sent, once", b.drop, waiting)
 	b.nothing(label + ": the run after")
-	b.status(label)
+	b.holdsModel(label)
 
 	// A corrupted package that arrives while the receiver is away is not queued:
 	// nothing of it is sent when the receiver is back.
 	broken := b.own("corrupted while the receiver is away")
 	b.deliver(broken.name(), broken.corrupted(1).bytes)
 	label = role + ": corrupted while the receiver is away"
-	b.runWith(label, b.flags(away), report{quarantined: []quarantine{{broken.name(), "INCONSISTENT"}}})
+	b.runWith(label, b.gatewayFlags(away), report{quarantined: []quarantine{{broken.name(), "INCONSISTENT"}}})
 	b.nothing(label + ": the receiver back")
-	b.status(label)
+	b.holdsModel(label)
 	b.accepted(label)
 }

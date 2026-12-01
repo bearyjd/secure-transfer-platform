@@ -114,8 +114,8 @@ func Serve(t testing.TB, config ServerConfig) *Server {
 		config: config, tls: conf, listener: listener,
 		changed: make(chan struct{}), active: map[net.Conn]bool{}, accepted: map[string]bool{},
 	}
-	s.handlers.Go(s.accept)
-	t.Cleanup(s.Close)
+	s.handlers.Go(s.acceptAll)
+	t.Cleanup(s.Shutdown)
 	return s
 }
 
@@ -125,7 +125,7 @@ func (s *Server) notify() {
 	s.changed = make(chan struct{})
 }
 
-func (s *Server) accept() {
+func (s *Server) acceptAll() {
 	for {
 		conn, err := s.listener.Accept()
 		if err != nil {
@@ -210,8 +210,8 @@ func (c *counted) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Close stops the server and waits for its goroutines.
-func (s *Server) Close() {
+// Shutdown stops the server and waits for its goroutines.
+func (s *Server) Shutdown() {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()

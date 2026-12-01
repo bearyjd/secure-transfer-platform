@@ -34,9 +34,9 @@ func nothingButReceipts(t testing.TB, prog judge.Program) {
 	old := b.issue("issued long ago", high, 1_000_000_000)
 	a := b.issue("a HIGH transfer", high, testTime)
 	lowOne := b.issue("a LOW transfer", low, testTime)
-	b.status("with no receipt")
+	b.holdsStates("with no receipt")
 	b.sync("an empty list", nil)
-	b.status("after an empty list")
+	b.holdsStates("after an empty list")
 
 	// What the CDS side and a gateway record, served as receipts.
 	submission := func(x issued) []byte {
@@ -62,7 +62,7 @@ func nothingButReceipts(t testing.TB, prog judge.Program) {
 		{"the authorization itself", "UNTRUSTED_KEY", a.envelope},
 	} {
 		b.sync(c.label, [][]byte{c.served}, refusesWith(c.code))
-		b.status(c.label + ": still waiting")
+		b.holdsStates(c.label + ": still waiting")
 		b.reconciles(c.label)
 	}
 
@@ -72,14 +72,14 @@ func nothingButReceipts(t testing.TB, prog judge.Program) {
 	b.high.say(answer(503, json, `{"code":"UNAVAILABLE"}`))
 	b.refusedSync("a sync answered 503", "BAD_RESPONSE", b.syncFlags(b.to(b.high)))
 	b.asked("a sync answered 503", b.high, 1)
-	b.status("after syncs that failed")
+	b.holdsStates("after syncs that failed")
 
 	// And the receipt reconciles those that waited.
 	b.sync("the receipts of those that waited", [][]byte{b.highCollected(old), b.highCollected(a)},
 		takes(old, high, records.Collected), takes(a, high, records.Collected))
 	b.becomes(old, reconciled)
 	b.becomes(a, reconciled)
-	b.status("the receipts of those that waited")
+	b.holdsStates("the receipts of those that waited")
 }
 
 // statesFromReceipts: what each kind of receipt makes of a transfer.
@@ -89,18 +89,18 @@ func statesFromReceipts(t testing.TB, prog judge.Program) {
 	old := b.issue("issued long ago", high, 1_000_000_000)
 	a := b.issue("a HIGH transfer", high, testTime)
 	lowOne := b.issue("a LOW transfer", low, testTime)
-	b.status("issued")
+	b.holdsStates("issued")
 
 	// A LOW receipt shows LOW collection and reconciles nothing; the HIGH
 	// receipt of the promoted package then does.
 	b.sync("a LOW receipt for the LOW transfer",
 		[][]byte{b.receipt(lowOne, low, records.Direct, records.Collected)}, takes(lowOne, low, records.Collected))
 	b.becomes(lowOne, lowCollected)
-	b.status("a LOW receipt")
+	b.holdsStates("a LOW receipt")
 	b.sync("then the HIGH receipt, PROMOTED", [][]byte{b.highCollected(lowOne)},
 		takes(lowOne, high, records.Collected))
 	b.becomes(lowOne, reconciled)
-	b.status("the HIGH receipt of the promoted package")
+	b.holdsStates("the HIGH receipt of the promoted package")
 
 	// One receipt each, and no other.
 	for _, c := range []struct {
@@ -117,7 +117,7 @@ func statesFromReceipts(t testing.TB, prog judge.Program) {
 		b.sync(c.label, [][]byte{b.receipt(x, c.collection, c.ingest, c.outcome)},
 			takes(x, c.collection, c.outcome))
 		b.becomes(x, c.state)
-		b.status(c.label)
+		b.holdsStates(c.label)
 	}
 
 	// The first row that holds decides.
@@ -125,12 +125,12 @@ func statesFromReceipts(t testing.TB, prog judge.Program) {
 	b.sync("collected at LOW", [][]byte{b.receipt(mixed, low, records.Direct, records.Collected)},
 		takes(mixed, low, records.Collected))
 	b.becomes(mixed, lowCollected)
-	b.status("collected at LOW")
+	b.holdsStates("collected at LOW")
 	b.sync("then quarantined at HIGH",
 		[][]byte{b.receipt(mixed, high, records.Promoted, records.Quarantined)},
 		takes(mixed, high, records.Quarantined))
 	b.becomes(mixed, quarantined)
-	b.status("collected at LOW, quarantined at HIGH")
+	b.holdsStates("collected at LOW, quarantined at HIGH")
 	both := b.issue("collected and quarantined at HIGH", high, testTime)
 	b.sync("collected and quarantined at HIGH", [][]byte{
 		b.receipt(both, high, records.Direct, records.Quarantined, func(r *records.Receipt) {
@@ -139,7 +139,7 @@ func statesFromReceipts(t testing.TB, prog judge.Program) {
 		b.highCollected(both),
 	}, takes(both, high, records.Quarantined), takes(both, high, records.Collected))
 	b.becomes(both, reconciled)
-	b.status("collected and quarantined at HIGH")
+	b.holdsStates("collected and quarantined at HIGH")
 
 	// Through all of it, the transfers with no receipt still wait; and the
 	// receipt reconciles.
@@ -147,7 +147,7 @@ func statesFromReceipts(t testing.TB, prog judge.Program) {
 		takes(old, high, records.Collected), takes(a, high, records.Collected))
 	b.becomes(old, reconciled)
 	b.becomes(a, reconciled)
-	b.status("at the end")
+	b.holdsStates("at the end")
 }
 
 // later is one receipt served after others about its transfer.
@@ -173,7 +173,7 @@ func laterReceipts(t testing.TB, prog judge.Program) {
 		b.sync(label, [][]byte{b.receipt(a, r.collection, ingest, r.outcome, change...)},
 			takes(a, r.collection, r.outcome))
 		b.becomes(a, state)
-		b.status(label)
+		b.holdsStates(label)
 	}
 	// then serves receipts of lower rows, after each of which the transfer is
 	// still in the state.
@@ -279,13 +279,13 @@ func receiptsServedAgain(t testing.TB, prog judge.Program) {
 		list, verdicts = append(list, envelope), append(verdicts, v)
 		b.sync(label, list, verdicts...)
 		b.becomes(a, state)
-		b.status(label)
+		b.holdsStates(label)
 	}
 	// again serves the list as it is: nothing changes.
 	again := func(label string) {
 		t.Helper()
 		b.sync(label, list, verdicts...)
-		b.status(label)
+		b.holdsStates(label)
 	}
 	grows("the first receipt", collected, b.highCollected(collected),
 		takes(collected, high, records.Collected), reconciled)

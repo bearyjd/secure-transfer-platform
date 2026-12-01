@@ -69,7 +69,7 @@ func overTheLimit(t testing.TB, prog judge.Program, role string) {
 		b.send(within)
 		b.run(label, b.drop, collectedNow(within))
 		b.uploads(label, b.drop, within)
-		b.status(label)
+		b.holdsModel(label)
 	}
 }
 
@@ -105,7 +105,7 @@ func overTheLimitWhileAway(t testing.TB, prog judge.Program, role string) {
 	b.send(within)
 	b.send(over)
 	label := role + ": over the limit while the receiver is away"
-	b.runWith(label, b.flags(away), report{
+	b.runWith(label, b.gatewayFlags(away), report{
 		received: []pack{within}, pending: pendingAll("SERVER_UNAVAILABLE", within),
 		quarantined: []quarantine{{over.name(), "PACKAGE_OVER_LIMIT"}},
 	})
@@ -113,7 +113,7 @@ func overTheLimitWhileAway(t testing.TB, prog judge.Program, role string) {
 	b.run(label, b.drop, report{acknowledged: []coded{{within, records.Collected}}})
 	b.uploads(label, b.drop, within)
 	b.nothing(label + ": the run after")
-	b.status(label)
+	b.holdsModel(label)
 }
 
 // largerLimit gives a gateway another limit: what is over the smaller one

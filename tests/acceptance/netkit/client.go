@@ -47,7 +47,8 @@ type Response struct {
 	Body   []byte
 }
 
-func (r Response) String() string {
+// Describe is the answer in words, for a failure message.
+func (r Response) Describe() string {
 	return fmt.Sprintf("status %d, content type %q, body %.300q", r.Status, r.Header.Get("Content-Type"), r.Body)
 }
 
@@ -79,7 +80,7 @@ func (c Client) Dial(t testing.TB) *Conn {
 		t.Fatalf("connect to the program at %s: %v", c.Address, err)
 		return nil
 	}
-	t.Cleanup(conn.Close)
+	t.Cleanup(conn.Disconnect)
 	return conn
 }
 
@@ -135,8 +136,8 @@ func (c *Conn) SendWindow(bytes int) error {
 	return tcp.SetWriteBuffer(bytes)
 }
 
-// Close ends the connection.
-func (c *Conn) Close() {
+// Disconnect ends the connection.
+func (c *Conn) Disconnect() {
 	_ = c.conn.Close() // closing twice is the only failure
 }
 
@@ -251,7 +252,7 @@ func (c *Conn) unanswered(err error) error {
 // Send writes one whole request while it reads the answer, which a server may
 // give before it has read the body, and closes the connection.
 func (c *Conn) Send(method, target, contentType string, body []byte) (Response, error) {
-	defer c.Close()
+	defer c.Disconnect()
 	length := int64(len(body))
 	if body == nil && (method == http.MethodGet || method == http.MethodHead) {
 		length = -1
@@ -263,7 +264,7 @@ func (c *Conn) Send(method, target, contentType string, body []byte) (Response, 
 		go func() { written <- c.Write(slices.Clip(body)) }()
 	}
 	response, err := c.Response()
-	c.Close()
+	c.Disconnect()
 	// A server may stop reading a body it refuses, so a failed write says
 	// nothing by itself; it is added to why no answer came.
 	if failed := <-written; failed != nil && err != nil {
