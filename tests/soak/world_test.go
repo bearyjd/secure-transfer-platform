@@ -88,6 +88,8 @@ type world struct {
 	findings []ledger.Finding
 	// introduced are the transfers of the round that is running.
 	introduced []*transfer
+	// struck are the processes the running round's fault has killed, in order.
+	struck []string
 	// skewed are the drops to start again by the machine's clock once the
 	// round has been audited.
 	skewed []string

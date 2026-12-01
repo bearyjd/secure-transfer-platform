@@ -91,9 +91,79 @@ func (w *world) served(route string, keys receipts.ReceiptKeys) ([]ledger.Receip
 			Authorization: hex.EncodeToString(r.AuthorizationDigest[:]),
 			Manifest:      hex.EncodeToString(r.ManifestDigest[:]),
 			Ciphertext:    hex.EncodeToString(r.CiphertextDigest[:]),
+			ReceivedAt:    r.ReceivedAt,
 		})
 	}
 	return all, true
+}
+
+// receivedAt requires every receipt the drop serves for x, and at least one, to
+// be signed at the skewed time the drop was given.
+func (w *world) receivedAt(route string, x *transfer, want int64) {
+	all, ok := w.served(route, w.receiptKeys())
+	if !ok {
+		return
+	}
+	n := 0
+	for _, r := range all {
+		if r.TransferID == x.ID {
+			n++
+			w.signedAt(x.ID, "a receipt of "+route+"-DROP", r.ReceivedAt, nil, want)
+		}
+	}
+	if n == 0 {
+		w.found(unexplained, x.ID, "%s-DROP serves no receipt to read its clock from", route)
+	}
+}
+
+// trustedFor are the keys an appliance's record trusts for a purpose.
+func (w *world) trustedFor(id, purpose string) (wire.KeySet, error) {
+	config, err := appliance.Parse(w.read(w.record(id)))
+	if err != nil {
+		return wire.KeySet{}, fmt.Errorf("the record of %s: %w", id, err)
+	}
+	var keys []wire.TrustedKey
+	for _, entry := range config.Trusted {
+		if entry.Purpose != purpose {
+			continue
+		}
+		key, err := crypto.NewVerifyKey(entry.Algorithm, entry.PublicKey[:])
+		if err != nil {
+			return wire.KeySet{}, fmt.Errorf("a %s key of %s: %w", purpose, id, err)
+		}
+		keys = append(keys, wire.TrustedKey{ApplianceID: entry.ApplianceID, Key: key})
+	}
+	return wire.NewKeySet(keys)
+}
+
+// processedAt is the time SOURCE signed into the package of x that the CDS
+// released: the clock it used.
+func (w *world) processedAt(x *transfer) (uint64, error) {
+	keys, err := w.trustedFor(strings.ToLower(x.Route)+"-gateway-01", appliance.ManifestSigning)
+	if err != nil {
+		return 0, err
+	}
+	data, err := os.ReadFile(w.egressName(x))
+	if err != nil {
+		return 0, err
+	}
+	pkg, err := receipts.OpenPackage(data, keys)
+	return pkg.Manifest.ProcessedAt, err
+}
+
+// promotedAt is the time in the signed record promotion keeps of x, which it
+// stores before it first sends it and never changes.
+func (w *world) promotedAt(x *transfer) (uint64, error) {
+	keys, err := w.trustedFor("high-drop-01", appliance.PromotionSigning)
+	if err != nil {
+		return 0, err
+	}
+	data, err := os.ReadFile(w.path("promotion-state", "records", x.ID+".cose"))
+	if err != nil {
+		return 0, err
+	}
+	record, err := receipts.OpenPromotion(data, keys)
+	return record.PromotedAt, err
 }
 
 // reading asks a program for its status and reads the answer into out.

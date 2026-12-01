@@ -45,9 +45,11 @@ name="soak-$(date -u +%Y%m%dT%H%M%SZ)-seed$seed"
 limit="${SOAK_TIMEOUT:-12h}"
 
 # As the gate's checks run (Makefile, DEV_CHECK), plus the two mounts of the
-# soak: the report, and the file system the full disk faults fill.
+# soak: the report, and the file system the full disk faults fill. And with
+# --init: the suite kills process groups, and without a first process that reaps
+# what they orphan, the dead pile up until the container can start no more.
 status=0
-"$engine" run --rm --network=none "${user[@]}" \
+"$engine" run --rm --init --network=none "${user[@]}" \
 	-v "$PWD:/src:ro,z" -w /src -e "STP_DEV_INPUTS=$inputs" \
 	-v "$cache/mod:/go/pkg/mod:ro,z" -v "$out:/soak-report:rw,z" \
 	--tmpfs /cache:rw,exec,mode=1777 --tmpfs /soak-disk:rw,size=64m,mode=1777 \

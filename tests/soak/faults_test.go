@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,9 +22,33 @@ type fault struct {
 	name   string
 	routes []string
 	inject func(w *world, route string)
+	// kills names, in order, the processes the fault kills on a route; nil is a
+	// fault that kills none. A round whose fault killed others is a failure.
+	kills func(route string) []string
 }
 
-// lowOnly is for the promotion path, which only LOW transfers take.
+// killing is a fault that kills the same processes on each of its routes.
+func killing(names ...string) func(string) []string {
+	return func(string) []string { return names }
+}
+
+// killingItsDrop is a fault that kills the drop of the round's route.
+func killingItsDrop(route string) []string { return []string{route + "-DROP"} }
+
+// requireStruck requires the fault to have killed exactly what it says it
+// kills.
+func (w *world) requireStruck(f fault, route string) {
+	var want []string
+	if f.kills != nil {
+		want = f.kills(route)
+	}
+	if !slices.Equal(w.struck, want) {
+		w.found(unexplained, "", "the fault %s was to kill %q and killed %q", f.name, want, w.struck)
+	}
+}
+
+// lowOnly is for the faults of the promotion path, which only LOW transfers
+// take, and for a fault that does both routes in one round.
 func lowOnly() []string { return []string{low} }
 
 // repeats sets how many DUPLICATE receipts the fault explains at a drop.
@@ -141,7 +166,9 @@ func (w *world) killDuring(id, program string, args []string, arrived <-chan err
 	verdict := judge.Record(w.t, func(tb testing.TB) { process.Kill(tb, program+" during its request") })
 	if verdict.Failed {
 		w.found(unexplained, id, "%s could not be killed during its request: %s", program, w.short(verdict.Text()))
+		return
 	}
+	w.struck = append(w.struck, program)
 }
 
 // pendingName is where SOURCE's package of x is while the CDS has not taken it.
@@ -153,7 +180,7 @@ func (w *world) egressName(x *transfer) string { return filepath.Join(w.egress[x
 
 // gatewayKill kills the route's gateway at one of its crash points.
 func gatewayKill(point string, repeat int) fault {
-	return fault{name: "kill-gateway-" + point, routes: routes(), inject: func(w *world, route string) {
+	return fault{name: "kill-gateway-" + point, routes: routes(), kills: killing("gateway"), inject: func(w *world, route string) {
 		x := w.sent(route)
 		if x == nil {
 			return
@@ -170,7 +197,7 @@ func gatewayKill(point string, repeat int) fault {
 // is in the air, or between two stages.
 func killFaults() []fault {
 	return []fault{
-		{name: "kill-source-recorded", routes: routes(), inject: func(w *world, route string) {
+		{name: "kill-source-recorded", routes: routes(), kills: killing("source"), inject: func(w *world, route string) {
 			x := w.issue(route)
 			if x == nil {
 				return
@@ -185,7 +212,7 @@ func killFaults() []fault {
 				w.release(x)
 			}
 		}},
-		{name: "kill-source-written", routes: routes(), inject: func(w *world, route string) {
+		{name: "kill-source-written", routes: routes(), kills: killing("source"), inject: func(w *world, route string) {
 			x := w.issue(route)
 			if x == nil {
 				return
@@ -196,7 +223,7 @@ func killFaults() []fault {
 			w.startCDS()
 			w.release(x)
 		}},
-		{name: "kill-source-retry", routes: routes(), inject: func(w *world, route string) {
+		{name: "kill-source-retry", routes: routes(), kills: killing("source", "source"), inject: func(w *world, route string) {
 			x := w.issue(route)
 			if x == nil {
 				return
@@ -212,7 +239,7 @@ func killFaults() []fault {
 		gatewayKill("queued", 0),
 		gatewayKill("upload-answered", 1),
 		gatewayKill("ack-recorded", 0),
-		{name: "kill-gateway-quarantined", routes: routes(), inject: func(w *world, route string) {
+		{name: "kill-gateway-quarantined", routes: routes(), kills: killing("gateway"), inject: func(w *world, route string) {
 			x := w.sent(route)
 			if x == nil {
 				return
@@ -228,7 +255,7 @@ func killFaults() []fault {
 			w.crash(x.ID, "gateway", w.gatewayArgs(route, w.url(route), "--crash-at", "quarantined")...)
 			w.rename(aside, w.egressName(x))
 		}},
-		{name: "kill-gateway-sending", routes: routes(), inject: func(w *world, route string) {
+		{name: "kill-gateway-sending", routes: routes(), kills: killing("gateway"), inject: func(w *world, route string) {
 			x := w.sent(route)
 			if x == nil {
 				return
@@ -238,7 +265,7 @@ func killFaults() []fault {
 			defer done()
 			w.killDuring(x.ID, "gateway", w.gatewayArgs(route, url), arrived)
 		}},
-		{name: "kill-gateway-answer-lost", routes: routes(), inject: func(w *world, route string) {
+		{name: "kill-gateway-answer-lost", routes: routes(), kills: killing("gateway"), inject: func(w *world, route string) {
 			x := w.sent(route)
 			if x == nil {
 				return
@@ -250,12 +277,13 @@ func killFaults() []fault {
 			w.killDuring(x.ID, "gateway", w.gatewayArgs(route, url), arrived)
 			w.later(route)
 		}},
-		{name: "kill-drop-after-storing", routes: routes(), inject: func(w *world, route string) {
+		{name: "kill-drop-after-storing", routes: routes(), kills: killingItsDrop, inject: func(w *world, route string) {
 			if x := w.uploaded(route); x != nil {
-				w.restartDrop(route, dropOptions{})
+				w.strikeDrop(route)
+				w.startDrop(route, dropOptions{})
 			}
 		}},
-		{name: "kill-drop-receiving", routes: routes(), inject: func(w *world, route string) {
+		{name: "kill-drop-receiving", routes: routes(), kills: killingItsDrop, inject: func(w *world, route string) {
 			x := w.sent(route)
 			if x == nil {
 				return
@@ -267,16 +295,23 @@ func killFaults() []fault {
 			}
 			half := client.Dial(w.t)
 			defer half.Close()
-			err := half.Head(http.MethodPost, "/v1/ingest/direct", "application/octet-stream", int64(len(body)))
+			err := half.Head(http.MethodPost, "/v1/ingest/direct", "application/octet-stream", int64(len(body)),
+				"Expect: 100-continue")
+			if err == nil {
+				// The drop asks for the body when it begins to read it: from
+				// here on it is inside this request.
+				err = half.Continue()
+			}
 			if err == nil {
 				err = half.Write(body[:len(body)/2])
 			}
 			if err != nil {
-				w.found(unexplained, x.ID, "half an upload could not be sent: %v", err)
+				w.found(unexplained, x.ID, "the drop was not given half an upload: %v", err)
 			}
-			w.restartDrop(route, dropOptions{})
+			w.strikeDrop(route)
+			w.startDrop(route, dropOptions{})
 		}},
-		{name: "kill-low-drop-storing", routes: lowOnly(), inject: func(w *world, route string) {
+		{name: "kill-low-drop-storing", routes: lowOnly(), kills: killing(low + "-DROP"), inject: func(w *world, route string) {
 			x := w.sent(route)
 			if x == nil {
 				return
@@ -292,14 +327,14 @@ func killFaults() []fault {
 				ran <- err
 			}()
 			w.await(x.ID, w.path("outbox", x.ID+".promote"), "LOW-DROP filling its outbox")
-			w.killDrop(low)
+			w.strikeDrop(low)
 			if err := <-ran; err != nil {
 				w.found(unexplained, x.ID, "the gateway broke a common rule: %s", w.short(err.Error()))
 			}
 			w.startDrop(low, dropOptions{})
 			w.later(low)
 		}},
-		{name: "kill-promotion-sending", routes: lowOnly(), inject: func(w *world, route string) {
+		{name: "kill-promotion-sending", routes: lowOnly(), kills: killing("promotion"), inject: func(w *world, route string) {
 			x := w.uploaded(route)
 			if x == nil {
 				return
@@ -308,7 +343,7 @@ func killFaults() []fault {
 			defer done()
 			w.killDuring(x.ID, "promotion", w.promotionArgs(url), arrived)
 		}},
-		{name: "kill-promotion-answer-lost", routes: lowOnly(), inject: func(w *world, route string) {
+		{name: "kill-promotion-answer-lost", routes: lowOnly(), kills: killing("promotion"), inject: func(w *world, route string) {
 			x := w.uploaded(route)
 			if x == nil {
 				return
@@ -319,13 +354,14 @@ func killFaults() []fault {
 			w.killDuring(x.ID, "promotion", w.promotionArgs(url), arrived)
 			w.later(high)
 		}},
-		{name: "kill-high-drop-after-promotion", routes: lowOnly(), inject: func(w *world, route string) {
+		{name: "kill-high-drop-after-promotion", routes: lowOnly(), kills: killing(high + "-DROP"), inject: func(w *world, route string) {
 			if x := w.uploaded(route); x != nil {
 				w.acknowledged(w.promote(), x, "promotion")
-				w.restartDrop(high, dropOptions{})
+				w.strikeDrop(high)
+				w.startDrop(high, dropOptions{})
 			}
 		}},
-		{name: "kill-control-syncing", routes: routes(), inject: func(w *world, route string) {
+		{name: "kill-control-syncing", routes: routes(), kills: killing("control"), inject: func(w *world, route string) {
 			x := w.uploaded(route)
 			if x == nil {
 				return
@@ -348,7 +384,7 @@ func (w *world) slowCDS() string {
 // cdsFaults are what the simulated cross-domain step may do to a file.
 func cdsFaults() []fault {
 	return []fault{
-		{name: "cds-killed-midway", routes: routes(), inject: func(w *world, route string) {
+		{name: "cds-killed-midway", routes: routes(), kills: killing("clapet-sim"), inject: func(w *world, route string) {
 			x := w.issue(route)
 			if x == nil {
 				return
@@ -359,7 +395,7 @@ func cdsFaults() []fault {
 			}
 			w.startCDSWith(w.slowCDS())
 			w.await(x.ID, filepath.Join(w.egress[route], ".partial", x.ID+".part"), "the CDS beginning to write")
-			w.stopCDS()
+			w.strikeCDS()
 			if w.exists(w.egressName(x)) {
 				w.found(unexplained, x.ID, "the CDS released the package before it was killed")
 			}

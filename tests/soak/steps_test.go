@@ -98,7 +98,9 @@ func (w *world) crash(id, program string, args ...string) {
 	})
 	if verdict.Failed {
 		w.found(unexplained, id, "%s did not die at its crash point: %s", program, w.short(verdict.Text()))
+		return
 	}
+	w.struck = append(w.struck, program)
 }
 
 // transfer is one synthetic transfer of a world.
@@ -346,16 +348,34 @@ func (w *world) address(route string) string {
 	return strings.TrimPrefix(netkit.RefusedURL(w.t), "https://")
 }
 
-// killDrop kills a receiver with SIGKILL.
-func (w *world) killDrop(route string) {
+// killDrop kills a receiver with SIGKILL, and reports whether it was running
+// and died by that.
+func (w *world) killDrop(route string) bool {
 	d := w.drops[route]
 	if d == nil {
-		return
+		return false
 	}
 	delete(w.drops, route)
 	verdict := judge.Record(w.t, func(tb testing.TB) { d.process.Kill(tb, route+"-DROP") })
 	if verdict.Failed {
 		w.found(unexplained, "", "%s-DROP had ended by itself: %s", route, w.short(verdict.Text()))
+	}
+	return !verdict.Failed
+}
+
+// strikeDrop kills a receiver as the round's fault, unlike a restart that mends
+// one or changes its clock.
+func (w *world) strikeDrop(route string) {
+	if w.killDrop(route) {
+		w.struck = append(w.struck, route+"-DROP")
+	}
+}
+
+// strikeCDS kills clapet-sim as the round's fault.
+func (w *world) strikeCDS() {
+	if w.cds != nil {
+		w.stopCDS()
+		w.struck = append(w.struck, "clapet-sim")
 	}
 }
 

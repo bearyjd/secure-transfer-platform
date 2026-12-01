@@ -80,12 +80,17 @@ const (
 )
 
 // round injects one fault into a world, mends and drains it, audits every
-// transfer the world has, and reports what is new.
+// transfer the world has, reports what is new, and returns the findings no
+// fault was meant to cause.
 func (s *suite) round(w *world, number int, f fault, route string, bystanders int, shows []ledger.Kind,
-	reported map[ledger.Finding]bool) {
-	w.findings, w.introduced = nil, nil
+	reported map[ledger.Finding]bool) []ledger.Finding {
+	w.findings, w.introduced, w.struck = nil, nil, nil
 	f.inject(w, route)
-	faulted := slices.Clone(w.introduced)
+	w.requireStruck(f, route)
+	var faulted []string
+	for _, x := range w.introduced {
+		faulted = append(faulted, x.ID)
+	}
 	for range bystanders {
 		w.sent(routes()[w.rng.IntN(len(routes()))])
 	}
@@ -100,43 +105,55 @@ func (s *suite) round(w *world, number int, f fault, route string, bystanders in
 		w.restartDrop(drop, dropOptions{})
 	}
 	w.skewed = nil
-	line := roundReport{
-		Kind: "round", World: w.name, Round: number, Fault: f.name, Route: route, Induced: shows,
-		Findings: []ledger.Finding{},
-	}
+	line := roundReport{Kind: "round", World: w.name, Round: number, Fault: f.name, Route: route, Induced: shows}
 	for _, x := range w.introduced {
 		line.Transfers = append(line.Transfers, reportTransfer{ID: x.ID, Route: x.Route, Expected: x.Fate})
 	}
-	induced := func(finding ledger.Finding) bool {
-		return shows != nil && slices.ContainsFunc(faulted, func(x *transfer) bool { return x.ID == finding.Transfer })
-	}
+	line.Findings, line.Shown = classify(audit, w.findings, faulted, shows, reported)
+	s.report.round(line)
+	return line.Findings
+}
+
+// classify splits what a round found. Shown are the audit's findings about a
+// transfer the fault itself introduced, in a round that shows kinds on purpose.
+// Every other finding of the audit is unmeant, once for as long as reported is
+// kept, and so is everything the harness saw go wrong, and every kind the round
+// was to show and did not.
+func classify(audit, harness []ledger.Finding, faulted []string, shows []ledger.Kind,
+	reported map[ledger.Finding]bool) (unmeant, shown []ledger.Finding) {
+	unmeant = []ledger.Finding{}
 	seen := map[ledger.Kind]bool{}
 	for _, finding := range audit {
 		switch {
-		case induced(finding):
-			line.Shown = append(line.Shown, finding)
+		case len(shows) > 0 && slices.Contains(faulted, finding.Transfer):
+			shown = append(shown, finding)
 			seen[finding.Kind] = true
 		case !reported[finding]:
 			reported[finding] = true
-			line.Findings = append(line.Findings, finding)
+			unmeant = append(unmeant, finding)
 		}
 	}
 	// What the harness itself saw go wrong is never induced.
-	for _, finding := range w.findings {
-		if !slices.Contains(line.Findings, finding) {
-			line.Findings = append(line.Findings, finding)
+	for _, finding := range harness {
+		if !slices.Contains(unmeant, finding) {
+			unmeant = append(unmeant, finding)
 		}
 	}
 	for _, kind := range shows {
 		if !seen[kind] {
-			line.Findings = append(line.Findings, ledger.Finding{
+			unmeant = append(unmeant, ledger.Finding{
 				Kind: unexplained, Detail: fmt.Sprintf("the report did not show the %s the round caused", kind),
 			})
 		}
 	}
-	s.report.round(line)
-	for _, finding := range line.Findings {
-		w.t.Errorf("%s, round %d, %s %s: %s", w.name, number, f.name, route, finding)
+	return unmeant, shown
+}
+
+// failOn fails a test on each of a round's findings.
+func failOn(t *testing.T, world string, number int, f fault, route string, findings []ledger.Finding) {
+	t.Helper()
+	for _, finding := range findings {
+		t.Errorf("%s, round %d, %s %s: %s", world, number, f.name, route, finding)
 	}
 }
 
@@ -171,7 +188,7 @@ func (s *suite) alone(t *testing.T, base string, parallel bool, faults []fault, 
 					}
 					w := newWorld(t, s, name, base, s.seed)
 					defer w.close()
-					s.round(w, 1, f, route, 0, shows(i), map[ledger.Finding]bool{})
+					failOn(t, name, 1, f, route, s.round(w, 1, f, route, 0, shows(i), map[ledger.Finding]bool{}))
 				})
 			}
 		}
@@ -193,7 +210,7 @@ func (s *suite) mixed(t *testing.T, rounds, perWorld int) {
 				f := faults[chooser.IntN(len(faults))]
 				route := f.routes[chooser.IntN(len(f.routes))]
 				t.Logf("round %d: %s %s", number+1, f.name, route)
-				s.round(w, number+1, f, route, chooser.IntN(3), nil, reported)
+				failOn(t, name, number+1, f, route, s.round(w, number+1, f, route, chooser.IntN(3), nil, reported))
 			}
 		})
 	}

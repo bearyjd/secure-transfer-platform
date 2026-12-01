@@ -111,6 +111,9 @@ type Receipt struct {
 	Authorization string
 	Manifest      string
 	Ciphertext    string
+	// ReceivedAt is the time the drop signed, in seconds since 1970. The audit
+	// judges no time.
+	ReceivedAt uint64
 }
 
 // The outcomes and ingests of a receipt.

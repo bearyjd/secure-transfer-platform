@@ -16,10 +16,12 @@ The scheduled run, from the repository's root, on a host with `make`, `git`,
 
     tests/soak/run.sh <report directory> [rounds] [seed]
 
-It runs in the pinned toolchain image without a network, mounts a 64 MiB tmpfs
-for the full disk faults, and writes `soak-<time>-seed<n>.jsonl` and `.log`
-into the report directory. It exits 0 only if the report ends with the verdict
-`PASS`. The defaults are 500 mixed rounds and seed 1.
+It runs in the pinned toolchain image without a network, under the engine's init
+process (`--init`; podman needs `catatonit` installed for it) so that what the
+kills orphan is reaped, mounts a 64 MiB tmpfs for the full disk faults, and
+writes `soak-<time>-seed<n>.jsonl` and `.log` into the report directory. It exits
+0 only if the report ends with the verdict `PASS`. The defaults are 500 mixed
+rounds and seed 1.
 
 `schedule/` holds a systemd service and a nightly timer for it. A person copies
 them to a user's unit directory, puts a checkout of the revision to be soaked
@@ -67,11 +69,25 @@ once: nothing is repeated until it passes.
 | `disk-*-limit-*` | A program that may make no file longer than 0, 64 or 4096 bytes (`limit/`): a write fails with "file too large" |
 | `disk-*-full-*` | The tmpfs filled to its last block, or the last 16 KiB (`fullfs/`): a write fails with "no space left on device" |
 | `clock-source-*` | SOURCE's `--now` before issue, at expiry and at the first and last valid second |
-| `clock-control-issuing`, `clock-gateway`, `clock-drops`, `clock-promotion` | `--now` a day or ten years out, or in 2001 |
+| `clock-control-issuing`, `clock-drops`, `clock-promotion` | `--now` a day or ten years out, or in 2001; a round of `clock-drops` sends a transfer of each route |
 | `clock-certificate-expired` | A drop with a certificate that has expired by the machine's clock |
 
-Every disk fault must be seen to have stopped the work, by the system's own
-error or the drop's refusal. A round whose fault did not bite is a failure.
+These are checked in each round, and a round in which one does not hold is a
+failure:
+
+- a disk fault stopped the work, by the system's own error or the drop's refusal;
+- a `kill-*` fault and `cds-killed-midway` saw the processes they name die, at a
+  crash point or by the suite's kill while they still ran; `kill-drop-receiving`
+  first saw the drop ask for the body, so it was inside the request, and a kill
+  during a client's request saw the request arrive;
+- a clock fault shows in the programs' own answers (a refusal by SOURCE, a
+  refused authorization of CONTROL's, an expired certificate) or in the times
+  signed: SOURCE's manifest at an edge, the receipts of a skewed drop, the
+  promotion record;
+- a partition left the work pending or refused with `SERVER_UNAVAILABLE`.
+
+The other effects, among them where in its work `kill-low-drop-storing` catches
+the drop, are not checked beyond what the audit sees.
 
 ## The report
 
@@ -107,7 +123,8 @@ and no finding or lack of one says that anything was delivered.
   corrupting disk are not injected; nothing here shows that what was written
   survives them.
 - Clocks are skewed through `--now`, which a `production` appliance refuses. The
-  machine's clock, by which TLS judges certificates, is never moved.
+  machine's clock, by which TLS judges certificates, is never moved. A gateway
+  is not skewed: no check of one reads a clock, and its `--now` changes nothing.
   `transferctl` and CONTROL's `sync` and `status` are not skewed.
 - A full disk is a small tmpfs with free inodes, shared by the whole world. Disks
   that run out of inodes, quotas and slow disks are not covered.

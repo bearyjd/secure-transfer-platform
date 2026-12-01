@@ -29,10 +29,22 @@ func (w *world) refusedAt(x *transfer, seconds int64, code string) {
 	}
 }
 
+// signedAt requires a time a program signed to be the skewed one it was given:
+// any other shows that its clock was not skewed.
+func (w *world) signedAt(id, what string, got uint64, err error, want int64) {
+	switch {
+	case err != nil:
+		w.found(unexplained, id, "%s cannot be read: %s", what, w.short(err.Error()))
+	case want < 0 || got != uint64(want):
+		w.found(unexplained, id, "%s is signed at %d, not by the skewed clock's %d", what, got, want)
+	}
+}
+
 // clockFaults skew the clock a program's checks use, with its --now. They do not
 // move the machine's clock, by which TLS judges certificates; the last of them
-// shows a certificate that has run out by that clock. CONTROL's sync and status
-// take no --now.
+// shows a certificate that has run out by that clock. No check of a gateway
+// reads a clock, so none is skewed, and CONTROL's sync and status take no
+// --now.
 func clockFaults() []fault {
 	return []fault{
 		{name: "clock-source-behind", routes: routes(), inject: func(w *world, route string) {
@@ -55,8 +67,9 @@ func clockFaults() []fault {
 			// The first and the last second at which an authorization is valid.
 			for _, offset := range []int64{0, validity - 1} {
 				x := w.issue(route)
-				if x != nil && w.pend(w.sendAt(x, x.issued+offset), x, "a send at an edge") {
-					w.release(x)
+				if x != nil && w.pend(w.sendAt(x, x.issued+offset), x, "a send at an edge") && w.release(x) {
+					at, err := w.processedAt(x)
+					w.signedAt(x.ID, "SOURCE's package at an edge", at, err, x.issued+offset)
 				}
 			}
 		}},
@@ -89,22 +102,25 @@ func clockFaults() []fault {
 			}
 			w.sent(route)
 		}},
-		{name: "clock-gateway", routes: routes(), inject: func(w *world, route string) {
-			for _, skewed := range []int64{now() + tenYears, longAgo} {
-				if x := w.sent(route); x != nil {
-					a := w.ask("gateway", w.gatewayArgs(route, w.url(route), at(skewed)...)...)
-					w.acknowledged(a, x, "a gateway with a skewed clock")
-				}
-			}
-		}},
-		{name: "clock-drops", routes: routes(), inject: func(w *world, route string) {
-			w.restartDrop(high, dropOptions{now: now() + tenYears})
+		// A round of this fault sends a transfer of each route, so that each
+		// drop's clock shows however the run chooses routes: LOW is the one that
+		// reaches both.
+		{name: "clock-drops", routes: lowOnly(), inject: func(w *world, route string) {
+			ahead := now() + tenYears
+			w.restartDrop(high, dropOptions{now: ahead})
 			w.restartDrop(low, dropOptions{now: longAgo})
-			if x := w.uploaded(route); x != nil {
-				if route == low {
-					w.acknowledged(w.promote(), x, "promotion to a drop with a skewed clock")
-				}
-				w.accepted(w.sync(), x.ID, "a sync of receipts from drops with skewed clocks")
+			direct := w.uploaded(high)
+			promoted := w.uploaded(route)
+			if promoted != nil {
+				w.acknowledged(w.promote(), promoted, "promotion to a drop with a skewed clock")
+			}
+			w.accepted(w.sync(), "", "a sync of receipts from drops with skewed clocks")
+			if direct != nil {
+				w.receivedAt(high, direct, ahead)
+			}
+			if promoted != nil {
+				w.receivedAt(low, promoted, longAgo)
+				w.receivedAt(high, promoted, ahead)
 			}
 			w.restartDrop(high, dropOptions{})
 			w.restartDrop(low, dropOptions{})
@@ -114,6 +130,8 @@ func clockFaults() []fault {
 				if x := w.uploaded(route); x != nil {
 					a := w.ask("promotion", w.promotionArgs(w.url(high), at(skewed)...)...)
 					w.acknowledged(a, x, "promotion with a skewed clock")
+					promoted, err := w.promotedAt(x)
+					w.signedAt(x.ID, "the promotion record", promoted, err, skewed)
 				}
 			}
 		}},
