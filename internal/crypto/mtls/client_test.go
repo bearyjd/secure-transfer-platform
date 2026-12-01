@@ -211,6 +211,55 @@ func TestClientTrustsWhatAnIssuedAuthorityIssued(t *testing.T) {
 	}
 }
 
+// No usage is asked of an authority, but the library applies the usages that an
+// authority names to everything it issued: one that names usages, without the
+// peer's side or any purpose, issues nothing that is accepted for that side.
+func TestAnAuthoritysUsagesBindWhatItIssued(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		usages         []x509.ExtKeyUsage // of the authority
+		server, client bool               // whether each side's certificate is accepted
+	}{
+		{"none", nil, true, true},
+		{"both sides'", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, true, true},
+		{"any purpose", []x509.ExtKeyUsage{x509.ExtKeyUsageAny}, true, true},
+		{"server authentication", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, true, false},
+		{"client authentication", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, false, true},
+		{"another usage", []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newCA(t, usage(tc.usages...))
+			server, gateway := a.server(t), a.client(t)
+			// The client's check of the server.
+			dial, results := rawServer(rawConfig(server.tls), okReply)
+			c, _ := newTestClient(t, testURL, ClientFiles{
+				ServerCA: a.cert, ServerCert: server.cert, ClientCert: gateway.cert, ClientKey: gateway.key,
+			}, dial)
+			_, _, err := get(t, c)
+			<-results
+			if tc.server != (err == nil) || !tc.server && !errors.Is(err, ErrPeerUntrusted) {
+				t.Errorf("the server's certificate: %v; accepted wanted: %t", err, tc.server)
+			}
+			// The server's check of the client.
+			var count atomic.Int32
+			m := serve(t, ServerFiles{
+				Certificate: server.cert, Key: server.key, ClientCA: a.cert,
+				Roles: map[string][]byte{"gateway": gateway.cert},
+			}, roles(&count))
+			peer := &tls.Config{
+				MinVersion: tls.VersionTLS13, ServerName: "127.0.0.1", RootCAs: pool(a.parsed),
+				Certificates: []tls.Certificate{gateway.tls},
+				// This client of the test's own judges nothing of the server.
+				InsecureSkipVerify: true, //nolint:gosec // The server's check of the client is under test.
+			}
+			got := talk(t, m, peer, plainGet)
+			if tc.client != bytes.HasSuffix(got.answer, []byte("gateway")) || tc.client != (count.Load() == 1) {
+				t.Errorf("the client's certificate: answered %q; accepted wanted: %t", got.answer, tc.client)
+			}
+		})
+	}
+}
+
 // A server's certificate states the server authentication usage. One that names
 // no usage, or any purpose alone, does not. The authority names none: the rule
 // is for the certificate that a peer shows.
