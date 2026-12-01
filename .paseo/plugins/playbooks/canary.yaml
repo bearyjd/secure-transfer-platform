@@ -1,0 +1,29 @@
+# T-240: the canary. A script injects known bugs (tools/canary/canaries.toml)
+# into scratch copies of a freshly fetched main and requires main's gate to
+# reject each. Records detected or missed outside the checkout. A miss fails the
+# run, so that whoever watches for failed runs sees it. No agent, no
+# role, no push, no change to main. Nothing here starts it by a clock: see
+# docs/requests/T-240.md for the schedule.
+title: Canary - does the gate still reject known bugs?
+description: >-
+  Injects known bugs into scratch copies of main and runs scripts/gate.sh on
+  each. Ends detected only when every bug was rejected by the check meant to
+  catch it. The run fails when the gate accepted one (step outcome missed) and
+  when there is no judgement. Uses the network to fetch main and for the gate's
+  image and module steps.
+isolation: worktree
+manager: { mode: none }
+outcomes: [detected]
+
+steps:
+  - id: run
+    script: { run: canary }
+    outputs:
+      reason: { type: string }
+    outcomes: [no_verdict, detected, missed]
+    on:
+      no_verdict: fail
+      detected: { end: detected }
+      missed: fail
+      failure: fail
+    timeout: 8h
