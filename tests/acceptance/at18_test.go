@@ -36,12 +36,12 @@ func receiptsRefused(t testing.TB, prog judge.Program) {
 	other := b.issue("another transfer", high, testTime)
 	lowOne := b.issue("a LOW transfer", low, testTime)
 	lowCollectedOne := b.issue("a LOW transfer collected at LOW", low, testTime)
-	b.status("issued, with no receipt")
+	b.holdsStates("issued, with no receipt")
 	b.sync("the accepted case at LOW",
 		[][]byte{b.receipt(lowCollectedOne, low, records.Direct, records.Collected)},
 		takes(lowCollectedOne, low, records.Collected))
 	b.becomes(lowCollectedOne, lowCollected)
-	b.status("the accepted case at LOW")
+	b.holdsStates("the accepted case at LOW")
 	stranger := records.NewSigningKey(t)
 	never := issued{id: records.NewTransferID("never issued"), route: high, envelope: waiting.envelope}
 	signedBy := func(key records.SigningKey, change func(*records.Receipt)) []byte {
@@ -129,7 +129,7 @@ func receiptsRefused(t testing.TB, prog judge.Program) {
 	}
 	for _, c := range cases {
 		b.sync(c.label, [][]byte{c.receipt}, refusesWith(c.code))
-		b.status(c.label + ": the state is unchanged")
+		b.holdsStates(c.label + ": the state is unchanged")
 		b.reconciles(c.label)
 	}
 	// All of them in one answer, each refused in its place.
@@ -140,7 +140,7 @@ func receiptsRefused(t testing.TB, prog judge.Program) {
 		verdicts = append(verdicts, refusesWith(c.code))
 	}
 	b.sync("every refused receipt in one answer", all, verdicts...)
-	b.status("after every refused receipt")
+	b.holdsStates("after every refused receipt")
 	// Several good ones in one answer, in the order served.
 	third := b.issue("a third transfer", high, testTime)
 	b.sync("several good receipts", [][]byte{b.highCollected(third), good, b.highCollected(lowOne)},
@@ -149,13 +149,13 @@ func receiptsRefused(t testing.TB, prog judge.Program) {
 	b.becomes(third, reconciled)
 	b.becomes(waiting, reconciled)
 	b.becomes(lowOne, reconciled)
-	b.status("several good receipts")
+	b.holdsStates("several good receipts")
 	// What is recorded stays recorded when it is served no more, and when a
 	// refused receipt is served about it.
 	b.sync("an empty list", nil)
-	b.status("recorded receipts that are not served again")
+	b.holdsStates("recorded receipts that are not served again")
 	b.sync("a refused receipt about a reconciled transfer", [][]byte{payload}, refusesWith("BAD_SIGNATURE"))
-	b.status("after a refused receipt about a reconciled transfer")
+	b.holdsStates("after a refused receipt about a reconciled transfer")
 }
 
 // serversRefused: CONTROL takes nothing from a server it cannot authenticate.
@@ -196,7 +196,7 @@ func serversRefused(t testing.TB, prog judge.Program) {
 		s.list.say(listOf(b.highCollected(a)))
 		b.refusedSync(s.label, s.code, s.flags)
 		s.list.server.Silent(t, s.label)
-		b.status(s.label + ": the state is unchanged")
+		b.holdsStates(s.label + ": the state is unchanged")
 		b.reconciles(s.label)
 		s.list.server.Silent(t, s.label+": nothing took another route")
 	}
@@ -206,10 +206,10 @@ func serversRefused(t testing.TB, prog judge.Program) {
 	b.high.hangUp()
 	b.refusedSync("HIGH-DROP closes the connection", "SERVER_UNAVAILABLE", b.syncFlags(b.to(b.high)))
 	b.asked("HIGH-DROP closes the connection", b.high, 1)
-	b.status("after HIGH-DROP was away")
+	b.holdsStates("after HIGH-DROP was away")
 	b.sync("HIGH-DROP is back", [][]byte{b.highCollected(a)}, takes(a, high, records.Collected))
 	b.becomes(a, reconciled)
-	b.status("HIGH-DROP is back")
+	b.holdsStates("HIGH-DROP is back")
 }
 
 // misnamedLists: CONTROL sends nothing to a server whose certificate, the very
@@ -224,12 +224,12 @@ func misnamedLists(t testing.TB, prog judge.Program) {
 		list.say(listOf(b.highCollected(a)))
 		b.refusedSync(c.label, "SERVER_UNTRUSTED", b.syncFlags(b.to(list)))
 		list.server.Silent(t, c.label)
-		b.status(c.label + ": the state is unchanged")
+		b.holdsStates(c.label + ": the state is unchanged")
 	}
 	label := "the right server after the misnamed ones"
 	b.sync(label, [][]byte{b.highCollected(a)}, takes(a, high, records.Collected))
 	b.becomes(a, reconciled)
-	b.status(label)
+	b.holdsStates(label)
 }
 
 // answersRefused: anything but the one answer of the interface is refused as a
@@ -283,7 +283,7 @@ func answersRefused(t testing.TB, prog judge.Program) {
 		b.refusedSync(c.label, "BAD_RESPONSE", b.syncFlags(b.to(b.high)))
 		b.asked(c.label, b.high, 1)
 		second.server.Untouched(t, c.label+": a redirect is not followed")
-		b.status(c.label + ": the state is unchanged")
+		b.holdsStates(c.label + ": the state is unchanged")
 		b.reconciles(c.label)
 	}
 }
@@ -325,19 +325,19 @@ func receiptsThatDisagree(t testing.TB, prog judge.Program) {
 		b.sync(label, [][]byte{b.highCollected(together), b.highCollected(together, c.differ)},
 			takes(together, high, records.Collected), takes(together, high, records.Collected))
 		b.becomes(together, c.state)
-		b.status(label)
+		b.holdsStates(label)
 
 		apart := b.issue(c.label+", apart", high, testTime)
 		label = c.label + ", the second served later"
 		b.sync(label+": the first", [][]byte{b.highCollected(apart)}, takes(apart, high, records.Collected))
 		b.becomes(apart, reconciled)
-		b.status(label + ": the first")
+		b.holdsStates(label + ": the first")
 		b.sync(label+": the second", [][]byte{b.highCollected(apart, c.differ)},
 			takes(apart, high, records.Collected))
 		b.becomes(apart, c.state)
-		b.status(label)
+		b.holdsStates(label)
 	}
 	b.sync("an empty list after the disagreements", nil)
-	b.status("an empty list after the disagreements")
+	b.holdsStates("an empty list after the disagreements")
 	b.reconciles("after the disagreements")
 }

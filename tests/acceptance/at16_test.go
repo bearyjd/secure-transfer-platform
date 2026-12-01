@@ -54,7 +54,7 @@ func outage(t testing.TB, prog judge.Program) {
 		received: []pack{highest}, pending: pendingAll("SERVER_UNAVAILABLE", highest),
 	})
 	b.uploads("the receiver closes the connection: one attempt", b.drop, highest)
-	b.status("the receiver closes the connection")
+	b.holdsModel("the receiver closes the connection")
 	b.send(middle)
 	b.run("a second package during the outage", b.drop, report{
 		received: []pack{middle}, pending: pendingAll("SERVER_UNAVAILABLE", middle, highest),
@@ -67,13 +67,13 @@ func outage(t testing.TB, prog judge.Program) {
 	})
 	hanging.server.Silent(t, "the receiver closes every connection at once")
 	away := peer(netkit.RefusedURL(t), b.ca, b.server, b.client)
-	b.runWith("nothing listens", b.flags(away), report{pending: pendingAll("SERVER_UNAVAILABLE", packs...)})
+	b.runWith("nothing listens", b.gatewayFlags(away), report{pending: pendingAll("SERVER_UNAVAILABLE", packs...)})
 	b.drop.behave(answering(func(string, string) netkit.Answer {
 		return answer(503, json, `{"code":"UNAVAILABLE"}`)
 	}))
 	b.run("the receiver answers 503", b.drop, report{pending: pendingAll("NOT_ACKNOWLEDGED", packs...)})
 	b.uploads("the receiver answers 503: one attempt each", b.drop, packs...)
-	b.status("after the outage runs")
+	b.holdsModel("after the outage runs")
 
 	// The receiver is back: every queued package arrives, once, in order.
 	b.drop.behave(b.drop.collects)
@@ -82,7 +82,7 @@ func outage(t testing.TB, prog judge.Program) {
 	}})
 	b.uploads("the receiver is back", b.drop, packs...)
 	b.nothing("after the outage")
-	b.status("after the outage")
+	b.holdsModel("after the outage")
 
 	// One answer for each package, in one run.
 	three := byID(b.own("mixed one"), b.own("mixed two"), b.own("mixed three"))
@@ -110,7 +110,7 @@ func outage(t testing.TB, prog judge.Program) {
 		acknowledged: []coded{{three[0], records.Collected}},
 	})
 	b.uploads("the pending one alone is sent again", b.drop, three[0])
-	b.status("at the end of the outage cases")
+	b.holdsModel("at the end of the outage cases")
 
 	// The same at a LOW gateway.
 	lowGateway := newGatewayBench(t, prog, records.LowGateway)
@@ -143,7 +143,7 @@ func (b *gatewayBench) serversNotToBeTrusted() []badServer {
 	b.t.Helper()
 	var out []badServer
 	add := func(label, code string, d *judgeDrop, p peerFlags, extra ...[2]string) {
-		out = append(out, badServer{label, code, d, b.flags(p, extra...)})
+		out = append(out, badServer{label, code, d, b.gatewayFlags(p, extra...)})
 	}
 	start := func(identity netkit.Identity) *judgeDrop {
 		return b.newDrop(netkit.ServerConfig{Identity: identity})
@@ -182,14 +182,14 @@ func untrustedServers(t testing.TB, prog judge.Program, role string) {
 		b.send(p)
 		b.runWith(s.label, s.flags, report{received: []pack{p}, pending: pendingAll(s.code, p)})
 		s.drop.server.Silent(t, s.label)
-		b.status(s.label)
+		b.holdsModel(s.label)
 		label := s.label + ": then the right server"
 		b.run(label, b.drop, report{acknowledged: []coded{{p, records.Collected}}})
 		b.uploads(label, b.drop, p)
 		b.nothing(label)
 		s.drop.server.Silent(t, label+": nothing took another route")
 	}
-	b.status("after the untrusted servers")
+	b.holdsModel("after the untrusted servers")
 }
 
 // misnamedServers: the very certificate the gateway was given, good in all else,
@@ -205,9 +205,9 @@ func misnamedServers(t testing.TB, prog judge.Program, role string) {
 	for _, c := range misnamedFor(b.dropName()) {
 		label := role + ": " + c.label
 		d := b.newDrop(netkit.ServerConfig{Identity: b.ca.Server(t, netkit.Names(c.names...))})
-		b.runWith(label, b.flags(b.to(d)), want)
+		b.runWith(label, b.gatewayFlags(b.to(d)), want)
 		d.server.Silent(t, label)
-		b.status(label)
+		b.holdsModel(label)
 		want.received = nil
 	}
 	label := role + ": the right server after the misnamed ones"
@@ -298,7 +298,7 @@ func doubtfulAnswers(t testing.TB, prog judge.Program) {
 			return answer(c.status, c.kind, c.members(id, digest))
 		})
 	}
-	b.status("after the doubtful answers")
+	b.holdsModel("after the doubtful answers")
 	// A duplicate acknowledges as a collection does.
 	b.drop.behave(answering(func(id, digest string) netkit.Answer {
 		return answer(200, json, result(records.Duplicate, id, digest))
@@ -307,7 +307,7 @@ func doubtfulAnswers(t testing.TB, prog judge.Program) {
 	b.uploads("an exact answer at last", b.drop, p)
 	b.nothing("after the exact answer")
 	second.server.Untouched(t, "nothing took another route")
-	b.status("after the exact answer")
+	b.holdsModel("after the exact answer")
 	b.drop.behave(b.drop.collects)
 	b.accepted("after the doubtful answers")
 }
@@ -329,7 +329,7 @@ func answersThatHold(t testing.TB, prog judge.Program) {
 		b.uploads(label, b.drop, p)
 		b.drop.behave(b.drop.collects)
 		b.nothing(label + ": no later run sends it")
-		b.status(label)
+		b.holdsModel(label)
 		b.accepted(label)
 		b.nothing(label + ": nor any run after that")
 	}
