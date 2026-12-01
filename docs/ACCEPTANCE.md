@@ -224,10 +224,17 @@ One pass over everything in `tests/acceptance/` other than the `Test_AT_NN`
 functions, with the race detector, in the pinned image, takes **at most 60
 seconds** on average **(provisional)**.
 
-`make verify-repeat` enforces it for changed acceptance packages: it compiles
-the test packages, then fails if `REPEAT` (20) passes take more than
-`REPEAT` × `SELFTEST_PASS_SECONDS` (60) seconds. Separately, `go test` itself
-is allowed 10 minutes a pass, as in `verify-acceptance`.
+`make verify-repeat` enforces it when a change touches a Go file in a directory
+under `tests/acceptance/` that it leaves in place: it compiles the test
+packages, then runs those of all of `tests/acceptance/...`, changed or not, and
+fails if `REPEAT` (20) passes take more than `REPEAT` × `SELFTEST_PASS_SECONDS`
+(60) seconds. All are timed because a change to a helper or a fake can slow
+self-tests in a package it does not touch. The time is the wall time of one
+`go test` over those packages, which may run packages side by side. A change
+that touches no such file is not measured, whatever it does to their speed: one
+to `clapet/`, which self-tests build and run, or to a file under
+`tests/acceptance/` that is not Go source. Separately, `go test` itself is
+allowed 10 minutes a pass, as in `verify-acceptance`.
 
 The basis is a measurement of stand-in self-tests, since none exist yet: 49
 fake programs built with `-race`, 490 runs of them, and 14 starts of
@@ -391,7 +398,7 @@ Checks, in order:
 | 9 | The file's length is exactly `--size` | `SIZE_MISMATCH` |
 
 **The two flows are apart** **(provisional**, requests/T-006.md, item 14**)**
-when all of these hold. With `route-high` a symbolic link to `route-low`, what
+when both of these hold. With `route-high` a symbolic link to `route-low`, what
 is put in `route-low` also lies under the name `route-high`, so a LOW `submit`
 is refused, and the reverse refuses a HIGH one.
 
@@ -400,8 +407,11 @@ is refused, and the reverse refuses a HIGH one.
 - Neither the other route's name, nor that `sent/` or `rejected/`, is a symbolic
   link that cannot be followed.
 
-Looking at where a name leads opens, lists and changes nothing, and is not
-touching the other flow directory. `status` does not make this check.
+A name that holds nothing is not a link and passes. With `route-low` a link to
+`route-high/sent`, for example, a HIGH package moved to `sent/` would be sent
+again by the LOW flow, so a HIGH `submit` is refused. Looking at where a name
+leads opens, lists and changes nothing, and is not touching the other flow
+directory. `status` does not make this check.
 
 `--size` is the length the caller says the package has, in plain decimal.
 Anything else is a usage error. A missing or unreadable package file is a
@@ -431,7 +441,8 @@ SOURCE's to judge (section 10.6). No test of this program depends on it.
 
 ### 4.3 `status`
 
-Steps 2 to 4 of `submit` apply, with their codes. Then the first row that
+Steps 2 to 4 of `submit` apply, with their codes, except that `status` does not
+require the two flows to be apart **(provisional)**. Then the first row that
 holds for the route's flow directory gives the status:
 
 | `status` | Holds when |
@@ -458,9 +469,17 @@ line, and nothing is read from the spool or moved.
 | 2 | `--spool` is an existing directory | `SPOOL_UNAVAILABLE` |
 | 3 | `--dest` is an existing directory | `DEST_UNAVAILABLE` |
 | 4 | `--quarantine` is an existing directory | `QUARANTINE_UNAVAILABLE` |
+| 5 | The destination is not the spool, does not hold it and does not lie in it **(provisional)** | `DEST_UNAVAILABLE` |
+| 6 | The quarantine directory is not the spool or the destination, holds neither and lies in neither **(provisional)** | `QUARANTINE_UNAVAILABLE` |
 
-Tests pass three different directories on one file system, none inside
-another.
+Steps 5 and 6 compare directories, not path text: links are followed, two names
+are one directory if they have the same file identity (device and file number),
+and a directory holds another if it is one of the directories above it. Without
+step 5, a spool given as its own destination would make every package a
+duplicate of itself, and the only copy would be removed.
+
+Tests that expect a run to go past these steps put the three directories on one
+file system.
 
 Then the adapter takes every entry directly in the spool, in ascending byte
 order of name. An entry whose name starts with `.` (which includes
@@ -487,7 +506,7 @@ outcome that holds:
 An entry leaves the spool only once it is in the destination or the
 quarantine directory, or as a duplicate.
 
-When steps 1 to 4 pass, the line has exactly these members, each an array
+When steps 1 to 6 pass, the line has exactly these members, each an array
 that is present even when empty, sorted by `name` in ascending byte order:
 
 | Member | Each element has exactly |
@@ -1959,6 +1978,17 @@ transfers.
   `clapet-sim`. Their cases here run without the CDS or a gateway: the judge
   hands each program its input **(provisional**, requests/T-005.md, item 19**)**.
 - AT-01 is shown without a QR symbol.
+- The requirement that the two flows be apart (section 4.2) is judged on what
+  the adapter sees when it looks. It does not cover a change made later (also
+  while a package waits in the flow), a mount that only the CDS has, or a name
+  changed after `clapet-sim` opened its flow directories, which it keeps open.
+  Keeping the flows apart remains the deployment's to guarantee. `status` makes
+  no such check, so in a spool where directories are shared, `CDS_SUBMITTED`
+  does not say which route took a package. The table in section 4.6 has no case
+  for this requirement.
+- A nesting of the `receive` directories made only by a mount below one of them
+  need not be found (section 4.4), and the table in section 4.6 has no case for
+  overlapping directories.
 - Self-tests show what a test catches only for the fakes they have. A fake can
   share its test's mistake, so check programs and test hooks need review.
 - SOURCE: **only the AT-08 rows open a package.** In every other row the keys a

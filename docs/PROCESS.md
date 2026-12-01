@@ -96,9 +96,10 @@ task.
 4. the acceptance ratchet (section 5): every required id must pass, once and
    then twenty times over with the race detector;
 5. changed packages' tests twenty times over, again leaving the
-   `Test_AT_NN` functions under `tests/acceptance/` to step 4. The other tests
-   of changed acceptance packages, the self-tests, also have a time budget
-   ([ACCEPTANCE.md](ACCEPTANCE.md) section 2.8).
+   `Test_AT_NN` functions under `tests/acceptance/` to step 4. When a Go file
+   there changes, the other tests of all packages under it, the self-tests, run
+   and together have a time budget ([ACCEPTANCE.md](ACCEPTANCE.md) section
+   2.8).
 
 The authoritative run is in CI, using the gate files from the base branch,
 not the ones in the agent's branch. An agent running the gate locally is a
