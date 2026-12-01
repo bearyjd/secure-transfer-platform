@@ -397,7 +397,7 @@ type failing struct{}
 func (failing) Read([]byte) (int, error) { return 0, errors.New("the source failed") }
 
 // Without a source of randomness, or with one that fails, nothing is issued,
-// recorded or written: the shipped program has none yet.
+// recorded or written.
 func TestIssueFailsClosedWithoutRandomness(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)

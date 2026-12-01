@@ -8,8 +8,6 @@
 # Synthetic data only. Every value here is a placeholder. Never put a key, or
 # anything real, in this file: development keys are generated at test time, and
 # how production keys are made, stored and rotated is open (D-19).
-#
-# NOT YET USABLE: this build cannot issue (docs/requests/T-060.md).
 
 # --appliance <file>: record 10.
 appliance_record:

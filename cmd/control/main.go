@@ -13,9 +13,8 @@
 // It prints nothing on paper. The label subcommand, its checks and its codes
 // are provisional (docs/requests/T-060.md).
 //
-// NOT YET USABLE: this build has no source of randomness for a new transfer id,
-// so every issue that passes its checks ends in a fault and makes nothing
-// (docs/requests/T-060.md).
+// A new transfer id is read from the system's cryptographic random source,
+// which internal/crypto hands out (crypto.Random).
 //
 // sync and status (receipts and reconciliation) are not here.
 //
@@ -36,6 +35,7 @@ import (
 	"time"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
 )
 
 const (
@@ -63,20 +63,18 @@ type environment struct {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], environment{
+	os.Exit(run(os.Args[1:], system()))
+}
+
+// system is what a run of the shipped program takes from its surroundings.
+func system() environment {
+	return environment{
 		stdout: os.Stdout,
 		stderr: os.Stderr,
 		now:    time.Now,
-		random: systemRandom(),
-	}))
+		random: crypto.Random(),
+	}
 }
-
-// systemRandom returns the random source of the shipped program. There is none:
-// only internal/crypto may reach cryptography (AGENTS.md rule 7), it offers no
-// reader, and adding one is outside this task's paths. Nothing else is used in
-// its place, so issue fails closed until a person settles
-// docs/requests/T-060.md.
-func systemRandom() io.Reader { return nil }
 
 // refusal is an answer of exit status 3: a check of this program said no.
 type refusal struct {
