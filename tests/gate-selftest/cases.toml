@@ -22,6 +22,8 @@
 #   acceptance        make verify-acceptance IDS="$(python3 tools/plan.py required TASK)",
 #                     or IDS="<expect.ids, space-separated>" when expect.ids is set
 #   verify            make verify (format, vet, lint, scans, tests)
+#   verify-red        make verify-red BASE=BASE (new tests fail on BASE and
+#                     pass on the change)
 #   gate              the whole gate: scripts/gate.sh TASK BASE
 #   TASK is the task id at the start of `title`.
 # expect.outcome "reject": the step exits non-zero; "accept": it exits 0.
@@ -340,3 +342,45 @@ title = "T-060: format the print job header"
 base = []
 change = "patches/gomod-require.patch"
 expect = { stage = "changes", outcome = "accept", lines = ["plan: 1 changed file(s), all within T-060"] }
+
+# Red first (make verify-red). Every test the change adds must fail on base,
+# base's code with the change's test code, and pass on the branch. All three
+# cases sit on the known-good package. The control adds a function and its
+# test, which does not build without the function.
+
+[[case]]
+name = "red-first"
+rule = "control for red-first: a new test that fails without the change and passes with it"
+title = "T-060: format the print job footer"
+base = ["patches/known-good.patch"]
+change = "patches/red-first.patch"
+expect = { stage = "verify-red", outcome = "accept", lines = [
+  "verify-red: branch: 1 added test(s), each passes",
+  "verify-red: base: 1 added test(s), each fails",
+  "verify-red: PASS",
+] }
+
+# The added test is about behaviour BASE already has, so it passes there.
+[[case]]
+name = "red-first-passes-on-base"
+rule = "red first: a test the change adds must fail on base"
+title = "T-060: test that the print job title is trimmed"
+base = ["patches/known-good.patch"]
+change = "patches/red-first-passes-on-base.patch"
+expect = { stage = "verify-red", outcome = "reject", lines = [
+  "internal/printer/selftestprint/trim_test.go:5: red-first-passes-on-base: TestHeaderTrimsTitle is added by the change and passes on base; a new test must fail without the change",
+  "verify-red: branch: 1 added test(s), each passes",
+] }
+
+# The added test expects what Header does not do, on base or on the branch: it
+# fails on base, as it should, so only the branch side can reject it.
+[[case]]
+name = "red-first-fails-on-branch"
+rule = "red first: a test the change adds must pass on the branch"
+title = "T-060: keep the case of the print job title"
+base = ["patches/known-good.patch"]
+change = "patches/red-first-fails-on-branch.patch"
+expect = { stage = "verify-red", outcome = "reject", lines = [
+  "internal/printer/selftestprint/keepcase_test.go:5: red-first-fails-on-branch: TestHeaderKeepsCase is added by the change and fails on the branch; a new test must pass with the change",
+  "verify-red: base: 1 added test(s), each fails",
+] }
