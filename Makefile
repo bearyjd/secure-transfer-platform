@@ -18,6 +18,10 @@
 #   make verify-quality BASE=origin/main
 #                                     changed lines of Go run by tests; a fuzz
 #                                     target for exported functions taking input
+#   make verify-mutation BASE=origin/main
+#                                     edit the changed functions and require the
+#                                     tests to fail; slow, not a step of the gate.
+#                                     MUTATION_JOBS=<n> test runs at one time
 #   make -s --no-print-directory next-unit SPEC=<unit spec>
 #                                     the first unfinished function of the spec
 #   make unit-check SPEC=<unit spec> UNIT=<package>:<function> [BASE=<ref>]
@@ -183,6 +187,27 @@ verify-quality: dev-deps
 	if [ "$$failed" -ne 0 ]; then echo "verify-quality: FAIL"; exit 1; fi; \
 	echo "verify-quality: PASS"
 
+# The mutation check (tools/mutation), of the commit at HEAD against where it
+# left BASE: tests must kill at least 70% of the mutants of the functions the
+# change adds or changes (D-29, provisional). The input is that of
+# verify-quality, from scripts/quality-input.py, piped into one container without
+# a network, which holds both trees, the build cache and the runs' temporary
+# directories on its own tmpfs: the check writes nothing on the host, and
+# whatever else a test writes goes with the container. Every mutant is run there,
+# so this takes far longer than the other checks, and scripts/gate.sh does not
+# run it. MUTATION_JOBS, if set, is how many test runs go on at one time.
+# Uncommitted changes are not judged.
+verify-mutation: dev-deps
+	@test -n "$(BASE)" || { echo "verify-mutation: BASE is required"; exit 1; }; \
+	case "$$MUTATION_JOBS" in *[!0-9]*) echo "verify-mutation: MUTATION_JOBS must be a number"; exit 1;; esac; \
+	head=$$(git rev-parse --verify 'HEAD^{commit}') || exit 1; \
+	$(DEV_ID) \
+	python3 -I scripts/quality-input.py "$(BASE)" "$$head" | \
+		$(DEV_CHECK) -i "$$id" \
+		bash -euc 'mkdir /cache/mutation; IFS= read -r request; printf "%s\n" "$$request" >/cache/mutation/request.json; tar -x -C /cache/mutation -f -; test -f /cache/mutation/complete; chmod -R a-w /cache/mutation; exec make --no-print-directory verify-mutation MUTATION=/cache/mutation MUTATION_JOBS="$$0"' "$$MUTATION_JOBS" || \
+		{ echo "verify-mutation: FAIL"; exit 1; }; \
+	echo "verify-mutation: PASS"
+
 # The unit loop (tools/unitloop): quick feedback while a task is built one
 # function at a time. Not a gate: scripts/gate.sh alone decides. The unit spec
 # is described in scripts/unit-input.py.
@@ -326,6 +351,7 @@ verify: in-image vulndb-fresh
 	python3 -I tools/test_refdecode.py
 	python3 -I tools/test_unit_input.py
 	python3 -I tools/test_quality_input.py
+	python3 -I tools/test_mutation_make.py
 
 # Run the named acceptance tests (space-separated ids such as "AT-01 AT-02").
 # Test functions are named Test_AT_NN. Every named id must run and pass: the
@@ -384,6 +410,21 @@ verify-quality: in-image
 	go build -o '$(QUALITY_BIN)' ./tools/quality || exit 1; \
 	'$(QUALITY_BIN)' -check '$(CHECK)' -input '$(QUALITY)'
 
+# The mutation check in the image. MUTATION holds the request and the two trees
+# the host piped in; the tool is built from the checkout, not from them. What it
+# writes goes under MUTATION_TMP, on the tmpfs, so that an edit that writes
+# without end fills that and not the host's disk. The three are variables so
+# that tools/test_mutation_make.py can run this recipe in directories of its own.
+MUTATION     := /cache/mutation
+MUTATION_BIN := /tmp/mutation
+MUTATION_TMP := /cache/t
+
+verify-mutation: in-image
+	@test -f '$(MUTATION)/complete' || { echo "verify-mutation: no complete input in $(MUTATION)"; exit 1; }; \
+	go build -o '$(MUTATION_BIN)' ./tools/mutation || exit 1; \
+	mkdir -p '$(MUTATION_TMP)' || exit 1; \
+	TMPDIR='$(MUTATION_TMP)' '$(MUTATION_BIN)' -input '$(MUTATION)' -jobs "$${MUTATION_JOBS:-0}"
+
 # The container side of the unit loop. The checkout is read-only; the tool is
 # built from it. JUDGE is where the host's side puts the request and the tree.
 # It and UNITLOOP_BIN are variables so that tools/test_unit_input.py can run
@@ -408,4 +449,4 @@ gate-selftest:
 
 endif
 
-.PHONY: verify verify-acceptance verify-repeat verify-judged verify-red verify-quality unit-check next-unit
+.PHONY: verify verify-acceptance verify-repeat verify-judged verify-red verify-quality verify-mutation unit-check next-unit

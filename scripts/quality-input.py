@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Write what a check of make verify-quality judges to standard output.
+"""Write what a check of make verify-quality or make verify-mutation judges to
+standard output.
 
   quality-input.py BASE COMMIT
 
