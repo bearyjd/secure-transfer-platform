@@ -15,6 +15,9 @@
 #   make verify-repeat BASE=origin/main
 #   make verify-judged BASE=origin/main IDS="AT-01 AT-02"
 #   make verify-red BASE=origin/main  new tests fail on base and pass on the branch
+#   make verify-quality BASE=origin/main
+#                                     changed lines of Go run by tests; a fuzz
+#                                     target for exported functions taking input
 #   make -s --no-print-directory next-unit SPEC=<unit spec>
 #                                     the first unfinished function of the spec
 #   make unit-check SPEC=<unit spec> UNIT=<package>:<function> [BASE=<ref>]
@@ -155,6 +158,30 @@ verify-red: dev-deps
 	done; \
 	if [ "$$failed" -ne 0 ]; then echo "verify-red: FAIL"; exit 1; fi; \
 	echo "verify-red: PASS"
+
+# The quality checks (tools/quality), both of the commit at HEAD against where
+# it left BASE. fuzz: every exported function that the change adds or changes,
+# and that takes input from outside, is called by a fuzz target. coverage: at
+# least 90% of the changed lines of Go that hold statements are run by the tests
+# of their own package (D-28, provisional). scripts/quality-input.py takes both
+# trees from git, here, and pipes them into the check's container, which holds
+# them on its own tmpfs: nothing is written on the host. Each check runs in a
+# container of its own, without a network, the fuzz check first, which runs none
+# of the change's tests; both run even when the first fails. Uncommitted changes
+# are not judged.
+verify-quality: dev-deps
+	@test -n "$(BASE)" || { echo "verify-quality: BASE is required"; exit 1; }; \
+	head=$$(git rev-parse --verify 'HEAD^{commit}') || exit 1; \
+	$(DEV_ID) \
+	failed=0; \
+	for check in fuzz coverage; do \
+		python3 -I scripts/quality-input.py "$(BASE)" "$$head" | \
+			$(DEV_CHECK) -i "$$id" \
+			bash -euc 'mkdir /cache/quality; IFS= read -r request; printf "%s\n" "$$request" >/cache/quality/request.json; tar -x -C /cache/quality -f -; test -f /cache/quality/complete; chmod -R a-w /cache/quality; exec make --no-print-directory verify-quality CHECK="$$0" QUALITY=/cache/quality' "$$check" || \
+			failed=1; \
+	done; \
+	if [ "$$failed" -ne 0 ]; then echo "verify-quality: FAIL"; exit 1; fi; \
+	echo "verify-quality: PASS"
 
 # The unit loop (tools/unitloop): quick feedback while a task is built one
 # function at a time. Not a gate: scripts/gate.sh alone decides. The unit spec
@@ -298,6 +325,7 @@ verify: in-image vulndb-fresh
 	python3 -I tools/test_plan.py
 	python3 -I tools/test_refdecode.py
 	python3 -I tools/test_unit_input.py
+	python3 -I tools/test_quality_input.py
 
 # Run the named acceptance tests (space-separated ids such as "AT-01 AT-02").
 # Test functions are named Test_AT_NN. Every named id must run and pass: the
@@ -343,6 +371,19 @@ verify-red: in-image
 	test -d "$(FORKDIR)" && test -d "$(HEADDIR)" || { echo "verify-red: FORKDIR '$(FORKDIR)' and HEADDIR '$(HEADDIR)' must be directories"; exit 1; }; \
 	go run ./tools/verifyred -side '$(SIDE)' -fork "$(FORKDIR)" -head "$(HEADDIR)" -work /cache/verify-red
 
+# One check of verify-quality. QUALITY holds the request and the two trees the
+# host piped in; the tool is built from the checkout, not from them. QUALITY and
+# QUALITY_BIN are variables so that tools/test_quality_input.py can run this
+# recipe in a directory of its own.
+QUALITY     := /cache/quality
+QUALITY_BIN := /tmp/quality
+
+verify-quality: in-image
+	@case "$(CHECK)" in fuzz|coverage) ;; *) echo "verify-quality: CHECK must be fuzz or coverage, not '$(CHECK)'"; exit 1;; esac; \
+	test -f '$(QUALITY)/complete' || { echo "verify-quality: no complete input in $(QUALITY)"; exit 1; }; \
+	go build -o '$(QUALITY_BIN)' ./tools/quality || exit 1; \
+	'$(QUALITY_BIN)' -check '$(CHECK)' -input '$(QUALITY)'
+
 # The container side of the unit loop. The checkout is read-only; the tool is
 # built from it. JUDGE is where the host's side puts the request and the tree.
 # It and UNITLOOP_BIN are variables so that tools/test_unit_input.py can run
@@ -367,4 +408,4 @@ gate-selftest:
 
 endif
 
-.PHONY: verify verify-acceptance verify-repeat verify-judged verify-red unit-check next-unit
+.PHONY: verify verify-acceptance verify-repeat verify-judged verify-red verify-quality unit-check next-unit
