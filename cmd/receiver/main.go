@@ -177,6 +177,10 @@ func (s setup) start(ctx context.Context, o options, env environment) error {
 		if err := directory(outboxDir); err != nil {
 			return refuse(outboxUnavailable, err)
 		}
+		// Before the state is opened, which removes from it.
+		if err := apart(state, outboxDir); err != nil {
+			return refuse(outboxUnavailable, err)
+		}
 	}
 	store, err := storage.Open(state, s.inspect)
 	if err != nil {
@@ -263,12 +267,15 @@ func configureWith(o options, newServer serverMaker) (setup, error) {
 	}
 	var collection, own string
 	var refused []string
+	// The drop whose name the server certificate has to carry. Only the
+	// appliance's role says it, never a flag or a certificate.
+	var drop mtls.DropName
 	switch s.appliance.Role {
 	case appliance.HighDrop:
-		collection, own = receipts.High, appliance.ReceiptSigningHigh
+		drop, collection, own = mtls.HighDropName, receipts.High, appliance.ReceiptSigningHigh
 		required, refused = []string{"--promotion-cert"}, []string{"--promotion-outbox"}
 	case appliance.LowDrop:
-		collection, own = receipts.Low, appliance.ReceiptSigningLow
+		drop, collection, own = mtls.LowDropName, receipts.Low, appliance.ReceiptSigningLow
 		required, refused = []string{"--promotion-outbox"}, []string{"--promotion-cert"}
 	default:
 		return setup{}, errors.New("the appliance is not a drop")
@@ -287,7 +294,7 @@ func configureWith(o options, newServer serverMaker) (setup, error) {
 	if err := s.keys(o, collection, own); err != nil {
 		return setup{}, err
 	}
-	if s.server, err = tlsServer(o, s.appliance.Role == appliance.HighDrop, newServer); err != nil {
+	if s.server, err = tlsServer(o, drop, newServer); err != nil {
 		return setup{}, err
 	}
 	return s, nil
@@ -383,9 +390,10 @@ func (s *setup) keys(o options, collection, own string) error {
 	return nil
 }
 
-// tlsServer reads the certificate and key files. Their issuer, host and
-// validity are judged at each connection, not here.
-func tlsServer(o options, high bool, newServer serverMaker) (*mtls.Server, error) {
+// tlsServer reads the certificate and key files and makes the server of the
+// drop. newServer refuses a certificate that does not name that drop alone.
+// Issuer, host and validity are judged at each connection, not here.
+func tlsServer(o options, drop mtls.DropName, newServer serverMaker) (*mtls.Server, error) {
 	read := func(name string) ([]byte, error) {
 		data, err := readFile(o.flags[name], maxPEM)
 		if err != nil {
@@ -394,7 +402,7 @@ func tlsServer(o options, high bool, newServer serverMaker) (*mtls.Server, error
 		return data, nil
 	}
 	roles := map[string]string{api.Gateway: "--gateway-cert", api.Management: "--management-cert"}
-	if high {
+	if drop == mtls.HighDropName {
 		roles[api.Promotion] = "--promotion-cert"
 	}
 	files := mtls.ServerFiles{Roles: map[string][]byte{}}
@@ -413,7 +421,6 @@ func tlsServer(o options, high bool, newServer serverMaker) (*mtls.Server, error
 			return nil, err
 		}
 	}
-	var drop mtls.DropName // not yet chosen
 	return newServer(drop, files)
 }
 
@@ -449,6 +456,53 @@ func directory(path string) error {
 		return errors.New("not a directory")
 	}
 	return nil
+}
+
+// apart refuses a state directory and an outbox of which one is, or lies in,
+// the other (provisional, docs/requests/T-080.md). Opening the state removes
+// what lies in its tmp/, entries still to be promoted among it if the outbox is
+// there. What each path leads to is compared, links followed. A bind mount
+// below either directory is not seen.
+func apart(state, outbox string) error {
+	for _, pair := range [][2]string{{outbox, state}, {state, outbox}} {
+		inside, err := within(pair[0], pair[1])
+		if err != nil {
+			return fmt.Errorf("--state and --promotion-outbox: %w", err)
+		}
+		if inside {
+			return errors.New("--state and --promotion-outbox are not apart: one is, or lies in, the other")
+		}
+	}
+	return nil
+}
+
+// within says whether the directory at inner is the one at outer or lies below
+// it. It goes up from inner by "..", which the system resolves from where a
+// path leads, until a directory is its own parent. A path that grows too long
+// for the system is an error.
+func within(inner, outer string) (bool, error) {
+	target, err := os.Stat(outer)
+	if err != nil {
+		return false, err
+	}
+	here, err := os.Stat(inner)
+	if err != nil {
+		return false, err
+	}
+	for path := inner; ; {
+		if os.SameFile(here, target) {
+			return true, nil
+		}
+		path += "/.."
+		up, err := os.Stat(path)
+		if err != nil {
+			return false, err
+		}
+		if os.SameFile(up, here) {
+			return false, nil
+		}
+		here = up
+	}
 }
 
 // readFile reads a file of at most limit bytes.
