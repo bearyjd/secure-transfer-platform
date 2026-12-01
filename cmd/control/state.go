@@ -8,8 +8,10 @@ import (
 	"os"
 	"strings"
 
+	"github.com/bearyjd/secure-transfer-platform/internal/audit"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
 const (
@@ -20,11 +22,13 @@ const (
 // The layout of the state directory (provisional, docs/requests/T-060.md):
 //
 //	<state>/issued/<transfer-id>.authorization
+//	<state>/receipts/
 //
 // Each file holds the bytes of one signed authorization this CONTROL issued,
 // and is the whole record of it. A file appears under that name only when it is
 // complete, and is never rewritten. Names beginning with a dot are unfinished
-// writes and mean nothing.
+// writes and mean nothing. The receipts directory is the ledger of
+// internal/audit, which describes it.
 //
 // The records hold the five Ws in clear (synthetic data only, D-13). Retention
 // is not designed (D-26, open): nothing here removes a record.
@@ -110,6 +114,81 @@ func (s store) load(id authorization.TransferID) ([]byte, error) {
 		return nil, fmt.Errorf("read the record: %w", err)
 	}
 	return data, nil
+}
+
+// accounts reads and verifies everything the state holds: each issued
+// authorization under this CONTROL's own keys, and each recorded receipt under
+// the trusted receipt keys and against those authorizations. What does not
+// verify is refused with STATE_INVALID: nothing is left out, since a receipt
+// left out could hide a conflict. So removing a key a record or a receipt needs
+// from the appliance file makes the state unreadable (rotation is D-19, open).
+// It writes no file.
+func (s store) accounts(config controlConfig) (audit.Issued, *audit.Ledger, error) {
+	var issued audit.Issued
+	ledger, err := audit.Open(s.dir, config.receiptKeys, func() (found audit.Issued, err error) {
+		issued, err = s.issued(config.issuers)
+		return issued, err
+	})
+	if errors.Is(err, audit.ErrInvalid) {
+		return nil, nil, refuse(stateInvalid, "%v", err)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the state: %w", err)
+	}
+	return issued, ledger, nil
+}
+
+// issued reads every record of an issued authorization. A state without the
+// directory of records has issued nothing.
+func (s store) issued(issuers wire.KeySet) (audit.Issued, error) {
+	found := audit.Issued{}
+	records := within(s.dir, issuedDir)
+	info, err := os.Lstat(records)
+	if errors.Is(err, fs.ErrNotExist) {
+		return found, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the records: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, refuse(stateInvalid, "the record directory is not a directory")
+	}
+	entries, err := os.ReadDir(records)
+	if err != nil {
+		return nil, fmt.Errorf("read the records: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		text, suffixed := strings.CutSuffix(name, recordSuffix)
+		id, ok := parseTransferID(text)
+		if !suffixed || !ok || !entry.Type().IsRegular() {
+			return nil, refuse(stateInvalid, "%q is not a record", name)
+		}
+		envelope, err := s.load(id)
+		if err != nil {
+			return nil, err
+		}
+		record, err := authorization.VerifyRecord(envelope, issuers)
+		if err != nil {
+			if _, refused := wire.CodeOf(err); refused {
+				return nil, refuse(stateInvalid, "the record %q does not verify: %v", name, err)
+			}
+			return nil, fmt.Errorf("verify a record: %w", err)
+		}
+		if record.TransferID != id {
+			return nil, refuse(stateInvalid, "the record %q is that of another transfer", name)
+		}
+		found[receipts.ID(id)] = audit.Authorization{Route: string(record.Route), Digest: record.Digest}
+	}
+	// A record may have been named just before its run was stopped: have it on
+	// storage before anything is reported from it.
+	if err := syncDir(records); err != nil {
+		return nil, fmt.Errorf("read the records: %w", err)
+	}
+	return found, nil
 }
 
 // recordPath is made only from a transfer id's own text, which holds no path
