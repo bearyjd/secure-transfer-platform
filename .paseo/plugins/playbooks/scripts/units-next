@@ -24,6 +24,7 @@ sys.pycache_prefix = os.devnull
 _found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
 lib = importlib.util.module_from_spec(_found)
 _found.loader.exec_module(lib)
+metrics = lib.beside("metrics_lib")
 
 def stop(reason):
     lib.report("stop", reason, item="none", package="none", function="none", tests="none", attempt=0,
@@ -78,6 +79,9 @@ def step():
     for line in (out.stdout + out.stderr).decode("utf-8", errors="replace").splitlines():
         print("  | " + line)
     if out.returncode != 0:
+        flaky = metrics.unit_flakes(out.stderr.decode("utf-8", errors="replace"))
+        if flaky:
+            metrics.event(lib, root, "unit_stop", flaky=flaky)
         said = out.stderr.decode("utf-8", errors="replace").strip().splitlines()
         return stop(f"make next-unit gave no judgement (status {out.returncode}): {said[-1] if said else ''}")
     try:
@@ -94,6 +98,7 @@ def step():
     number = attempts.record(item)
     if number is None:
         return stop(f"D-30: {item} is not finished after {lib.MAX_ATTEMPTS} attempts")
+    metrics.event(lib, root, "unit", unit=item, number=number)
     unit = units[item]
     lib.report("item", f"next unit {item}, attempt {number} of {lib.MAX_ATTEMPTS}", item=item,
                package=unit["package"], function=unit["function"], tests=",".join(unit["tests"]),

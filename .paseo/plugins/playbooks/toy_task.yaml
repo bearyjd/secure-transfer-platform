@@ -146,3 +146,9 @@ steps:
     inputs:
       task_id: ~
       commit: "{{ steps.gate.outputs.commit }}"
+
+after:
+  - id: metrics
+    playbook: { name: toy_metrics }
+    inputs:
+      task_id: "{{ playbook.inputs.task_id }}"

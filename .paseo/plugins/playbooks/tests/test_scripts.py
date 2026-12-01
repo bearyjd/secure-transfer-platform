@@ -94,7 +94,9 @@ class Repo(unittest.TestCase):
         self.tmp = pathlib.Path(tmp.name).resolve()
         self.repo, self.state = self.tmp / "repo", self.tmp / "state"
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("GIT_", "PLAYBOOK_", "SPIKE_", "XDG_", "STP_UNITS", "MAKE"))}
+                    if not k.startswith(("GIT_", "PLAYBOOK_", "SPIKE_", "XDG_", "STP_UNITS", "STP_METRICS", "MAKE"))}
+        # T-241: the judging scripts record what they saw, outside the checkout.
+        self.env["STP_METRICS_STATE_DIR"] = str(self.tmp / "metrics")
         self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_CEILING_DIRECTORIES=str(self.tmp),
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@invalid",

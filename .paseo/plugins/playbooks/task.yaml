@@ -164,3 +164,13 @@ steps:
     inputs:
       task_id: ~
       commit: "{{ steps.gate.outputs.commit }}"
+
+# T-241: the record of the run (metrics.yaml).
+after:
+  - id: metrics
+    playbook: { name: metrics }
+    inputs:
+      task_id: "{{ playbook.inputs.task_id }}"
+      workflow: task
+      run_status: "{{ run.status }}"
+      pr_url: "{{ run.outputs.pr_url }}"

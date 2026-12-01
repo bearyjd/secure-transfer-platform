@@ -1,0 +1,44 @@
+#!/usr/bin/env -S python3 -I
+"""Step record of the metrics playbook, the after-task of task and escape_fix:
+write the record of the run that just ended (metrics_lib), with attempts, tests
+seen to pass only sometimes, the mutation score and escapes.
+
+Inputs: task_id, workflow (task or escape_fix), run_status (completed or
+failed, as the plugin says it), pr_url (empty when the run opened no pull
+request). Outcome recorded. Anything that cannot be read or written fails the
+step: the plugin shows it on the after-task, and the run's result stands.
+"""
+import importlib.util
+import os
+import pathlib
+import re
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+metrics = lib.beside("metrics_lib")
+
+
+def step():
+    root = lib.checkout()
+    task = lib.env("PLAYBOOK_INPUT_TASK_ID", lib.TASK)
+    workflow = lib.env("PLAYBOOK_INPUT_WORKFLOW", re.compile("|".join(metrics.WORKFLOWS)))
+    status = lib.env("PLAYBOOK_INPUT_RUN_STATUS", re.compile("completed|failed"))
+    opened = os.environ.get("PLAYBOOK_INPUT_PR_URL", "") not in ("", "(none)")
+    made = metrics.record(lib, root, task, workflow, status, opened)
+    flakes, mutation = made["flakes"]["count"], made["mutation"]
+    said = (f"recorded {workflow} run of {task}: {made['attempts']['gate_runs']} gate run(s), "
+            f"{made['attempts']['rework']} rework(s), flaky tests {'not looked for' if flakes is None else flakes}, "
+            f"mutants {'not run' if mutation is None else str(mutation['killed']) + ' of ' + str(mutation['total'])}, "
+            f"{made['escapes']['on_record_for_task']} escape(s) on record for the task")
+    lib.report("recorded", said)
+
+
+if __name__ == "__main__":
+    lib.main(step)
