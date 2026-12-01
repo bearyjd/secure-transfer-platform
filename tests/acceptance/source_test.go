@@ -40,7 +40,6 @@ import (
 	"time"
 
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/agehead"
-	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/ageopen"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/cdssim"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/contract"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/judge"
@@ -178,9 +177,6 @@ type sourceBench struct {
 	signer          records.SigningKey
 	// recipientsHigh and recipientsLow are the recipient keys of each level.
 	recipientsHigh, recipientsLow [][]byte
-	// private holds the key pair of every recipient key the judge has made, by
-	// its public key.
-	private map[string]ageopen.Key
 	// limit is the appliance's max_package_size.
 	limit uint64
 
@@ -210,7 +206,7 @@ func newSourceBench(t testing.TB, prog judge.Program) *sourceBench {
 		spool: filepath.Join(root, "spool"), high: filepath.Join(root, "egress-high"),
 		low: filepath.Join(root, "egress-low"), inputs: filepath.Join(root, "inputs"),
 		aside: filepath.Join(root, "aside"), keys: filepath.Join(root, "keys"),
-		secrets: leak.New(), model: map[string]*sourceRecord{}, private: map[string]ageopen.Key{},
+		secrets: leak.New(), model: map[string]*sourceRecord{},
 	}
 	b.recipientKeys(1, 2)
 	b.mkdir(b.ingress, b.state, b.spool, b.high, b.low, b.inputs, b.aside, b.keys)
@@ -224,17 +220,11 @@ func newSourceBench(t testing.TB, prog judge.Program) *sourceBench {
 func (b *sourceBench) recipientKeys(highKeys, lowKeys int) {
 	b.t.Helper()
 	b.recipientsHigh, b.recipientsLow = nil, nil
-	made := func() []byte {
-		b.t.Helper()
-		key := ageopen.NewKey(b.t)
-		b.private[string(key.Public)] = key
-		return key.Public
-	}
 	for range highKeys {
-		b.recipientsHigh = append(b.recipientsHigh, made())
+		b.recipientsHigh = append(b.recipientsHigh, records.NewRecipientKey(b.t))
 	}
 	for range lowKeys {
-		b.recipientsLow = append(b.recipientsLow, made())
+		b.recipientsLow = append(b.recipientsLow, records.NewRecipientKey(b.t))
 	}
 }
 
@@ -632,17 +622,14 @@ func sealedFor(c sourceCall, route string) (names []string, stanzas int) {
 	}
 }
 
-// sealed is record 11 for an authorization and a content: what the ciphertext
-// is the encryption of.
-func sealed(p parcelOut) []byte {
-	return records.Encode(records.Map{
+// sealedLength is the length of record 11 for an authorization and a content:
+// what the ciphertext is the encryption of.
+func sealedLength(p parcelOut) int {
+	return len(records.Encode(records.Map{
 		{Key: 0, Value: sealedType}, {Key: 1, Value: 1}, {Key: 2, Value: records.Raw(p.envelope)},
 		{Key: 3, Value: records.Digest(p.content)}, {Key: 4, Value: p.content},
-	})
+	}))
 }
-
-// sealedLength is the length of record 11.
-func sealedLength(p parcelOut) int { return len(sealed(p)) }
 
 // processed bounds when a package may say it was processed.
 type processed struct{ from, to uint64 }

@@ -20,11 +20,52 @@ import (
 // largeContent is more than three of the 64 KiB chunks a ciphertext is made of.
 const largeContent = 3*(64<<10) + 1000
 
+// openBench is a SOURCE appliance whose recipient keys the judge can open with:
+// it holds the private half of every one.
+type openBench struct {
+	*sourceBench
+	private map[string]ageopen.Key
+}
+
+// newOpenBench is newSourceBench with openable recipient keys, as many of each
+// level.
+func newOpenBench(t testing.TB, prog judge.Program) *openBench {
+	t.Helper()
+	b := &openBench{sourceBench: newSourceBench(t, prog), private: map[string]ageopen.Key{}}
+	b.openableKeys(1, 2)
+	return b
+}
+
+// openableKeys gives the appliance new recipient keys, this many of each level.
+func (b *openBench) openableKeys(highKeys, lowKeys int) {
+	b.t.Helper()
+	made := func(n int) [][]byte {
+		b.t.Helper()
+		var publics [][]byte
+		for range n {
+			key := ageopen.NewKey(b.t)
+			b.private[string(key.Public)] = key
+			publics = append(publics, key.Public)
+		}
+		return publics
+	}
+	b.recipientsHigh, b.recipientsLow = made(highKeys), made(lowKeys)
+}
+
+// recordEleven is record 11 for a parcel: the authorization as given, the
+// SHA-256 of the content and the content (docs/ACCEPTANCE.md section 10.5).
+func recordEleven(p parcelOut) []byte {
+	return records.Encode(records.Map{
+		{Key: 0, Value: sealedType}, {Key: 1, Value: 1}, {Key: 2, Value: records.Raw(p.envelope)},
+		{Key: 3, Value: records.Digest(p.content)}, {Key: 4, Value: p.content},
+	})
+}
+
 // opens holds the package the bench last saw of a parcel to the recipients of
 // section 10.5: no recipient key of the appliance that the table does not give
 // it opens it, nor any of the replaced keys; each key the table gives it opens
 // it, alone, to record 11 byte for byte.
-func (b *sourceBench) opens(label string, c sourceCall, p parcelOut, replaced ...ageopen.Key) {
+func (b *openBench) opens(label string, c sourceCall, p parcelOut, replaced ...ageopen.Key) {
 	t := b.t
 	t.Helper()
 	entry := b.model[p.id()]
@@ -44,11 +85,11 @@ func (b *sourceBench) opens(label string, c sourceCall, p parcelOut, replaced ..
 	default:
 		purposes = []string{records.RecipientLow}
 	}
-	type named struct {
+	type holder struct {
 		name string
 		key  ageopen.Key
 	}
-	var given, others []named
+	var given, others []holder
 	for _, e := range c.config.Trusted {
 		if e.Purpose != records.RecipientHigh && e.Purpose != records.RecipientLow {
 			continue
@@ -58,13 +99,13 @@ func (b *sourceBench) opens(label string, c sourceCall, p parcelOut, replaced ..
 			t.Fatalf("preparing the test: %s: the judge made no key %s", label, e.Appliance)
 		}
 		if slices.Contains(purposes, e.Purpose) {
-			given = append(given, named{e.Appliance, key})
+			given = append(given, holder{e.Appliance, key})
 		} else {
-			others = append(others, named{e.Appliance, key})
+			others = append(others, holder{e.Appliance, key})
 		}
 	}
 	for i, key := range replaced {
-		others = append(others, named{fmt.Sprintf("replaced key %d", i+1), key})
+		others = append(others, holder{fmt.Sprintf("replaced key %d", i+1), key})
 	}
 	if len(given) == 0 {
 		t.Fatalf("preparing the test: %s: the table gives the package no key", label)
@@ -78,7 +119,7 @@ func (b *sourceBench) opens(label string, c sourceCall, p parcelOut, replaced ..
 				label, p.route(), k.name, err)
 		}
 	}
-	want := sealed(p)
+	want := recordEleven(p)
 	for _, k := range given {
 		plaintext, err := k.key.Open(got.Ciphertext)
 		if err != nil {
@@ -93,7 +134,7 @@ func (b *sourceBench) opens(label string, c sourceCall, p parcelOut, replaced ..
 }
 
 // allKeys are the judge's private keys of the appliance's recipient entries.
-func (b *sourceBench) allKeys() []ageopen.Key {
+func (b *openBench) allKeys() []ageopen.Key {
 	var out []ageopen.Key
 	for _, public := range slices.Concat(b.recipientsHigh, b.recipientsLow) {
 		out = append(out, b.private[string(public)])
@@ -106,8 +147,8 @@ func (b *sourceBench) allKeys() []ageopen.Key {
 func openedPackages(t testing.TB, prog judge.Program) {
 	t.Helper()
 	for _, keys := range [][2]int{{1, 2}, {3, 2}} {
-		b := newSourceBench(t, prog)
-		b.recipientKeys(keys[0], keys[1])
+		b := newOpenBench(t, prog)
+		b.openableKeys(keys[0], keys[1])
 		label := fmt.Sprintf("opened, %d HIGH and %d LOW keys", keys[0], keys[1])
 		for _, route := range []string{high, low} {
 			p := b.sends(label+": "+route, route)
@@ -124,7 +165,7 @@ func openedPackages(t testing.TB, prog judge.Program) {
 // openedLargeContents opens packages whose content takes several chunks.
 func openedLargeContents(t testing.TB, prog judge.Program) {
 	t.Helper()
-	b := newSourceBench(t, prog)
+	b := newOpenBench(t, prog)
 	for _, route := range []string{high, low} {
 		label := "opened, a large content: " + route
 		p := b.holding(b.record(label, route), b.content(label, largeContent))
@@ -137,13 +178,13 @@ func openedLargeContents(t testing.TB, prog judge.Program) {
 // opens with the new keys and none of the replaced ones.
 func openedAfterNewKeys(t testing.TB, prog judge.Program) {
 	t.Helper()
-	b := newSourceBench(t, prog)
+	b := newOpenBench(t, prog)
 	for _, route := range []string{high, low} {
 		p := b.sends("opened, before the keys are replaced: "+route, route)
 		b.opens("opened, before the keys are replaced: "+route, b.sending(p), p)
 	}
 	replaced := b.allKeys()
-	b.recipientKeys(1, 2)
+	b.openableKeys(1, 2)
 	for _, route := range []string{high, low} {
 		label := "opened, every recipient key replaced: " + route
 		p := b.sends(label, route)
