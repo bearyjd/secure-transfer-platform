@@ -82,6 +82,82 @@ func TestSelfAT14(t *testing.T) {
 	)
 }
 
+// atBundles runs parts of AT-30's body against one HIGH-DROP started for them.
+func atBundles(parts ...func(*bundleBench)) func(testing.TB, judge.Program) {
+	return func(t testing.TB, prog judge.Program) {
+		b := startBundles(t, prog)
+		for _, p := range parts {
+			p(b)
+		}
+	}
+}
+
+func TestSelfAT29(t *testing.T) {
+	t.Parallel()
+	selfTestParts(t, at29, receiverFake,
+		partOf("others", atDrop(true, othersEndpoints),
+			fails("refuses-everything", "the start"),
+			fails("gateway-may-list", "the gateway: the list of receipts"),
+			fails("gateway-may-promote", "the gateway: a good bundle"),
+			fails("management-may-ingest", "management: a good package"),
+			fails("management-may-promote", "management: a good bundle"),
+			fails("promotion-may-ingest", "the promotion identity: a good package"),
+			fails("promotion-may-list", "the promotion identity: the list of receipts"),
+			fails("acts-then-forbids", "management: a good package", "a receipt nothing here accounts for")),
+		partOf("others-low", atDrop(false, othersEndpoints),
+			fails("gateway-may-list", "LOW-DROP: the gateway: the list of receipts")),
+		partOf("otherwise", atDrop(true, ownEndpointsOtherwise),
+			fails("any-method", "the gateway: another method"),
+			fails("ignores-query", "the gateway: a query"),
+			fails("trailing-slash", "the gateway: a trailing slash"),
+			fails("cleans-paths", "the gateway: a doubled slash in front"),
+			fails("redirects-cleaned", "the gateway: a doubled slash in front", "another status")),
+		partOf("receipts", atDrop(false, ownEndpointsOtherwise),
+			fails("head-as-get", "management: another method (HEAD", "want status 403"),
+			fails("loose-id", "management: the id in capitals")),
+		partOf("nobody", atDrop(true, pathsOfNobody),
+			fails("unknown-not-found", "a path of nobody", "another status"),
+			fails("answers-options", "the server's own options"),
+			fails("forbidden-discloses", "a path of nobody")),
+		partOf("before", atDrop(true, forbiddenBeforeChecks),
+			fails("checks-request-first", "another content type", "another status"),
+			fails("gateway-may-promote", "the gateway: another content type")),
+	)
+}
+
+func TestSelfAT30(t *testing.T) {
+	t.Parallel()
+	selfTestParts(t, at30, receiverFake,
+		partOf("eligible", atBundles(eligibleBundles),
+			fails("refuses-everything", "the start"),
+			fails("bundle-refuses-duplicate", "whose LOW receipt says DUPLICATE")),
+		partOf("packages", atBundles(packagesRefused),
+			fails("bundle-skips-package", "P1: a manifest with a changed signature"),
+			fails("bundle-one-code", "P1: a manifest with a changed signature", "BAD_SIGNATURE"),
+			fails("bundle-receipts-refused", "P1: a manifest with a changed signature",
+				"a receipt nothing here accounts for"),
+			fails("bundle-claims-refused", "then a good bundle under that id")),
+		partOf("receipts", atBundles(lowReceiptsRefused),
+			fails("bundle-skips-receipt", "P2: a receipt with a changed signature"),
+			fails("bundle-receipts-refused", "P2: a receipt with a changed signature",
+				"a receipt nothing here accounts for")),
+		partOf("promotions", atBundles(promotionsRefused),
+			fails("bundle-skips-promotion", "P3: a promotion with a changed signature")),
+		partOf("route", atBundles(bundlesThatDoNotBelong),
+			fails("bundle-any-route", "P4: a HIGH package"),
+			fails("bundle-any-destination", "P6: addressed to another appliance"),
+			fails("bundle-any-transfer", "P7: a receipt of another transfer"),
+			fails("bundle-any-digest", "P8: the receipt's manifest_digest")),
+		partOf("not-eligible", atBundles(bundlesNotEligible),
+			fails("bundle-quarantined-eligible", "P9: a quarantined LOW collection"),
+			fails("bundle-any-recipients", "a package with no HIGH recipient")),
+		partOf("two-faults", atBundles(bundlesWithTwoFaults),
+			fails("bundle-recipients-first", "no HIGH recipient, addressed to another appliance",
+				"BUNDLE_MISMATCH"),
+			fails("bundle-limit-first", "no HIGH recipient, over the limit", "NOT_ELIGIBLE")),
+	)
+}
+
 func TestSelfAT27(t *testing.T) {
 	t.Parallel()
 	selfTestParts(t, at27, receiverFake,

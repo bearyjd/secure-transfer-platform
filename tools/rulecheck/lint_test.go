@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -154,8 +155,9 @@ func TestP(t *testing.T) {
 }
 
 // Acceptance tests run the code under test as separate programs, so under
-// tests/acceptance/ they may use the network and the standard library's crypto.
-// No other folder may, and no other library of primitives is allowed anywhere.
+// tests/acceptance/ they may use the network and the standard library's crypto,
+// and filippo.io/age to decrypt packages (TestLintAcceptanceMayImportAge). No
+// other folder may, and no other library of primitives is allowed there.
 func TestLintAcceptanceExceptions(t *testing.T) {
 	// A test that dials and hashes, and also skips.
 	src := func(pkg string) string {
@@ -197,9 +199,56 @@ func TestP(t *testing.T) {
 	}
 	want := []string{skip("tests/acceptance/at_test.go"), skip("tests/acceptance/harness/h_test.go"),
 		"tests/acceptance/lib/lib.go:1: test-skip: a build constraint can leave this test file out of a test run; a test that cannot run must fail, not skip",
-		"tests/acceptance/lib/lib.go:8: crypto-outside-internal-crypto: import of filippo.io/age outside internal/crypto; use the wrappers in internal/crypto",
 		"tests/acceptance/lib/lib.go:9: crypto-outside-internal-crypto: import of golang.org/x/crypto/sha3 outside internal/crypto; use the wrappers in internal/crypto"}
 	want = append(append(want, outside("tests/acceptance-other/other_test.go")...), outside("tests/end-to-end/e_test.go")...)
+	slices.Sort(want)
+	slices.Sort(got)
+	wantLines(t, got, want)
+}
+
+// Under tests/acceptance/ the package filippo.io/age may be imported, to
+// decrypt packages with keys a test made. No package below it may, no other
+// library of primitives, and no other folder, however close its name.
+func TestLintAcceptanceMayImportAge(t *testing.T) {
+	// Left out of every build, so only the imports are read.
+	src := func(pkg string, imports ...string) string {
+		s := "//go:build never\n\npackage " + pkg + "\n\nimport (\n"
+		for _, path := range imports {
+			s += "\t_ \"" + path + "\"\n"
+		}
+		return s + ")\n"
+	}
+	got := lintLines(t, map[string]string{
+		"go.mod":                        goMod,
+		"p/p.go":                        "package p\n",
+		"tests/acceptance/open/open.go": src("open", "filippo.io/age"),
+		"tests/acceptance/more/more.go": src("more", "filippo.io/age/agessh", "filippo.io/age/armor",
+			"filippo.io/age/plugin", "filippo.io/edwards25519", "filippo.io/hpke",
+			"golang.org/x/crypto/chacha20poly1305"),
+		"tests/acceptance-other/o.go": src("other", "filippo.io/age"),
+		"tests/end-to-end/e.go":       src("endtoend", "filippo.io/age"),
+		"cmd/p/tests/acceptance/x.go": src("x", "filippo.io/age"),
+		"internal/cryptography/c.go":  src("cryptography", "filippo.io/age"),
+	})
+	crypto := func(file string, line int, path string) string {
+		return fmt.Sprintf("%s:%d: crypto-outside-internal-crypto: import of %s outside internal/crypto; "+
+			"use the wrappers in internal/crypto", file, line, path)
+	}
+	skip := func(file string) string {
+		return file + ":1: test-skip: a build constraint can leave this test file out of a test run; " +
+			"a test that cannot run must fail, not skip"
+	}
+	more := "tests/acceptance/more/more.go"
+	want := []string{
+		skip("tests/acceptance/open/open.go"), skip(more),
+		crypto(more, 6, "filippo.io/age/agessh"), crypto(more, 7, "filippo.io/age/armor"),
+		crypto(more, 8, "filippo.io/age/plugin"), crypto(more, 9, "filippo.io/edwards25519"),
+		crypto(more, 10, "filippo.io/hpke"), crypto(more, 11, "golang.org/x/crypto/chacha20poly1305"),
+		skip("tests/acceptance-other/o.go"), crypto("tests/acceptance-other/o.go", 6, "filippo.io/age"),
+		skip("tests/end-to-end/e.go"), crypto("tests/end-to-end/e.go", 6, "filippo.io/age"),
+		crypto("cmd/p/tests/acceptance/x.go", 6, "filippo.io/age"),
+		crypto("internal/cryptography/c.go", 6, "filippo.io/age"),
+	}
 	slices.Sort(want)
 	slices.Sort(got)
 	wantLines(t, got, want)
