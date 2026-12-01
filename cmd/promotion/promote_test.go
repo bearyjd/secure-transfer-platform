@@ -455,6 +455,12 @@ func TestOnlyTheExactAnswerAcknowledges(t *testing.T) {
 		{"another id", "NOT_ACKNOWLEDGED", 200, "application/json",
 			receivedBody(receiptstest.ID(9).String(), digest), nil},
 		{"another digest", "NOT_ACKNOWLEDGED", 200, "application/json", receivedBody(id, hexSum(e.receipt)), nil},
+		{"another result first, then the exact members", "NOT_ACKNOWLEDGED", 200, "application/json",
+			`{"result":"COLLECTED",` + strings.TrimPrefix(exact, "{"), nil},
+		{"the result twice", "NOT_ACKNOWLEDGED", 200, "application/json",
+			strings.TrimSuffix(exact, "}") + `,"result":"RECEIVED"}`, nil},
+		{"an added member", "NOT_ACKNOWLEDGED", 200, "application/json",
+			strings.TrimSuffix(exact, "}") + `,"more":"x"}`, nil},
 		{"too long", "NOT_ACKNOWLEDGED", 200, "application/json", exact + strings.Repeat(" ", maxAnswer), nil},
 	} {
 		if c.err != nil {
@@ -521,7 +527,29 @@ func TestAnAnswerThatCannotBeMarkedIsNotReported(t *testing.T) {
 	}
 }
 
+// The fault is a package this user may not read, so the test fails under a user
+// who may read every file.
 func TestAFaultWithOneEntryDoesNotKeepTheOthersFromTheirAttempt(t *testing.T) {
+	f := newFixture(t)
+	one, two := f.put(f.entry(1, shape{})), f.put(f.entry(2, shape{}))
+	unreadable := filepath.Join(f.flags["--outbox"], one.name, "package.pkg")
+	f.must(os.Chmod(unreadable, 0))
+	f.faults("the first entry cannot be read")
+	if said := f.stderr.String(); !strings.Contains(said, one.name) || !strings.Contains(said, "permission denied") {
+		t.Fatalf("the fault said is not that of the first entry: %s", said)
+	}
+	f.sent("the second all the same", two)
+	state := f.flags["--state"]
+	_, err := os.Lstat(filepath.Join(state, "acknowledged", two.id.String()))
+	f.must(err)
+	if _, err := os.Lstat(filepath.Join(state, "records", one.id.String()+".cose")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a record was made for an entry that was not read: %v", err)
+	}
+	f.must(os.Chmod(unreadable, 0o600))
+	f.expect("readable again", lines{acknowledged: []string{ack(one)}}, one)
+}
+
+func TestAHostFaultIsNeitherARefusalNorIneligible(t *testing.T) {
 	f := newFixture(t)
 	c := mustConfigure(t, f)
 	// A path too long for the system is a fault of the host, not of an entry.

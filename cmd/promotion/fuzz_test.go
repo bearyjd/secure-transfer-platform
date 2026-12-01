@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts/receiptstest"
@@ -37,6 +41,40 @@ func FuzzParseArguments(f *testing.F) {
 	})
 }
 
+// eachMemberOnce is the test's own reading of a body, apart from the program's:
+// one object of six strings, which are the three expected members, each once.
+func eachMemberOnce(body []byte, id, digest string) bool {
+	if !utf8.Valid(body) || !json.Valid(body) {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(body))
+	var tokens []json.Token
+	for {
+		token, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return false
+		}
+		tokens = append(tokens, token)
+	}
+	if len(tokens) != 8 || tokens[0] != json.Delim('{') || tokens[7] != json.Delim('}') {
+		return false
+	}
+	want := map[string]string{"result": "RECEIVED", "transfer_id": id, "package_digest": digest}
+	for pair := range slices.Chunk(tokens[1:7], 2) {
+		name, named := pair[0].(string)
+		value, text := pair[1].(string)
+		expected, wanted := want[name]
+		if !named || !text || !wanted || value != expected {
+			return false
+		}
+		delete(want, name)
+	}
+	return true
+}
+
 // Nothing but the exact answer for what was sent acknowledges it.
 func FuzzAcknowledges(f *testing.F) {
 	id := receiptstest.ID(1).String()
@@ -48,6 +86,8 @@ func FuzzAcknowledges(f *testing.F) {
 	f.Add(200, "application/json; charset=utf-8", "", []byte(exact))
 	f.Add(200, "application/json", "", []byte(exact+"{}"))
 	f.Add(200, "application/json", "", []byte(strings.Replace(exact, "}", `,"result":"RECEIVED"}`, 1)))
+	f.Add(200, "application/json", "", []byte(`{"result":"COLLECTED",`+strings.TrimPrefix(exact, "{")))
+	f.Add(200, "application/json", "", []byte(strings.Replace(exact, "}", `,"more":"x"}`, 1)))
 	f.Add(200, "application/json", "", []byte(strings.Replace(exact, `"result"`, `"Result"`, 1)))
 	f.Add(200, "application/json", "", []byte(`{"result":"RECEIVED"}`))
 	f.Add(200, "application/json", "", []byte(`[`+exact+`]`))
@@ -59,10 +99,8 @@ func FuzzAcknowledges(f *testing.F) {
 		if !acknowledges(status, header, body, id, digest) {
 			return
 		}
-		members, ok := stringObject(body)
-		if status != 200 || kind != "application/json" || encoding != "" || len(body) > maxAnswer || !ok ||
-			len(members) != 3 || members["result"] != "RECEIVED" || members["transfer_id"] != id ||
-			members["package_digest"] != digest {
+		if status != 200 || kind != "application/json" || encoding != "" || len(body) > maxAnswer ||
+			!eachMemberOnce(body, id, digest) {
 			t.Fatalf("%d %q %q %q acknowledged", status, kind, encoding, body)
 		}
 		if acknowledges(status, header, body, id, strings.Repeat("cd", 32)) ||
