@@ -17,16 +17,18 @@
 // # What a deployment has to provide
 //
 //   - route-high/ and route-low/ are two separate directories, for the adapter
-//     and for the device: neither name leads, by a link or a mount, to the other
-//     flow's directory or to its sent/ or rejected/. Submit refuses a route
-//     (FLOW_UNAVAILABLE) when it sees the other route's name lead to the flow
-//     directory of the route asked for, or to its sent/ or rejected/, and when
-//     the other route's name, or that sent/ or rejected/, is a link that cannot
-//     be followed, wherever it points. It looks when called, from the caller's
-//     own view: a mount only the device has, a change made later, or one
-//     directory that the file system shows as two is not seen. TransferStatus
-//     does not look: in a spool that breaks this, an entry it reads may be the
-//     other flow's.
+//     and for the device: no flow directory, sent/ or rejected/ of one leads, by
+//     a link or a mount, to one of the other's. Submit refuses a route
+//     (FLOW_UNAVAILABLE) when it sees any of those three names of the other route
+//     lead to the flow directory of the route asked for, or to its sent/ or
+//     rejected/, and when any of the six is a link that cannot be followed,
+//     wherever it points. For a LOW submission that includes its own sent/ or
+//     rejected/ being a link to one of the HIGH flow; the HIGH case of that is a
+//     fault, with nothing submitted. It looks when called, from the caller's own
+//     view: a mount only the device has, a change made later, a directory deeper
+//     than these, or one directory that the file system shows as two is not
+//     seen. TransferStatus does not look: in a spool that breaks this, an entry
+//     it reads may be the other flow's.
 //   - A flow directory takes packages written by one user and read by the
 //     device. A submitted file is created with mode 0640, less the process's
 //     umask, so the device needs to be that user or in the file's group.

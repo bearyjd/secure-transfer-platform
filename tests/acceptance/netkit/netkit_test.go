@@ -65,7 +65,7 @@ func TestAPinnedPairTalks(t *testing.T) {
 	}
 	if response.Status != 200 || response.Header.Get("Content-Type") != "text/x-echo" ||
 		!bytes.Equal(response.Body, body) {
-		t.Fatalf("%v", response)
+		t.Fatalf("%v", response.Describe())
 	}
 	requests := s.Requests(t)
 	if len(requests) != 1 {
@@ -80,7 +80,7 @@ func TestAPinnedPairTalks(t *testing.T) {
 	}
 	get, err := p.client(t, s).Do(t, "GET", "/v1/receipts", "", nil)
 	if err != nil || get.Status != 200 || len(get.Body) != 0 {
-		t.Fatalf("%v %v", get, err)
+		t.Fatalf("%v %v", get.Describe(), err)
 	}
 	if requests = s.Requests(t); len(requests) != 2 || requests[1].ContentLength != -1 {
 		t.Fatalf("a request without a body: %+v", requests)
@@ -111,7 +111,7 @@ func TestWhoIsRefused(t *testing.T) {
 		change(&c)
 		response, err := c.Do(t, "POST", "/", "a/b", []byte("body"))
 		if !errors.Is(err, netkit.ErrNoAnswer) {
-			t.Errorf("%s: %v, %v", name, response, err)
+			t.Errorf("%s: %v, %v", name, response.Describe(), err)
 		}
 	}
 	s.Silent(t, "no refused client reaches the handler")
@@ -151,7 +151,7 @@ func TestWhatAClientRefuses(t *testing.T) {
 	older := p.client(t, old)
 	older.OldTLS = true
 	if response, err := older.Do(t, "GET", "/", "", nil); err != nil || response.Status != 200 {
-		t.Errorf("a TLS 1.2 client at a TLS 1.2 server: %v %v", response, err)
+		t.Errorf("a TLS 1.2 client at a TLS 1.2 server: %v %v", response.Describe(), err)
 	}
 }
 
@@ -227,7 +227,7 @@ func TestPartOfABody(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-read
-	conn.Close()
+	conn.Disconnect()
 	requests := s.Requests(t)
 	if len(requests) != 1 || requests[0].Complete || string(requests[0].Body) != "01234" {
 		t.Fatalf("%+v", requests)
@@ -260,7 +260,7 @@ func TestABodyThatStops(t *testing.T) {
 	}
 	response, err := conn.Response()
 	if err != nil || response.Status != 400 {
-		t.Fatalf("%v %v", response, err)
+		t.Fatalf("%v %v", response.Describe(), err)
 	}
 }
 
@@ -280,10 +280,10 @@ func TestRedirectAndNoContent(t *testing.T) {
 	})
 	response, err := p.client(t, s).Do(t, "GET", "/", "", nil)
 	if err != nil || response.Status != 307 || response.Header.Get("Location") != "https://127.0.0.1:1/elsewhere" {
-		t.Fatalf("%v %v", response, err)
+		t.Fatalf("%v %v", response.Describe(), err)
 	}
 	response, err = p.client(t, s).Do(t, "GET", "/none", "", nil)
 	if err != nil || response.Status != 204 || len(response.Body) != 0 {
-		t.Fatalf("%v %v", response, err)
+		t.Fatalf("%v %v", response.Describe(), err)
 	}
 }
