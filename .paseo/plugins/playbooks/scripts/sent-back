@@ -23,12 +23,14 @@ sys.pycache_prefix = os.devnull
 _found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
 lib = importlib.util.module_from_spec(_found)
 _found.loader.exec_module(lib)
+metrics = lib.beside("metrics_lib")
 
 
 def step():
     attempt = int(lib.env("PLAYBOOK_ATTEMPT", re.compile(r"[1-9][0-9]{0,5}")))
     if attempt == 1:
         return lib.report("first", "the first pass: nothing was sent back", feedback="none")
+    metrics.event(lib, lib.checkout(), "rework")
     feedback = os.environ.get("PLAYBOOK_FEEDBACK") or "none given"
     lib.report("again", f"sent back, pass {attempt}", feedback=lib.cut(feedback, lib.FEEDBACK_ROOM))
 

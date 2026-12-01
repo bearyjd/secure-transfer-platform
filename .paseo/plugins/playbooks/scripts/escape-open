@@ -1,0 +1,51 @@
+#!/usr/bin/env -S python3 -I
+"""Step open of the escape_fix playbook: takes an escape into the record before
+anything is built, so that it is counted however the run ends.
+
+Inputs: task_id (the merged task whose code the defect is in), escape_id (a
+short name for the defect, the same in a later run for it) and found_level (L4,
+L5 or L6, docs/PROCESS.md section 10). Outcomes:
+
+  opened   the task is merged (a commit subject on a freshly fetched
+           origin/main starts "T-NNN: ") and the escape is recorded
+  refused  it is not: what is not merged has not escaped
+
+A fetch that fails gives no judgement.
+"""
+import importlib.util
+import os
+import pathlib
+import sys
+import tomllib
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+metrics = lib.beside("metrics_lib")
+escapes = lib.beside("escape_lib")
+
+
+def step():
+    root = lib.checkout()
+    task, escape_id, level = escapes.inputs(lib)
+    lib.git(root, "fetch", "--quiet", "origin", "main")
+    plan = lib.git(root, "show", f"refs/remotes/{escapes.BASE}:tasks/tasks.toml")
+    known = [t.get("id") for t in tomllib.loads(plan.decode("utf-8")).get("task", [])]
+    if task not in known:
+        return lib.report("refused", f"{task} is not a task of the plan on {escapes.BASE}")
+    log = lib.git(root, "log", "--format=%s", f"refs/remotes/{escapes.BASE}", "--").decode("utf-8", "replace")
+    # Split on newlines only: a subject cannot hold one.
+    if not any(s.startswith(f"{task}: ") for s in log.split("\n")):
+        return lib.report("refused", f"{task} is not merged: no commit subject on {escapes.BASE} starts "
+                          f"'{task}: '. A defect in work that is not merged has not escaped; fix it in the task")
+    metrics.escape(lib, root, task, escape_id, level, "none")
+    lib.report("opened", f"escape {escape_id} of {task}, found at {level}, is on record")
+
+
+if __name__ == "__main__":
+    lib.main(step)

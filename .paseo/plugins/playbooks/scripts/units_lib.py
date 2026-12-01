@@ -1,11 +1,12 @@
-"""Shared by the scripts of the spec_tests, units, quality, gate, task and
-harness playbooks. A module, not a step.
+"""Shared by the scripts of the spec_tests, units, quality, gate, task,
+escape_fix, metrics and harness playbooks. A module, not a step.
 
 Every script reads its inputs from PLAYBOOK_* variables and ends with one report
 line (docs/spikes/factory.md). A script exits 0 only when it prints a report;
 Refused, raised when no judgement can be made, ends it with status 1.
 """
 import collections
+import importlib.util
 import json
 import os
 import pathlib
@@ -137,6 +138,15 @@ def git(root, *args):
     return out.stdout
 
 
+def beside(name):
+    """A module of this folder, loaded by its path, as every script loads this
+    one."""
+    found = importlib.util.spec_from_file_location(name, pathlib.Path(__file__).resolve().parent / f"{name}.py")
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
 def checkout():
     """The root of the checkout the step runs in: the run's worktree."""
     return pathlib.Path(os.fsdecode(git(".", "rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve()
@@ -176,6 +186,31 @@ def shadowing(root):
     return f"make would read {' and '.join(found)} in place of the Makefile" if found else None
 
 
+def state_directory(root, variable, name):
+    """A private directory of this user outside the checkout, made if it is not
+    there: the one variable names, else $XDG_STATE_HOME/name, else
+    ~/.local/state/name."""
+    given = os.environ.get(variable)
+    if not given:
+        base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+        given = os.path.join(base, name)
+    directory = pathlib.Path(given)
+    if not directory.is_absolute():
+        raise Refused(f"the state directory {given!r} is not an absolute path")
+    # Checked before anything is created: nothing is made in the checkout.
+    if directory.resolve().is_relative_to(root):
+        raise Refused(f"the state directory {given!r} is inside the checkout")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private(directory, given)
+    return directory
+
+
+def private(directory, given):
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise Refused(f"the state directory {given!r} is not a private directory of this user")
+
+
 class Attempts:
     """How often each unit has been handed to the implementer in this run.
 
@@ -194,20 +229,7 @@ class Attempts:
         run_id = env("PLAYBOOK_RUN_ID", NAME)
         step = env("PLAYBOOK_STEP_ID", NAME)
         self.attempt = int(env("PLAYBOOK_ATTEMPT", re.compile(r"[1-9][0-9]{0,5}")))
-        given = os.environ.get("STP_UNITS_STATE_DIR")
-        if not given:
-            base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-            given = os.path.join(base, "stp-units")
-        directory = pathlib.Path(given)
-        if not directory.is_absolute():
-            raise Refused(f"the state directory {given!r} is not an absolute path")
-        # Checked before anything is created: nothing is made in the checkout.
-        if directory.resolve().is_relative_to(root):
-            raise Refused(f"the state directory {given!r} is inside the checkout")
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise Refused(f"the state directory {given!r} is not a private directory of this user")
+        directory = state_directory(root, "STP_UNITS_STATE_DIR", "stp-units")
         self.file = directory / f"{run_id}--{step}.json"
         if not self.file.is_symlink() and not self.file.exists():
             if self.attempt != 1:
@@ -260,17 +282,20 @@ def make_env():
     return {k: v for k, v in os.environ.items() if k not in MAKE_VARIABLES}
 
 
-def stream(args, cwd):
+def stream(args, cwd, watch=None):
     """Run a command that judges the change, with make's variables taken out of
     its environment. Its output is shown in the step's log, indented so that no
     line of it reads as a report. Returns the status and the last lines that
-    are not empty, standard error among them."""
+    are not empty, standard error among them. watch, if given, is called with
+    every line."""
     tail = collections.deque(maxlen=20)
     with subprocess.Popen(args, cwd=cwd, env=make_env(), stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as child:
         for raw in child.stdout:
             line = raw.decode("utf-8", errors="replace").rstrip("\n")
             print("  | " + line, flush=True)
+            if watch:
+                watch(line)
             if line:
                 tail.append(line)
     return child.returncode, list(tail)
@@ -303,9 +328,10 @@ def compiled(root, judge):
     return sorted(found)
 
 
-def tampered(root, task, spec_commit, judge=JUDGE):
+def tampered(root, task, spec_commit, judge=JUDGE, unit_spec=True):
     """Why the change can no longer be judged by what its tests author committed
-    and by the files under judge, or None."""
+    and by the files under judge, or None. unit_spec: the tests author's commit
+    must add the task's unit spec; a regression test of escape_fix has none."""
     now = head(root)
     if run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", spec_commit, now],
            root).returncode != 0:
@@ -318,8 +344,10 @@ def tampered(root, task, spec_commit, judge=JUDGE):
         return f"compiled Python files among what judges the loop, to be deleted: {', '.join(caches)}"
     request = REQUEST.format(task)
     authored = [p for _, p in changed(root, fork_point(root, spec_commit), spec_commit) if p != request]
-    if UNIT_SPEC.format(task) not in authored:
+    if unit_spec and UNIT_SPEC.format(task) not in authored:
         return f"the tests author's commit does not add {UNIT_SPEC.format(task)}"
+    if not authored:
+        return f"the tests author's commit {spec_commit} adds nothing"
     guarded = [*authored, *judge]
     different = names(git(root, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
                           spec_commit, now, "--", *guarded))

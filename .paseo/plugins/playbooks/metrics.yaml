@@ -1,0 +1,28 @@
+# T-241: the after-task of task and escape_fix. It runs when the run has ended,
+# completed or failed, and cannot change how it ended. A canceled run starts no
+# after-task, so none is recorded for it. What is recorded, and where, is at the
+# top of scripts/metrics_lib.py; the choices are provisional
+# (docs/requests/T-241.md).
+title: Record what a run saw
+description: >-
+  A script writes one record of the run: attempts, tests seen to pass only
+  sometimes, the mutation score and escapes. It goes to a private directory
+  outside the checkout. Nothing decides a verdict by it.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+  workflow: { type: enum, values: [task, escape_fix], required: true, description: "The playbook that ran" }
+  run_status: { type: string, required: true, description: "How the run ended: completed or failed" }
+  pr_url: { type: string, default: "", description: "The pull request the run opened, if it opened one" }
+
+steps:
+  - id: record
+    script: { run: metrics }
+    inputs: [task_id, workflow, run_status, pr_url]
+    outcomes: [no_record, recorded]
+    on:
+      no_record: fail
+      recorded: complete
+    timeout: 5m

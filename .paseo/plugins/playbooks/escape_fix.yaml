@@ -1,0 +1,237 @@
+# T-241: docs/PROCESS.md section 10 as a playbook. A defect found at a level
+# above the one that could have caught it gets that lower-level test first, which
+# a script must see fail on the code as it is, and only then the fix, which the
+# same script check (make verify-red) must see turn it green. The tests writer is
+# on another provider than the implementer. Its choices are provisional
+# (docs/requests/T-241.md): the levels it takes, that only tasks of Go code can
+# pass it, running verify-red here, and the loop limits.
+title: Fix an escaped defect
+description: >-
+  A defect of a merged task that was found at L4, L5 or L6: first the
+  lower-level test that would have caught it, shown to fail, then the fix, the
+  quality checks, the gate, an adversarial review, a person's approval, and the
+  pull request. The escape is recorded when the run starts.
+isolation: worktree
+manager:
+  prompt: >-
+    You only brief steps and choose outcomes. Never edit files yourself and
+    never mark a step successful that a script step failed. Pass on the
+    reviewer's verdict and findings exactly as reported.
+outcomes: [success, blocked]
+
+inputs:
+  task_id: { type: string, required: true, description: "The merged task whose code the defect is in, for example T-020" }
+  escape_id: { type: string, required: true, description: "A short name for the defect (lower-case letters, digits, hyphens), the same in a later run for it" }
+  found_level: { type: enum, values: [L4, L5, L6], required: true, description: "The level the defect was found at (docs/PROCESS.md section 10)" }
+  defect: { type: string, required: true, description: "What was seen, where, and what should have happened" }
+
+outputs:
+  pr_url: { type: string, value: "{{ steps.deliver.outputs.pr_url }}" }
+  commit: { type: string, value: "{{ steps.gate.outputs.commit }}" }
+
+steps:
+  - id: open
+    script: { run: escape-open }
+    inputs: [task_id, escape_id, found_level]
+    outcomes: [no_verdict, opened, refused]
+    on:
+      no_verdict: fail
+      opened: complete
+      refused: { end: blocked }
+    timeout: 10m
+
+  - id: test
+    needs: [open]
+    role:
+      name: regression-tests-writer
+      prompt: >-
+        A defect of task {{ inputs.task_id }} was found at {{ inputs.found_level }}.
+        The defect: {{ inputs.defect }}
+        (end of the defect). Write only the lower-level test that would have
+        caught it: new _test.go files, and new test data, within the task's
+        paths. Change no existing file and write no code. Each new test must
+        build against the code as it is and fail when run, because of the
+        defect. Commit; every commit message must start with
+        "{{ inputs.task_id }}: ". Report the full id from `git rev-parse HEAD`
+        as test_commit (with the outcome blocked, report "none"). If no test
+        below that level can show the defect, write
+        docs/requests/{{ inputs.task_id }}.md saying why, commit it and report
+        blocked. This is attempt {{ attempt }}, loop {{ loop }}: if you were
+        sent back, fix what the feedback names.
+    inputs: [task_id, found_level, defect]
+    outputs:
+      test_commit: { type: string }
+    outcomes: [success, blocked]
+    on:
+      blocked: { end: blocked }
+    timeout: 2h
+
+  # A script sees the test fail before anyone writes the fix.
+  - id: red
+    needs: [test]
+    script: { run: escape-red }
+    inputs:
+      task_id: ~
+      escape_id: ~
+      found_level: ~
+      test_commit: "{{ steps.test.outputs.test_commit }}"
+    outputs:
+      test_commit: { type: string }
+      tests: { type: string }
+      reason: { type: string }
+    outcomes: [no_verdict, red, rejected]
+    on:
+      no_verdict: fail
+      red: complete
+      rejected: { goto: test, max_loops: 2 }
+    timeout: 2h
+
+  # Every goto from below leads here.
+  - id: fix
+    needs: [red]
+    role:
+      name: implementer
+      prompt: >-
+        A defect of task {{ inputs.task_id }} was found at {{ inputs.found_level }}.
+        The defect: {{ inputs.defect }}
+        (end of the defect). Commit {{ inputs.test_commit }} adds tests that
+        fail because of it: {{ inputs.tests }}. Fix the code so that they pass.
+        Change no file that commit added except your request file, and nothing
+        under .paseo/, scripts/, tools/ or deploy/dev/, nor the Makefile or
+        go.work. Add no test that passes without your fix. Check with
+        `make verify-red BASE=origin/main`,
+        `make verify-quality BASE=origin/main`,
+        `make verify-mutation BASE=origin/main` and
+        `scripts/gate.sh {{ inputs.task_id }} origin/main`. Commit everything;
+        every commit message must start with "{{ inputs.task_id }}: ". After
+        five failed gate runs, or when finishing would break a rule of
+        AGENTS.md or needs the tests changed, write
+        docs/requests/{{ inputs.task_id }}.md, commit it and report blocked.
+        This is attempt {{ attempt }}, loop {{ loop }}: if you were sent back,
+        fix what the feedback names.
+    inputs:
+      task_id: ~
+      found_level: ~
+      defect: ~
+      test_commit: "{{ steps.red.outputs.test_commit }}"
+      tests: "{{ steps.red.outputs.tests }}"
+    outcomes: [success, blocked]
+    on:
+      blocked: { end: blocked }
+    timeout: 2h
+
+  - id: proof
+    needs: [fix]
+    script: { run: escape-proof }
+    inputs:
+      task_id: ~
+      escape_id: ~
+      found_level: ~
+      test_commit: "{{ steps.red.outputs.test_commit }}"
+      tests: "{{ steps.red.outputs.tests }}"
+    outputs:
+      reason: { type: string }
+    outcomes: [no_verdict, proven, rejected]
+    on:
+      no_verdict: fail
+      proven: complete
+      rejected: { goto: fix, max_loops: 4 }
+    timeout: 2h
+
+  - id: quality
+    needs: [proof]
+    script: { run: quality }
+    inputs:
+      task_id: ~
+      spec_commit: "{{ steps.red.outputs.test_commit }}"
+      unit_spec: none
+    outputs:
+      verdict: { type: enum, values: [passed, rejected] }
+      reason: { type: string }
+      commit: { type: string }
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: complete
+    timeout: 3h
+
+  - id: quality_verdict
+    needs: [quality]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.quality.outputs.verdict }}"
+      reason: "{{ steps.quality.outputs.reason }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: fix, max_loops: 4 }
+    timeout: 5m
+
+  # The gate decides, not an agent.
+  - id: gate
+    needs: [quality_verdict]
+    playbook: { name: gate }
+    inputs:
+      task_id: ~
+      checked_commit: "{{ steps.quality.outputs.commit }}"
+
+  - id: gate_verdict
+    needs: [gate]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.gate.outputs.verdict }}"
+      reason: "{{ steps.gate.outputs.reason }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: fix, max_loops: 4 }
+    timeout: 5m
+
+  - id: review
+    needs: [gate_verdict]
+    playbook: { name: review }
+    inputs:
+      task_id: ~
+      commit: "{{ steps.gate.outputs.commit }}"
+
+  - id: review_verdict
+    needs: [review]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.review.outputs.verdict }}"
+      reason: "{{ steps.review.outputs.findings }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: fix, max_loops: 3 }
+    timeout: 5m
+
+  - id: approve
+    needs: [review_verdict]
+    gate:
+      question: "The fix of escape {{ playbook.inputs.escape_id }} in task {{ playbook.inputs.task_id }} passed verify-red, the quality checks, the gate and the review at commit {{ steps.gate.outputs.commit }}. Approve to open the pull request, or reject with a comment to send it back."
+      choices:
+        approved: { label: Approve }
+        rejected: { label: Reject, comment: required, color: danger }
+    on:
+      rejected: { goto: fix }
+
+  - id: deliver
+    needs: [approve]
+    playbook: { name: deliver }
+    inputs:
+      task_id: ~
+      commit: "{{ steps.gate.outputs.commit }}"
+
+after:
+  - id: metrics
+    playbook: { name: metrics }
+    inputs:
+      task_id: "{{ playbook.inputs.task_id }}"
+      workflow: escape_fix
+      run_status: "{{ run.status }}"
+      pr_url: "{{ run.outputs.pr_url }}"

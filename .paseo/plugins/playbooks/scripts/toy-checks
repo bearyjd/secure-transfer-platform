@@ -1,6 +1,6 @@
 #!/usr/bin/env -S python3 -I
 """Toy (T-200's toy task): plays the steps of the toy_quality, toy_gate,
-toy_review and toy_deliver playbooks, with the outcomes and outputs of the real
+toy_review, toy_deliver and toy_metrics playbooks, with the outcomes and outputs of the real
 ones. Input verdicts: a comma-separated list; attempt N takes the Nth, and the
 last one repeats. It reads and writes no file of the checkout.
 """
@@ -41,6 +41,8 @@ def step():
     if name == "read":
         word, said = nth(("approved", "changes_requested"))
         return lib.report("success", said, verdict=word, findings=said)
+    if name == "record":
+        return lib.report("recorded", "toy: nothing is recorded")
     if name == "unchanged":
         return lib.report("unchanged", "toy: nothing to compare")
     if name == "open_pr":

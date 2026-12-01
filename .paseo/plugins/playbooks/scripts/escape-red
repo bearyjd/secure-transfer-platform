@@ -1,0 +1,132 @@
+#!/usr/bin/env -S python3 -I
+"""Step red of the escape_fix playbook: is the lower-level test there, before
+any fix, and does it fail on the code as it is?
+
+Inputs: task_id, escape_id, found_level, test_commit (the id the tests writer
+reported). Outcomes:
+
+  red       test_commit is HEAD, everything since the branch left origin/main
+            only adds test files and test data within the task's paths (and the
+            task's request), and make verify-red says that every added test ran
+            on base and failed there. The outputs test_commit and tests
+            ("directory:name" of each, comma-separated) go on to the proof.
+  rejected  it is not; the reason goes back to the tests writer
+
+Nothing but the tests differs from base, so make verify-red as a whole fails
+here: its branch side wants the tests to pass. A test that passes on that side
+and fails on base did two things with the same code, and is recorded as seen to
+pass only sometimes. A test that does not build on base shows nothing of the
+defect and is rejected. Without a verdict of make verify-red on both of its
+sides there is no judgement.
+"""
+import importlib.util
+import os
+import pathlib
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+metrics = lib.beside("metrics_lib")
+escapes = lib.beside("escape_lib")
+
+
+class Rejected(Exception):
+    pass
+
+
+def left(root):
+    """What is not committed; an ignored file counts if go could build it."""
+    return [e for e in lib.uncommitted(root, ["."])
+            if "__pycache__/" not in e and (not e.startswith("!! ") or e.endswith((".go", "/")))]
+
+
+def shape(root, task, test_commit):
+    """Raises Rejected unless test_commit is a commit that only adds tests."""
+    if test_commit != lib.head(root):
+        raise Rejected(f"test_commit {test_commit} is not HEAD; report the full id of your last commit")
+    dirty = left(root)
+    if dirty:
+        raise Rejected(f"uncommitted changes: {', '.join(dirty)}")
+    fork = lib.fork_point(root, test_commit)
+    wrong = escapes.misnamed(lib, root, task, fork, test_commit)
+    if wrong:
+        raise Rejected(wrong)
+    request = lib.REQUEST.format(task)
+    tests = 0
+    for status, path in lib.changed(root, fork, test_commit):
+        if path == request and status in ("A", "M"):
+            continue
+        if status == "A" and (path.endswith("_test.go") or "/testdata/" in "/" + path):
+            tests += path.endswith("_test.go")
+            continue
+        raise Rejected(f"{path}: before the fix, only new test files and test data are added")
+    if not tests:
+        raise Rejected("no new _test.go file is added")
+    allowed = lib.run([sys.executable, "-I", "tools/plan.py", "changes", task, fork], root)
+    if allowed.returncode != 0:
+        said = allowed.stderr.decode("utf-8", "replace")
+        if not said or not all(line.startswith("plan: ") for line in said.splitlines()):
+            # The check itself failed: nothing the tests writer can fix.
+            raise lib.Refused(f"tools/plan.py changes failed: {said.strip().rsplit(chr(10), 1)[-1]}")
+        raise Rejected(said)
+
+
+def red(root, test_commit):
+    """The tests that are red, as the tests output lists them, and those seen to
+    pass only sometimes. Raises Rejected, with these, if they are not all red."""
+    status, tail, seen = escapes.verify_red(lib, metrics, root)
+    flaky = [metrics.named("escape-red", *t) for t in seen.passed_on_branch if t in seen.failed_on_base]
+    said = " / ".join(tail)[-1700:]
+    if not seen.branch_judged or (seen.each_fails is None and seen.base_refused is None):
+        raise lib.Refused(f"make verify-red gave no verdict on both sides (status {status}): {said}")
+    why = None
+    tests = [escapes.key(t) for t in seen.failed_on_base]
+    if seen.each_fails is None:
+        why = f"{seen.base_refused}: {said}"
+    elif seen.passed_on_branch:
+        passed = ", ".join(escapes.key(t) for t in seen.passed_on_branch)
+        why = f"nothing but tests differs from base, and these pass: {passed}"
+    elif seen.each_fails < 1 or len(tests) != seen.each_fails:
+        why = (f"{len(tests)} of {seen.each_fails} added test(s) ran on base and failed there; a test that does "
+               f"not build on base shows nothing of the defect: {said}")
+    elif len(tests) > escapes.MAX_TESTS or len(",".join(tests)) > escapes.TESTS_ROOM:
+        why = f"{len(tests)} tests are more than one regression commit may add"
+    elif not all(escapes.TEST.fullmatch(t) for t in tests):
+        why = f"a test or directory name that cannot be handed on: {', '.join(tests)}"
+    if lib.head(root) != test_commit or left(root):
+        why = "the checkout changed while make verify-red ran"
+    if why:
+        raise Rejected(why, flaky)
+    return tests, flaky
+
+
+def step():
+    root = lib.checkout()
+    task, escape_id, level = escapes.inputs(lib)
+    given = os.environ.get("PLAYBOOK_INPUT_TEST_COMMIT", "")
+    lib.git(root, "fetch", "--quiet", "origin", "main")
+    try:
+        if not lib.COMMIT_ID.fullmatch(given):
+            raise Rejected("test_commit must be the full commit id, as git rev-parse HEAD prints it")
+        shape(root, task, given)
+        tests, flaky = red(root, given)
+    except Rejected as e:
+        reason = lib.cut(lib.one_line(str(e.args[0]), None), lib.REASON_ROOM)
+        metrics.event(lib, root, "red", outcome="rejected", flaky=e.args[1] if len(e.args) > 1 else [])
+        return lib.report("rejected", reason, summary_room=lib.ROUTE_ROOM, test_commit="none", tests="none",
+                          reason=reason)
+    # Recorded first: no verdict is given that could not be counted.
+    metrics.event(lib, root, "red", outcome="red", flaky=flaky)
+    metrics.escape(lib, root, task, escape_id, level, "red")
+    said = f"{len(tests)} added test(s) fail on base at {given[:12]}"
+    lib.report("red", said, test_commit=given, tests=",".join(tests), reason=said)
+
+
+if __name__ == "__main__":
+    lib.main(step)

@@ -30,6 +30,9 @@
 // T-240: runs canary itself, in its own worktree, with its real scripts, on a
 // stand-in for main whose gate is a stand-in.
 //
+// T-241: runs task and escape_fix with their real scripts, as above, and reads
+// the record their metrics after-task leaves.
+//
 // No polling and no sleeps: each wait resolves on the RunStore's own change
 // notifications, and a hang is caught by the runner's test timeout.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -48,7 +51,7 @@ type Loaded = { id: string; hidden: boolean; errors: string[]; playbook?: Playbo
 type Step = { status: string; attempts: Array<{ report?: { outcome: string } | null }>; outputs?: Record<string, unknown> };
 type Entry = { seq: number; type: string; stepId: string | null; detail: string };
 type Gate = { id: string; status: string; kind?: string };
-type Run = { id: string; status: string; failure?: string | null; steps: Record<string, Step>; gates: Gate[]; history: Entry[] };
+type Run = { id: string; status: string; failure?: string | null; steps: Record<string, Step>; gates: Gate[]; history: Entry[]; after?: Record<string, { status: string }> };
 type Store = { init(): Promise<void>; get(id: string): Run | undefined; onChange(listener: (before: Run, after: Run) => void): void };
 
 let loadPlaybooks: (dir: string) => Promise<{ entries: Loaded[] }>;
@@ -74,7 +77,7 @@ beforeAll(async () => {
   ({ RunStore } = await import(path.join(checkout, "server/store.ts")));
   scratch = await mkdtemp(path.join(tmpdir(), "t212-"));
   // The scripts' records, outside the checkout.
-  for (const [name, variable] of [["spike", "SPIKE_STATE_DIR"], ["units", "STP_UNITS_STATE_DIR"]]) {
+  for (const [name, variable] of [["spike", "SPIKE_STATE_DIR"], ["units", "STP_UNITS_STATE_DIR"], ["metrics", "STP_METRICS_STATE_DIR"]]) {
     process.env[variable] = path.join(scratch, name);
     await mkdir(process.env[variable]!, { mode: 0o700 });
   }
@@ -120,7 +123,9 @@ async function run(id: string, inputs: Record<string, unknown> = {}, given?: { p
     new Promise<Run>((resolve) => {
       wake = () => {
         const now = store.get(started.id);
-        if (now && (["completed", "failed", "canceled"].includes(now.status) || now.gates.some((g) => g.status === "pending" && g.id !== after))) resolve(now);
+        // An ended run is settled once its after-tasks are: they run on in the same checkout.
+        const over = now && ["completed", "failed", "canceled"].includes(now.status) && Object.values(now.after ?? {}).every((a) => !["pending", "running"].includes(a.status));
+        if (now && (over || now.gates.some((g) => g.status === "pending" && g.id !== after))) resolve(now);
       };
       wake();
     });
@@ -173,7 +178,8 @@ describe("loading", () => {
   it("loads every playbook of the repository without errors", () => {
     expect(entries.size).toBeGreaterThanOrEqual(12);
     expect(Object.fromEntries([...entries].filter(([, e]) => e.errors.length).map(([id, e]) => [id, e.errors]))).toEqual({});
-    for (const id of ["harness", "spec_tests", "units", "quality", "gate", "review", "deliver", "toy_spec_tests", "toy_units", "toy_spec_units", "toy_quality", "toy_gate", "toy_review", "toy_deliver", "toy_task"]) expect(entries.get(id)?.hidden, id).toBe(true);
+    for (const id of ["harness", "spec_tests", "units", "quality", "gate", "review", "deliver", "toy_spec_tests", "toy_units", "toy_spec_units", "toy_quality", "toy_gate", "toy_review", "toy_deliver", "toy_task", "metrics", "toy_metrics"]) expect(entries.get(id)?.hidden, id).toBe(true);
+    expect(entries.get("escape_fix")?.hidden).toBe(false);
     expect(entries.get("task")?.hidden).toBe(false);
     expect(entries.get("factory")?.hidden).toBe(false);
     expect(entries.get("milestone")?.hidden).toBe(true);
@@ -278,6 +284,8 @@ describe("the composed task playbook", () => {
       "units.deps", "units.pick", "units.implement", "units.request",
       "sent_back", "rework", "quality.check", "quality_verdict", "gate.run", "gate_verdict", "review.read", "review_verdict", "approve",
       "deliver.unchanged", "deliver.open_pr",
+      // T-241: the after-task, outside the main graph.
+      "metrics.record",
     ]);
     expect(task().outcomes).toEqual(["success", "blocked"]);
     // Only these ask an agent; every verdict on the code but the review is a script's.
@@ -455,6 +463,8 @@ def write(name, text):
 step = os.environ["PLAYBOOK_STEP_ID"].rpartition(".")[2]
 handed = {k[15:].lower(): v for k, v in os.environ.items() if k.startswith("PLAYBOOK_INPUT_")}
 record = {"step": step, "inputs": handed}
+if step in ("test", "fix"):
+    record["feedback"] = os.environ.get("PLAYBOOK_FEEDBACK", "")
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps(record) + "\\n")
 outputs = {}
@@ -467,6 +477,27 @@ if step == "read":
 if step == "open_pr":
     outputs = {"pr_url": "stub:no-pull-request"}
     print(json.dumps({"outcome": "success", "summary": "stub open_pr", "outputs": outputs}))
+    raise SystemExit
+if step in ("test", "fix"):
+    how = os.environ.get("STUB_" + step.upper(), "")
+    if how == "blocked":
+        none = {"test_commit": "none"} if step == "test" else {}
+        print(json.dumps({"outcome": "blocked", "summary": "stub " + step, "outputs": none}))
+        raise SystemExit
+    first = os.environ["PLAYBOOK_ATTEMPT"] == "1"
+    if step == "test":
+        # "passes-first": the first test written does not fail on base.
+        write("internal/a/escape_test.go", "package a\\n" + ("// PASSES\\n" if how == "passes-first" and first else ""))
+    elif how != "nothing" and not (how == "nothing-first" and first):
+        # STUB_BUILDS puts its marker into the first fix only.
+        code = pathlib.Path("internal/a/a.go")
+        kept = "".join(l for l in code.read_text().splitlines(True) if "BAD" not in l)
+        marker = os.environ.get("STUB_BUILDS", "") if first else ""
+        code.write_text(kept + "// FIXED\\n" + (f"// {marker}\\n" if marker else ""))
+    git("add", "-A")
+    git("commit", "-q", "--allow-empty", "-m", "T-020: stub " + step)
+    outputs = {"test_commit": git("rev-parse", "HEAD")} if step == "test" else {}
+    print(json.dumps({"outcome": "success", "summary": "stub " + step, "outputs": outputs}))
     raise SystemExit
 if step == "rework":
     how = os.environ.get("STUB_REWORK", "fix")
@@ -514,11 +545,27 @@ if "next-unit" in sys.argv:
     built = pathlib.Path("internal/a/a.go").read_text()
     left = [u for u in ("internal/a:Parse", "internal/a:Store.Put") if "built " + u not in built]
     print(json.dumps({"outcome": "item" if left else "empty", "summary": "s", "outputs": {"item": (left + ["none"])[0]}}))
+if "verify-red" in sys.argv:
+    red = not pathlib.Path("internal/a/escape_test.go").read_text().count("PASSES")
+    fixed = "FIXED" in pathlib.Path("internal/a/a.go").read_text()
+    print("verify-red: branch: internal/a: TestEscape passes" if fixed or not red else "verify-red: branch: 1 finding(s)")
+    if fixed or not red:
+        print("verify-red: branch: 1 added test(s), each passes")
+    if red:
+        print("verify-red: base: internal/a: TestEscape fails")
+        print("verify-red: base: 1 added test(s), each fails")
+    else:
+        print("verify-red: base: 1 finding(s)")
+    passed = red and fixed
+    print("verify-red: PASS" if passed else "verify-red: FAIL")
+    sys.exit(0 if passed else 2)
 for target, marker in (("verify-quality", "BADQ"), ("verify-mutation", "BADM")):
     if target in sys.argv:
         failed = marker in pathlib.Path("internal/a/a.go").read_text()
         if failed and os.environ.get("STUB_NOISY"):
             print("\\n".join([os.environ["STUB_NOISY"]] * 20))
+        if target == "verify-mutation":
+            print(f"verify-mutation: {1 if failed else 9} of 10 mutant(s) are killed (stub)")
         print(f"{target}: {'FAIL ' + marker if failed else 'PASS'}")
         sys.exit(2 if failed else 0)
 `;
@@ -595,7 +642,8 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
   /** The real playbook, each role step turned into the stub script with the same inputs, outputs and routes. */
   function stubbed(id: string): Playbook {
     const playbook = structuredClone(entries.get(id)!.playbook!);
-    const toy = entries.get(`toy_${id}`)!.playbook!;
+    // escape_fix has no toy of its own: it takes the toy task's manager and isolation.
+    const toy = (entries.get(`toy_${id}`) ?? entries.get("toy_task"))!.playbook!;
     playbook.manager = toy.manager;
     playbook.managerMode = toy.managerMode;
     // The throwaway repository is the run's checkout: no worktree of its own.
@@ -611,7 +659,7 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
   const real = (id: string, inputs: Record<string, unknown>) => run(id, inputs, { playbook: stubbed(id), dir });
 
   /** What the stubs were handed since the last call. */
-  async function handed(): Promise<Array<{ step: string; inputs: Record<string, string> }>> {
+  async function handed(): Promise<Array<{ step: string; inputs: Record<string, string>; feedback?: string }>> {
     const lines = (await readFile(log, "utf8")).trim().split("\n");
     await rm(log);
     return lines.map((line) => JSON.parse(line));
@@ -857,6 +905,251 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
     });
   });
 
+  /** The records the metrics after-task has written of this run. */
+  async function recordsOf(r: Run): Promise<Array<Record<string, any>>> {
+    const text = await readFile(path.join(process.env.STP_METRICS_STATE_DIR!, "records.jsonl"), "utf8");
+    return text.trim().split("\n").map((line) => JSON.parse(line)).filter((record) => record.run === r.id);
+  }
+
+  describe("what a run of task records", () => {
+    let start = "";
+
+    beforeAll(() => {
+      start = git("rev-parse", "refs/remotes/origin/main");
+    });
+
+    async function task(stubs: Record<string, string> = {}): Promise<Run> {
+      git("reset", "-q", "--hard", start);
+      git("clean", "-qfdx", "--exclude=.paseo");
+      await rm(log, { force: true });
+      for (const name of ["STUB_WEAKENS_AT", "STUB_BUILDS", "STUB_REWORK", "STUB_REVIEW", "STUB_WRITE", "STUB_NOISY"]) delete process.env[name];
+      Object.assign(process.env, stubs);
+      return real("task", { task_id: "T-020" });
+    }
+
+    it("records a run that opened a pull request: its attempts and its mutation score", async () => {
+      const asked = await task({ STUB_BUILDS: "BADG", STUB_REVIEW: "changes_requested,approved" });
+      const r = await decide(asked, "approved");
+      expect([r.status, r.after?.metrics?.status, outcome(r, "metrics.record")]).toEqual(["completed", "completed", "recorded"]);
+      const records = await recordsOf(r);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        task: "T-020",
+        workflow: "task",
+        run_status: "completed",
+        pull_request: true,
+        attempts: {
+          spec_checks: 1,
+          units: { "internal/a:Parse": 1, "internal/a:Store.Put": 1 },
+          unit_attempts: 2,
+          rework: 2,
+          quality_runs: 3,
+          gate_runs: 3,
+          review_runs: 2,
+        },
+        // The stand-in gate reaches no repeat step: nothing looked for a flake.
+        flakes: { count: null, tests: [] },
+        mutation: { killed: 9, total: 10, percent: 90 },
+        escapes: { this_run: [], on_record_for_task: expect.any(Number) },
+      });
+    });
+
+    it("records a run that ended blocked, without a pull request", async () => {
+      const r = await task({ STUB_WRITE: "blocked" });
+      expect([r.status, r.after?.metrics?.status]).toEqual(["completed", "completed"]);
+      expect(await recordsOf(r)).toMatchObject([{ run_status: "completed", pull_request: false, mutation: null, attempts: { spec_checks: 0, gate_runs: 0 } }]);
+    });
+
+    it("records a run that failed, and leaves it failed", async () => {
+      const asked = await task({ STUB_BUILDS: "BADG", STUB_REWORK: "nothing" });
+      const r = await decide(asked, "rejected");
+      expect([r.status, r.after?.metrics?.status]).toEqual(["failed", "completed"]);
+      expect(await recordsOf(r)).toMatchObject([{ run_status: "failed", pull_request: false, attempts: { gate_runs: 5, rework: 4 } }]);
+    });
+
+    it("does not change how a run ended when the record cannot be written", async () => {
+      const asked = await task();
+      // Broken only once every judging step has recorded: the approval is open.
+      const records = path.join(process.env.STP_METRICS_STATE_DIR!, "records.jsonl");
+      const kept = await readFile(records, "utf8");
+      await rm(records);
+      await mkdir(records);
+      try {
+        const r = await decide(asked, "approved");
+        expect([r.status, r.after?.metrics?.status, outcome(r, "metrics.record")]).toEqual(["completed", "failed", "failure"]);
+      } finally {
+        await rm(records, { recursive: true });
+        await writeFile(records, kept, { mode: 0o600 });
+      }
+    });
+  });
+
+  describe("the escape_fix playbook", () => {
+    let before = "";
+    let merged = "";
+
+    beforeAll(() => {
+      before = git("rev-parse", "refs/remotes/origin/main");
+      git("reset", "-q", "--hard", before);
+      git("clean", "-qfdx", "--exclude=.paseo");
+      git("commit", "-q", "--allow-empty", "-m", "T-020: merged");
+      merged = git("rev-parse", "HEAD");
+      git("push", "-q", "origin", "HEAD:main");
+      git("fetch", "-q", "origin");
+    });
+
+    afterAll(() => {
+      git("push", "-q", "--force", "origin", `${before}:main`);
+      git("fetch", "-q", "origin");
+    });
+
+    const INPUTS = { task_id: "T-020", escape_id: "lost-page", found_level: "L5", defect: "a page was lost" };
+
+    async function fix(stubs: Record<string, string> = {}): Promise<Run> {
+      git("reset", "-q", "--hard", merged);
+      git("clean", "-qfdx", "--exclude=.paseo");
+      await rm(log, { force: true });
+      for (const name of ["STUB_TEST", "STUB_FIX", "STUB_BUILDS", "STUB_REVIEW", "STUB_NOISY"]) delete process.env[name];
+      Object.assign(process.env, stubs);
+      return real("escape_fix", INPUTS);
+    }
+    const steps = (seen: Array<{ step: string }>) => seen.map((s) => s.step);
+
+    it("writes the test, sees it fail, then fixes, checks and delivers, and records the escape", async () => {
+      const asked = await fix();
+      expect([pending(asked).length, outcome(asked, "red"), outcome(asked, "proof"), outcome(asked, "quality"), outcome(asked, "gate.run")]).toEqual([1, "red", "proven", "passed", "passed"]);
+      const passed = git("rev-parse", "HEAD");
+      const r = await decide(asked, "approved");
+      expect([r.status, outcome(r, "deliver.unchanged")]).toEqual(["completed", "unchanged"]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual(["test", "fix", "read", "open_pr"]);
+      const testCommit = git("rev-parse", "HEAD~1");
+      expect(seen[1]!.inputs).toMatchObject({ test_commit: testCommit, tests: "internal/a:TestEscape" });
+      expect(seen.at(-1)!.inputs).toEqual({ task_id: "T-020", commit: passed });
+      // The test came first, as a commit of its own that holds no fix.
+      expect(git("diff", "--name-only", merged, testCommit)).toBe("internal/a/escape_test.go");
+      expect(await recordsOf(r)).toMatchObject([{
+        workflow: "escape_fix",
+        task: "T-020",
+        pull_request: true,
+        attempts: { red_checks: 1, proof_runs: 1, quality_runs: 1, gate_runs: 1, review_runs: 1 },
+        mutation: { killed: 9, total: 10 },
+        escapes: { this_run: [{ id: "lost-page", found_level: "L5", lower_level_test: "proven" }], on_record_for_task: 1 },
+      }]);
+    });
+
+    it("sends a test that passes on base back to the tests writer, before any fix", async () => {
+      const asked = await fix({ STUB_TEST: "passes-first" });
+      expect([pending(asked).length, count(asked, "goto", "red")]).toEqual([1, 1]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual(["test", "test", "fix", "read"]);
+      expect(seen[1]!.feedback).toContain("verify-red: base: 1 finding(s)");
+    });
+
+    it("starts no fix while no test is red", async () => {
+      const r = await fix({ STUB_TEST: "blocked" });
+      expect([r.status, r.gates.length]).toEqual(["completed", 0]);
+      expect(runOutcomes(r).join(" ")).toContain("blocked");
+      expect(steps(await handed())).toEqual(["test"]);
+      expect(r.steps.red!.attempts.length).toBe(0);
+      expect(await recordsOf(r)).toMatchObject([{ pull_request: false, escapes: { this_run: [{ lower_level_test: "none" }] } }]);
+    });
+
+    it("sends a fix that leaves the test failing back to the implementer", async () => {
+      const asked = await fix({ STUB_FIX: "nothing-first" });
+      expect([pending(asked).length, count(asked, "goto", "proof"), count(asked, "step_outcome", "gate.run")]).toEqual([1, 1, 1]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual(["test", "fix", "fix", "read"]);
+      expect(seen[2]!.feedback).toContain("make verify-red BASE=origin/main did not pass");
+    });
+
+    it("asks a person at the proof's loop limit, and checks nothing else", async () => {
+      const asked = await fix({ STUB_FIX: "nothing" });
+      expect(pending(asked).map((g) => g.id)).toEqual([expect.stringMatching(/^loop-proof-fix/)]);
+      expect(count(asked, "step_outcome", "proof")).toBe(5);
+      expect(asked.steps.quality!.attempts.length).toBe(0);
+      const r = await decide(asked, "rejected");
+      expect(r.status).toBe("failed");
+      expect(await recordsOf(r)).toMatchObject([{ run_status: "failed", attempts: { proof_runs: 5 }, escapes: { this_run: [{ lower_level_test: "red" }] } }]);
+    });
+
+    it.each([
+      ["BADQ", "quality_verdict", "make verify-quality BASE=origin/main did not pass"],
+      ["BADG", "gate_verdict", "scripts/gate.sh T-020 origin/main did not pass"],
+    ])("sends a rejection by the checks (%s) back to the implementer", async (marker, at, said) => {
+      const asked = await fix({ STUB_BUILDS: marker });
+      expect([pending(asked).length, outcome(asked, at), count(asked, "goto", at), count(asked, "step_outcome", "proof")]).toEqual([1, "passed", 1, 2]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual(["test", "fix", "fix", "read"]);
+      expect(seen[2]!.feedback).toContain(said);
+    });
+
+    it("sends the reviewer's findings and a person's reason back to the implementer", async () => {
+      const asked = await fix({ STUB_REVIEW: "changes_requested,approved" });
+      const again = await decide(asked, "rejected", "name the page");
+      expect(pending(again)).toHaveLength(1);
+      const seen = await handed();
+      expect(steps(seen)).toEqual(["test", "fix", "read", "fix", "read", "fix", "read"]);
+      expect(seen[3]!.feedback).toContain("a.go:1 stub finding");
+      expect(seen[5]!.feedback).toContain("name the page");
+    });
+
+    it("ends blocked when the implementer is, with the escape still on record", async () => {
+      const r = await fix({ STUB_FIX: "blocked" });
+      expect([r.status, r.gates.length]).toEqual(["completed", 0]);
+      expect(runOutcomes(r).join(" ")).toContain("blocked");
+      expect(await recordsOf(r)).toMatchObject([{ pull_request: false, escapes: { this_run: [{ lower_level_test: "red" }] } }]);
+    });
+
+    it("refuses a task that is not merged, before any agent", async () => {
+      git("push", "-q", "--force", "origin", `${before}:main`);
+      try {
+        const r = await fix();
+        expect([r.status, outcome(r, "open")]).toEqual(["completed", "refused"]);
+        expect(runOutcomes(r).join(" ")).toContain("blocked");
+        await expect(readFile(log, "utf8")).rejects.toThrow();
+        expect(await recordsOf(r)).toMatchObject([{ pull_request: false, escapes: { this_run: [] } }]);
+      } finally {
+        git("push", "-q", "--force", "origin", `${merged}:main`);
+        git("fetch", "-q", "origin");
+      }
+    });
+  });
+});
+
+describe("the escape_fix playbook as written", () => {
+  const escape = () => entries.get("escape_fix")!.playbook!;
+  const step = (id: string) => escape().steps.find((s) => s.id === id)!;
+  const sources = (id: string) => Object.fromEntries(Object.entries(step(id).inputs).map(([name, input]) => [name, input.source]));
+
+  it("runs the test, the red check, the fix and the proof in that order, then the checks of task", () => {
+    expect(JSON.stringify(escape().isolation)).toContain("worktree");
+    const order = ["open", "test", "red", "fix", "proof", "quality", "quality_verdict", "gate.run", "gate_verdict", "review.read", "review_verdict", "approve", "deliver.unchanged", "deliver.open_pr"];
+    expect(escape().steps.map((s) => s.id)).toEqual([...order, "metrics.record"]);
+    expect(order.slice(1).map((id) => step(id).needs)).toEqual(order.slice(0, -1).map((id) => [id]));
+    expect(escape().steps.filter((s) => s.role).map((s) => [s.id, s.role])).toEqual([["test", "regression-tests-writer"], ["fix", "implementer"], ["review.read", "reviewer"], ["deliver.open_pr", "integrator"]]);
+  });
+
+  it("hands the proof, the checks and the record what came before them", () => {
+    const red = "{{ steps.red.outputs.test_commit }}";
+    expect(sources("proof")).toMatchObject({ test_commit: red, tests: "{{ steps.red.outputs.tests }}" });
+    expect(sources("quality")).toEqual({ task_id: TASK_ID, spec_commit: red, unit_spec: "none" });
+    expect(sources("gate.run")).toEqual({ task_id: TASK_ID, checked_commit: "{{ steps.quality.outputs.commit }}" });
+    expect(sources("metrics.record")).toEqual({ task_id: TASK_ID, workflow: "escape_fix", run_status: "{{ run.status }}", pr_url: "{{ run.outputs.pr_url }}" });
+    const task = entries.get("task")!.playbook!.steps.find((s) => s.id === "metrics.record")!;
+    expect(task.inputs.workflow!.source).toBe("task");
+  });
+
+  it.each(["open", "red", "proof", "quality", "quality_verdict", "gate.run", "gate_verdict", "review_verdict", "deliver.unchanged"])("reads no verdict into an unread report of %s", (id) => {
+    expect(step(id).outcomes[0]).toBe("no_verdict");
+    expect((step(id).on as Record<string, unknown>).no_verdict).toMatchObject({ kind: "fail" });
+  });
+
+  it("limits every way back", () => {
+    for (const [id, on, target, maxLoops] of [["red", "rejected", "test", 2], ["proof", "rejected", "fix", 4], ["quality_verdict", "rejected", "fix", 4], ["gate_verdict", "rejected", "fix", 4], ["review_verdict", "rejected", "fix", 3]] as const) {
+      expect((step(id).on as Record<string, unknown>)[on]).toMatchObject({ kind: "goto", target, maxLoops });
+    }
+  });
 });
 
 describe("the toy task", () => {

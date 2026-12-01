@@ -1,0 +1,93 @@
+#!/usr/bin/env -S python3 -I
+"""Step proof of the escape_fix playbook: does the fix turn the tests that were
+red before it green?
+
+Inputs: task_id, escape_id, found_level, test_commit and tests (both as step red
+gave them). Outcomes:
+
+  proven    HEAD adds commits of the task on top of test_commit, the tests
+            writer's files and the files that judge are as at test_commit, the
+            whole of make verify-red BASE=origin/main passes, and it names each
+            of the tests as failing on base and passing on the branch
+  rejected  it does not; the reason goes back to the implementer
+
+This shows the order and that the tests tell the two trees apart. It does not
+show that they test the defect: the review and a person read them.
+"""
+import importlib.util
+import os
+import pathlib
+import re
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+metrics = lib.beside("metrics_lib")
+escapes = lib.beside("escape_lib")
+
+# What judges the tests: what judges the unit loop and the tools of make
+# verify-red.
+JUDGE = (*lib.JUDGE, "tools/verifyred")
+
+
+def untrusted(root, task, test_commit, judged):
+    """Why what is at HEAD cannot be proven, or None."""
+    if lib.head(root) != judged:
+        return "HEAD moved while make verify-red ran"
+    why = lib.tampered(root, task, test_commit, JUDGE, unit_spec=False)
+    if why:
+        return why
+    left = lib.dirty(root)
+    return f"uncommitted changes, which are not judged: {', '.join(left)}" if left else None
+
+
+def prove(root, task, test_commit, tests, judged):
+    """Why HEAD does not prove the fix, or None."""
+    why = untrusted(root, task, test_commit, judged)
+    if why:
+        return why
+    if judged == test_commit:
+        return f"no fix is committed after the tests writer's commit {test_commit}"
+    why = escapes.misnamed(lib, root, task, lib.fork_point(root, test_commit), judged)
+    if why:
+        return why
+    status, tail, seen = escapes.verify_red(lib, metrics, root)
+    if status != 0 or not tail or tail[-1] != "verify-red: PASS" or seen.each_fails is None:
+        said = " / ".join(tail)[-1700:]
+        return f"make verify-red BASE={escapes.BASE} did not pass (status {status}): {said}"
+    failed = {escapes.key(t) for t in seen.failed_on_base}
+    passed = {escapes.key(t) for t in seen.passed_on_branch}
+    unshown = [t for t in tests if t not in failed or t not in passed]
+    if unshown:
+        return f"not shown to fail on base and pass on the branch: {', '.join(unshown)}"
+    # The tests ran the change's code, which may have written.
+    return untrusted(root, task, test_commit, judged)
+
+
+def step():
+    root = lib.checkout()
+    task, escape_id, level = escapes.inputs(lib)
+    test_commit = lib.env("PLAYBOOK_INPUT_TEST_COMMIT", lib.COMMIT_ID)
+    tests = lib.env("PLAYBOOK_INPUT_TESTS",
+                    re.compile(f"{escapes.TEST.pattern}(,{escapes.TEST.pattern})*")).split(",")
+    lib.git(root, "fetch", "--quiet", "origin", "main")
+    judged = lib.head(root)
+    why = prove(root, task, test_commit, tests, judged)
+    word = "rejected" if why else "proven"
+    reason = why or f"{len(tests)} test(s) fail on base and pass at {judged[:12]}"
+    reason = lib.cut(lib.one_line(reason, None), lib.REASON_ROOM)
+    # Recorded first: no verdict is given that could not be counted.
+    metrics.event(lib, root, "proof", outcome=word)
+    if not why:
+        metrics.escape(lib, root, task, escape_id, level, "proven")
+    lib.report(word, reason, summary_room=lib.ROUTE_ROOM, reason=reason)
+
+
+if __name__ == "__main__":
+    lib.main(step)
