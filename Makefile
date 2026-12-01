@@ -15,6 +15,7 @@
 #   make dev-shell                    a shell inside the image
 #   make dev-image-refresh            rebuild the image, new vulnerability snapshot
 #   make gate-selftest                every gate self-test fixture gets its verdict
+#   make demo                         the milestone demonstration, with its output
 
 REPEAT ?= 20
 # The self-test time budget (provisional, docs/requests/T-004.md): seconds one
@@ -204,6 +205,14 @@ gate-selftest: dev-image
 
 .PHONY: dev-check-host dev-image dev-image-refresh dev-deps dev-shell gate-selftest
 
+# The milestone demonstration (docs/HANDOFF.md section 30), with its output.
+# Not a gate step: make verify runs it among the other tests. PROVISIONAL
+# (docs/requests/T-003.md).
+demo: dev-deps
+	$(DEV_RUN) make demo
+
+.PHONY: demo
+
 else
 # ----------------------------------------------- inside the toolchain image
 
@@ -308,6 +317,16 @@ gate-selftest:
 	@echo "gate-selftest runs on the host: it needs git and the container engine"; exit 1
 
 .PHONY: in-image vulndb-fresh gate-selftest
+
+# go test exits 0 when -run matches no test, so the test's own PASS line is
+# required too: a demonstration that did not run fails.
+demo: in-image
+	@out=$$(go test -race -count=1 -v -run '^TestMilestoneDemo$$' ./tests/end-to-end/ 2>&1); status=$$?; \
+	printf '%s\n' "$$out"; \
+	if [ "$$status" -ne 0 ]; then echo "demo: go test exited $$status"; exit 1; fi; \
+	printf '%s\n' "$$out" | grep -q '^--- PASS: TestMilestoneDemo (' || { echo "demo: TestMilestoneDemo did not run and pass"; exit 1; }
+
+.PHONY: demo
 
 endif
 
