@@ -44,6 +44,7 @@ func chainOf(first, second tls.Certificate) tls.Certificate {
 type exchange struct {
 	handshake error
 	answer    []byte
+	ended     error // what ended the answer, if not the connection's plain end
 	resumed   bool
 }
 
@@ -63,7 +64,7 @@ func talk(t *testing.T, m *memory, config *tls.Config, request string) exchange 
 	// With TLS 1.3 these succeed before a refusal arrives, so only the answer
 	// says what the server did.
 	_, _ = io.WriteString(conn, request)
-	got.answer, _ = io.ReadAll(conn)
+	got.answer, got.ended = io.ReadAll(conn)
 	return got
 }
 

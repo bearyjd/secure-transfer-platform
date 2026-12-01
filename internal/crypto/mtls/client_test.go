@@ -263,7 +263,7 @@ func TestAnAuthoritysUsagesBindWhatItIssued(t *testing.T) {
 // judgedBySides runs, for each side, one exchange in which that side's peer
 // shows chain, its own certificate first, under the configured authority root.
 // accepted says whether the exchange must succeed; if not, it must be refused
-// on the certificate, with no byte of HTTP.
+// on the certificate in the handshake, with no byte of HTTP.
 func judgedBySides(t *testing.T, side x509.ExtKeyUsage, root ca, leaf identity, above []identity, accepted bool) {
 	t.Helper()
 	shown := tls.Certificate{PrivateKey: leaf.tls.PrivateKey, Certificate: [][]byte{leaf.tls.Certificate[0]}}
@@ -310,7 +310,17 @@ func judgedBySides(t *testing.T, side x509.ExtKeyUsage, root ca, leaf identity, 
 	case !accepted && (len(got.answer) != 0 || count.Load() != 0):
 		t.Errorf("the client's certificate: answered %q, %d requests handled; want it refused",
 			got.answer, count.Load())
+	case !accepted && !badCertificate(errors.Join(got.handshake, got.ended)):
+		// Without the alert, the request may have been dropped only after the
+		// handshake.
+		t.Errorf("the client's certificate: %v, %v; want the server's alert on it", got.handshake, got.ended)
 	}
+}
+
+// badCertificate reports whether err holds the peer's TLS alert that refuses a
+// certificate. The library gives the alert it receives no type of its own.
+func badCertificate(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "remote error: tls: bad certificate")
 }
 
 // sides are the two usages a peer's certificate can be judged for, each with the
