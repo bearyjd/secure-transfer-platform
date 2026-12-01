@@ -150,7 +150,7 @@ func (b *controlBench) issue(label, route string, now uint64) issued {
 		{"--valid-for", decimal(validFor)}, {"--provenance", b.provenance}, {"--out", out},
 		{"--now", decimal(now)},
 	}
-	result := b.invoke(label, "issue", flags)
+	result := b.invokeOnce(label, "issue", flags)
 	envelope, err := os.ReadFile(out) //nolint:gosec // The file the program was told to write.
 	if result.Status != judge.Accepted || err != nil {
 		t.Fatalf("%s: issue: exit status %d with line %v, and --out: %v", label, result.Status, result.Line, err)
@@ -287,7 +287,7 @@ func (b *controlBench) sync(label string, envelopes [][]byte, want ...verdict) {
 		t.Fatalf("preparing the test: %s: %d receipt(s) and %d verdict(s)", label, len(envelopes), len(want))
 	}
 	b.high.say(listOf(envelopes...))
-	result := b.invoke(label, "sync", b.syncFlags(b.to(b.high)))
+	result := b.invokeOnce(label, "sync", b.syncFlags(b.to(b.high)))
 	listed, _ := result.Line["accepted"].([]any)
 	accepted, refused := []any{}, []any{}
 	here := map[string]bool{}
@@ -332,13 +332,13 @@ func listsNext(listed []any, i int, want element) bool {
 // refusedSync is a sync refused as a whole, with the code.
 func (b *controlBench) refusedSync(label, code string, flags [][2]string) {
 	b.t.Helper()
-	if err := b.invoke(label, "sync", flags).RefusesWith(code); err != nil {
+	if err := b.invokeOnce(label, "sync", flags).RefusesWith(code); err != nil {
 		b.t.Fatalf("%s: sync: %v", label, err)
 	}
 }
 
-// status holds CONTROL to the state of every transfer it issued, sorted by id.
-func (b *controlBench) status(label string) {
+// holdsStates holds CONTROL to the state of every transfer it issued, sorted by id.
+func (b *controlBench) holdsStates(label string) {
 	b.t.Helper()
 	ids := make([]string, 0, len(b.states))
 	for id := range b.states {
@@ -349,7 +349,7 @@ func (b *controlBench) status(label string) {
 	for _, id := range ids {
 		transfers = append(transfers, element{"transfer_id": id, "route": b.routes[id], "state": b.states[id]})
 	}
-	result := b.invoke(label, "status", [][2]string{{"--appliance", b.appliance}, {"--state", b.state}})
+	result := b.invokeOnce(label, "status", [][2]string{{"--appliance", b.appliance}, {"--state", b.state}})
 	if err := result.Accepts(map[string]any{"transfers": transfers}); err != nil {
 		b.t.Fatalf("%s: status: %v", label, err)
 	}
@@ -367,5 +367,5 @@ func (b *controlBench) reconciles(label string) {
 	a := b.issue(label, high, testTime)
 	b.sync(label, [][]byte{b.highCollected(a)}, takes(a, high, records.Collected))
 	b.becomes(a, reconciled)
-	b.status(label)
+	b.holdsStates(label)
 }

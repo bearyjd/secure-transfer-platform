@@ -112,7 +112,7 @@ func newDropBench(t testing.TB, prog judge.Program, w world, ca netkit.Authority
 func startDrop(t testing.TB, prog judge.Program, isHigh bool) *dropBench {
 	t.Helper()
 	b := newDropBench(t, prog, newWorld(t), netkit.NewAuthority(t, "receiver test CA"), isHigh)
-	b.start("the start")
+	b.startServing("the start")
 	return b
 }
 
@@ -132,8 +132,8 @@ func (b *dropBench) name() string {
 	return "LOW-DROP"
 }
 
-// start starts the receiver and waits for its readiness line.
-func (b *dropBench) start(label string) {
+// startServing starts the receiver and waits for its readiness line.
+func (b *dropBench) startServing(label string) {
 	b.t.Helper()
 	flags := [][2]string{
 		{"--appliance", b.appliance}, {"--signing-key", b.signingKey}, {"--state", b.state},
@@ -147,7 +147,7 @@ func (b *dropBench) start(label string) {
 	} else {
 		flags = append(flags, [2]string{"--promotion-outbox", b.outbox})
 	}
-	b.running = b.prog.Start(b.t, b.arguments("serve", flags)...)
+	b.running = b.prog.Spawn(b.t, b.arguments("serve", flags)...)
 	line := b.running.Ready(b.t, label)
 	address, _ := line["address"].(string)
 	port, found := strings.CutPrefix(address, netkit.Loopback+":")
@@ -175,7 +175,7 @@ func (b *dropBench) restart(label string) {
 	b.t.Helper()
 	b.stop(label)
 	b.now += 100
-	b.start(label + ": started again")
+	b.startServing(label + ": started again")
 	b.unchanged(label + ": after the restart")
 }
 
@@ -210,27 +210,27 @@ func (b *dropBench) list(label, path string) [][]byte {
 	if err != nil {
 		b.t.Fatalf("%s: GET %s: %v", label, path, err)
 	}
-	wrong := func(why any) {
+	badAnswer := func(why any) {
 		b.t.Helper()
-		b.t.Fatalf("%s: GET %s: %v: the answer is %v", label, path, why, response)
+		b.t.Fatalf("%s: GET %s: %v: the answer is %v", label, path, why, response.Describe())
 	}
 	if response.Status != 200 || !isJSON(response.Header.Values("Content-Type")) {
-		wrong("not a 200 application/json answer")
+		badAnswer("not a 200 application/json answer")
 	}
 	object, err := judge.ParseObject(response.Body)
 	if err != nil {
-		wrong(err)
+		badAnswer(err)
 	}
 	items, ok := object["receipts"].([]any)
 	if !ok || len(object) != 1 {
-		wrong("not exactly the member receipts, an array")
+		badAnswer("not exactly the member receipts, an array")
 	}
 	out := [][]byte{}
 	for _, item := range items {
 		s, isText := item.(string)
 		envelope, err := base64.StdEncoding.Strict().DecodeString(s)
 		if !isText || err != nil || strings.ContainsAny(s, "\r\n") {
-			wrong("an element that is not padded base64")
+			badAnswer("an element that is not padded base64")
 		}
 		out = append(out, envelope)
 	}
@@ -309,14 +309,14 @@ func (b *dropBench) signs(label string, want ...signed) [][]byte {
 		ids[r.TransferID] = true
 		match := slices.IndexFunc(want, func(w signed) bool { return len(b.differs(r, w)) == 0 })
 		if match < 0 {
-			var wrong []string
+			var unfit []string
 			for _, w := range want {
-				wrong = append(wrong, w.outcome+" receipt of "+w.p.id()+" in "+strings.Join(b.differs(r, w), ", "))
+				unfit = append(unfit, w.outcome+" receipt of "+w.p.id()+" in "+strings.Join(b.differs(r, w), ", "))
 			}
 			t.Fatalf("%s: a receipt nothing here accounts for: %s for %s, collection %s, ingest %s, original route "+
 				"%s, reason %q, received_at %d, from %s; it differs from the %s", label, r.Outcome, r.TransferID,
 				r.Collection, r.Ingest, r.OriginalRoute, r.Reason, r.ReceivedAt, r.Receiver,
-				strings.Join(wrong, "; from the "))
+				strings.Join(unfit, "; from the "))
 		}
 		found[match] = envelope
 		count[match]++
@@ -403,7 +403,7 @@ func (b *dropBench) checkOutbox(label string) {
 		want = append(want, id+".promote")
 	}
 	slices.Sort(want)
-	got := b.entries(b.outbox)
+	got := b.dirNames(b.outbox)
 	if b.killed {
 		got = slices.DeleteFunc(got, temporary)
 	}
@@ -411,15 +411,15 @@ func (b *dropBench) checkOutbox(label string) {
 		t.Fatalf("%s: the outbox holds %q, want %q", label, got, want)
 	}
 	tree, err := judge.ReadTree(b.outbox)
-	b.check(err)
+	b.mustPrepare(err)
 	for id, entry := range b.entriesWanted {
 		dir := filepath.Join(b.outbox, id+".promote")
 		info, err := os.Lstat(dir)
-		b.check(err)
+		b.mustPrepare(err)
 		if !info.IsDir() {
 			t.Fatalf("%s: the outbox entry %s is not a directory", label, id)
 		}
-		if got := b.entries(dir); !slices.Equal(got, []string{"package.pkg", "receipt.cose"}) {
+		if got := b.dirNames(dir); !slices.Equal(got, []string{"package.pkg", "receipt.cose"}) {
 			t.Fatalf("%s: the outbox entry %s holds %q", label, id, got)
 		}
 		for name, content := range map[string][]byte{"package.pkg": entry.pkg, "receipt.cose": entry.receipt} {
@@ -523,7 +523,7 @@ func (b *dropBench) killedAfter(label string, want signed) {
 	b.answered(label, response, err, want.outcome, want.p, want.reason)
 	b.kill(label + ": killed after the answer")
 	arrived(label)
-	b.start(label + ": started again after the kill")
+	b.startServing(label + ": started again after the kill")
 	b.signs(label+": the receipt is served after a kill", want)
 }
 
@@ -543,17 +543,17 @@ func (b *dropBench) quarantines(label string, p pack, code string) {
 	b.signs(label, signed{p: p, outcome: records.Quarantined, reason: code})
 }
 
-// refuses uploads a body the receiver must refuse: the status and the code, no
+// refusesBody uploads a body the receiver must refuse: the status and the code, no
 // receipt and no change to the outbox.
-func (b *dropBench) refuses(label string, body []byte, status int, code string) {
+func (b *dropBench) refusesBody(label string, body []byte, status int, code string) {
 	b.t.Helper()
 	response, err := b.asGateway(body)
 	answerIs(b.t, label, response, err, status, map[string]any{"code": code})
 	b.unchanged(label)
 }
 
-// parcel is a new package of the drop's route.
-func (b *dropBench) parcel(seed string, change ...func(*records.Manifest)) pack {
+// routePackage is a new package of the drop's route.
+func (b *dropBench) routePackage(seed string, change ...func(*records.Manifest)) pack {
 	return b.pack(b.name()+" "+seed, b.route, 300, change...)
 }
 
@@ -561,7 +561,7 @@ func (b *dropBench) parcel(seed string, change ...func(*records.Manifest)) pack 
 // collected.
 func (b *dropBench) good(label string) pack {
 	b.t.Helper()
-	p := b.parcel(label + " good " + strconv.Itoa(len(b.receipts)))
+	p := b.routePackage(label + " good " + strconv.Itoa(len(b.receipts)))
 	b.collects(label+": a good package", p)
 	return p
 }
@@ -664,6 +664,6 @@ func (b *dropBench) outboxFile(id, name string) []byte {
 	if errors.Is(err, fs.ErrNotExist) {
 		b.t.Fatalf("the outbox has no %s of %s", name, id)
 	}
-	b.check(err)
+	b.mustPrepare(err)
 	return content
 }

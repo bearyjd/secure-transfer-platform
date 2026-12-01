@@ -48,22 +48,22 @@ func releasedByRoute(t testing.TB, prog judge.Program) {
 		b := newSourceBench(t, prog)
 		b.recipientKeys(keys[0], keys[1])
 		label := fmt.Sprintf("%d HIGH and %d LOW keys", keys[0], keys[1])
-		sent := []parcelOut{b.sends(label+": HIGH", high), b.sends(label+": LOW promotable", low)}
-		kept := b.parcel(label+": LOW not promotable", low)
-		c := b.sending(kept)
+		sent := []parcelOut{b.sourceSends(label+": HIGH", high), b.sourceSends(label+": LOW promotable", low)}
+		kept := b.sourceParcel(label+": LOW not promotable", low)
+		c := b.sourceSending(kept)
 		c.rules = c.rules.with(low, func(r *sourceRule) { r.promotable = false })
-		b.accepts(label+": LOW not promotable", c, kept)
+		b.sourceAccepts(label+": LOW not promotable", c, kept)
 		// A policy with one route releases that route.
 		for _, route := range []string{high, low} {
-			p := b.parcel(label+": the only route "+route, route)
-			c := b.sending(p)
+			p := b.sourceParcel(label+": the only route "+route, route)
+			c := b.sourceSending(p)
 			c.rules = c.rules.without(otherRoute(route))
-			b.accepts(label+": a policy of "+route+" only", c, p)
+			b.sourceAccepts(label+": a policy of "+route+" only", c, p)
 			sent = append(sent, p)
 		}
-		b.status(label)
+		b.sourceStatus(label)
 		b.crosses(label, append(sent, kept)...)
-		b.status(label + ": after the device took them")
+		b.sourceStatus(label + ": after the device took them")
 	}
 }
 
@@ -72,36 +72,36 @@ func releasedByRoute(t testing.TB, prog judge.Program) {
 func unreleasedRoutes(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
-	b.sends("the accepted case, HIGH", high)
-	b.sends("the accepted case, LOW", low)
+	b.sourceSends("the accepted case, HIGH", high)
+	b.sourceSends("the accepted case, LOW", low)
 	for _, route := range []string{"MEDIUM", "high", "low", "HIGH ", ""} {
-		p := b.parcel("route "+quoted(route), route)
-		b.refuses("a signed route "+quoted(route), b.sending(p), "BAD_VALUE")
+		p := b.sourceParcel("route "+quoted(route), route)
+		b.sourceRefuses("a signed route "+quoted(route), b.sourceSending(p), "BAD_VALUE")
 	}
 	for _, route := range []string{high, low} {
-		p := b.parcel("a route changed after signing "+route, route)
+		p := b.sourceParcel("a route changed after signing "+route, route)
 		signed := p.auth
 		parts := b.control.key.SignParts(b.control.key.KID(), records.Encode(signed.Payload()))
 		changed := p.auth
 		changed.Route = otherRoute(route)
 		parts.Payload = records.Encode(changed.Payload())
-		c := b.sending(p)
+		c := b.sourceSending(p)
 		c.authorization = parts.Envelope()
-		b.refuses("a "+route+" authorization changed to "+changed.Route, c, "BAD_SIGNATURE")
-		b.accepts("the "+route+" authorization as signed", b.sending(p), p)
+		b.sourceRefuses("a "+route+" authorization changed to "+changed.Route, c, "BAD_SIGNATURE")
+		b.sourceAccepts("the "+route+" authorization as signed", b.sourceSending(p), p)
 	}
 	for _, route := range []string{high, low} {
-		p := b.parcel("unreleased "+route, route)
-		c := b.sending(p)
+		p := b.sourceParcel("unreleased "+route, route)
+		c := b.sourceSending(p)
 		c.rules = c.rules.without(route)
-		b.refuses("a "+route+" authorization under a policy of "+otherRoute(route)+" only", c, "ROUTE_NOT_PERMITTED")
-		c = b.sending(p)
+		b.sourceRefuses("a "+route+" authorization under a policy of "+otherRoute(route)+" only", c, "ROUTE_NOT_PERMITTED")
+		c = b.sourceSending(p)
 		c.rules = c.rules.with(route, func(r *sourceRule) { r.issuers = []string{b.second.id} })
-		b.refuses("a "+route+" route released for another issuer only", c, "ISSUER_NOT_PERMITTED")
-		c = b.sending(p)
+		b.sourceRefuses("a "+route+" route released for another issuer only", c, "ISSUER_NOT_PERMITTED")
+		c = b.sourceSending(p)
 		c.rules = sourcePolicy{}
-		b.refuses("a "+route+" authorization under routes {}", c, "ROUTE_NOT_PERMITTED")
-		b.accepts("the "+route+" authorization under the ordinary policy", b.sending(p), p)
+		b.sourceRefuses("a "+route+" authorization under routes {}", c, "ROUTE_NOT_PERMITTED")
+		b.sourceAccepts("the "+route+" authorization under the ordinary policy", b.sourceSending(p), p)
 	}
 }
 
@@ -141,16 +141,16 @@ func routesThatDiffer(t testing.TB, prog judge.Program) {
 				return c
 			}
 			for _, route := range []string{strict, other} {
-				p := b.parcel(label+": a further "+route, route)
+				p := b.sourceParcel(label+": a further "+route, route)
 				if route == strict && d.send != "" {
-					b.refuses(label+": send "+route, under(b.sending(p)), d.send)
+					b.sourceRefuses(label+": send "+route, under(b.sourceSending(p)), d.send)
 					continue
 				}
-				b.accepts(label+": send "+route, under(b.sending(p)), p)
+				b.sourceAccepts(label+": send "+route, under(b.sourceSending(p)), p)
 			}
-			b.refuses(label+": retry "+strict, under(b.retrying(first[strict])), d.retry)
-			b.accepts(label+": retry "+other, under(b.retrying(first[other])), first[other])
-			b.status(label)
+			b.sourceRefuses(label+": retry "+strict, under(b.retrying(first[strict])), d.retry)
+			b.sourceAccepts(label+": retry "+other, under(b.retrying(first[other])), first[other])
+			b.sourceStatus(label)
 		}
 	}
 }
@@ -169,8 +169,8 @@ func withoutPurpose(c sourceCall, purpose string) sourceCall {
 func missingRecipients(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
-	b.sends("the accepted case, HIGH", high)
-	b.sends("the accepted case, LOW", low)
+	b.sourceSends("the accepted case, HIGH", high)
+	b.sourceSends("the accepted case, LOW", low)
 	notPromotable := func(c sourceCall) sourceCall {
 		c.rules = c.rules.with(low, func(r *sourceRule) { r.promotable = false })
 		return c
@@ -178,17 +178,17 @@ func missingRecipients(t testing.TB, prog judge.Program) {
 	noHigh := func(c sourceCall) sourceCall { return withoutPurpose(c, records.RecipientHigh) }
 	noLow := func(c sourceCall) sourceCall { return withoutPurpose(c, records.RecipientLow) }
 
-	p := b.parcel("no HIGH key, HIGH", high)
-	b.refuses("no recipient-high key: a HIGH authorization", noHigh(b.sending(p)), "NO_RECIPIENT")
-	q := b.parcel("no HIGH key, LOW", low)
-	b.refuses("no recipient-high key: a LOW authorization, promotable", noHigh(b.sending(q)), "NO_RECIPIENT")
-	b.accepts("no recipient-high key: a LOW authorization, not promotable", notPromotable(noHigh(b.sending(q))), q)
+	p := b.sourceParcel("no HIGH key, HIGH", high)
+	b.sourceRefuses("no recipient-high key: a HIGH authorization", noHigh(b.sourceSending(p)), "NO_RECIPIENT")
+	q := b.sourceParcel("no HIGH key, LOW", low)
+	b.sourceRefuses("no recipient-high key: a LOW authorization, promotable", noHigh(b.sourceSending(q)), "NO_RECIPIENT")
+	b.sourceAccepts("no recipient-high key: a LOW authorization, not promotable", notPromotable(noHigh(b.sourceSending(q))), q)
 
-	r := b.parcel("no LOW key, LOW", low)
-	b.refuses("no recipient-low key: a LOW authorization, promotable", noLow(b.sending(r)), "NO_RECIPIENT")
-	b.refuses("no recipient-low key: a LOW authorization, not promotable",
-		notPromotable(noLow(b.sending(r))), "NO_RECIPIENT")
-	b.accepts("no recipient-low key: a HIGH authorization", noLow(b.sending(p)), p)
+	r := b.sourceParcel("no LOW key, LOW", low)
+	b.sourceRefuses("no recipient-low key: a LOW authorization, promotable", noLow(b.sourceSending(r)), "NO_RECIPIENT")
+	b.sourceRefuses("no recipient-low key: a LOW authorization, not promotable",
+		notPromotable(noLow(b.sourceSending(r))), "NO_RECIPIENT")
+	b.sourceAccepts("no recipient-low key: a HIGH authorization", noLow(b.sourceSending(p)), p)
 
 	// One public key as a recipient of both levels.
 	taken := b.sendsTaken("before one key is given to both levels", high)
@@ -198,12 +198,12 @@ func missingRecipients(t testing.TB, prog judge.Program) {
 		return c
 	}
 	for _, route := range []string{high, low} {
-		p := b.parcel("one key for both levels, "+route, route)
-		b.refuses("one public key as a HIGH and a LOW recipient: send "+route,
-			both(b.sending(p)), "CONFIG_INVALID")
+		p := b.sourceParcel("one key for both levels, "+route, route)
+		b.sourceRefuses("one public key as a HIGH and a LOW recipient: send "+route,
+			both(b.sourceSending(p)), "CONFIG_INVALID")
 	}
-	b.refuses("one public key as a HIGH and a LOW recipient: retry", both(b.retrying(taken)), "CONFIG_INVALID")
-	b.refuses("one public key as a HIGH and a LOW recipient: status", both(b.asking()), "CONFIG_INVALID")
+	b.sourceRefuses("one public key as a HIGH and a LOW recipient: retry", both(b.retrying(taken)), "CONFIG_INVALID")
+	b.sourceRefuses("one public key as a HIGH and a LOW recipient: status", both(b.asking()), "CONFIG_INVALID")
 }
 
 // policyFile is a policy file that is to be refused.
@@ -224,19 +224,19 @@ func refusedPolicies(t testing.TB, prog judge.Program, files func(good []byte) [
 	t.Helper()
 	var b *sourceBench
 	var sent parcelOut
-	for i, f := range files(ordinaryPolicy().bytes(t)) {
+	for i, f := range files(ordinaryPolicy().policyBytes(t)) {
 		if i%policiesPerBench == 0 {
 			b = newSourceBench(t, prog)
 			sent = b.sendsTaken("the accepted case", high)
 		}
 		route := []string{high, low}[i%2]
-		p := b.parcel(f.label, route)
-		send := b.sending(p)
+		p := b.sourceParcel(f.label, route)
+		send := b.sourceSending(p)
 		send.policy = f.content
-		b.refuses(f.label+": send "+route, send, "POLICY_INVALID")
+		b.sourceRefuses(f.label+": send "+route, send, "POLICY_INVALID")
 		retry := b.retrying(sent)
 		retry.policy = f.content
-		b.refuses(f.label+": retry", retry, "POLICY_INVALID")
+		b.sourceRefuses(f.label+": retry", retry, "POLICY_INVALID")
 	}
 }
 
@@ -417,20 +417,20 @@ func unreadablePolicies(t testing.TB, prog judge.Program) {
 	b := newSourceBench(t, prog)
 	sent := b.sendsTaken("the accepted case", high)
 	missing := filepath.Join(b.keys, "no-policy.json")
-	p := b.parcel("no policy file", low)
-	send := b.sending(p)
+	p := b.sourceParcel("no policy file", low)
+	send := b.sourceSending(p)
 	send.policyPath = missing
-	b.refuses("a policy that is not there: send", send, "POLICY_INVALID")
+	b.sourceRefuses("a policy that is not there: send", send, "POLICY_INVALID")
 	retry := b.retrying(sent)
 	retry.policyPath = missing
-	b.refuses("a policy that is not there: retry", retry, "POLICY_INVALID")
+	b.sourceRefuses("a policy that is not there: retry", retry, "POLICY_INVALID")
 }
 
 // widestPolicy: everything a policy may be at once is accepted.
 func widestPolicy(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
-	b.sends("the accepted case", high)
+	b.sourceSends("the accepted case", high)
 	widest := func(r *sourceRule) {
 		r.maxAttempts, r.maxValidity = 16, records.MaxTime
 		r.issuers = []string{b.control.id}
@@ -440,17 +440,17 @@ func widestPolicy(t testing.TB, prog judge.Program) {
 	}
 	rules := ordinaryPolicy().with(high, widest).with(low, widest)
 	// The one name and the one string written with escapes.
-	text := writtenWithEscapes(t, rules.bytes(t), `"purpose":"synthetic-test"`,
+	text := writtenWithEscapes(t, rules.policyBytes(t), `"purpose":"synthetic-test"`,
 		`"\u0070urpose":"synthetic\u002dtest"`, 2)
 	text = padded(t, text, policyCeiling)
 	for _, route := range []string{high, low} {
-		p := b.parcel("the widest policy "+route, route)
-		c := b.sending(p)
+		p := b.sourceParcel("the widest policy "+route, route)
+		c := b.sourceSending(p)
 		c.rules, c.policy = rules, text
-		b.accepts("the widest policy: send "+route, c, p)
+		b.sourceAccepts("the widest policy: send "+route, c, p)
 		b.toSent(p)
 		c = b.retrying(p)
 		c.rules, c.policy = rules, text
-		b.accepts("the widest policy: retry "+route, c, p)
+		b.sourceAccepts("the widest policy: retry "+route, c, p)
 	}
 }
