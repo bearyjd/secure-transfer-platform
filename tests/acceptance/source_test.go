@@ -17,8 +17,9 @@ package acceptance
 // the judge's to make, and where no clapet-sim runs the judge acts as the CDS
 // by moving files in them.
 //
-// No test opens a package: of its ciphertext the judge reads the age header and
-// the length. Nothing here is "delivered": a file in a flow directory, in sent/
+// Only the rows of AT-08 that open a package decrypt (opened_test.go): of every
+// other package's ciphertext the judge reads the age header and the length.
+// Nothing here is "delivered": a file in a flow directory, in sent/
 // or in an egress spool says only how far a package got through the CDS.
 
 import (
@@ -648,8 +649,9 @@ func at(now *uint64, before time.Time) processed {
 // and a length show it, to the recipients of the table. It returns when the
 // manifest says the package was processed.
 //
-// Which keys the stanzas are for and what the ciphertext holds the judge cannot
-// see (docs/ACCEPTANCE.md section 11).
+// Which keys the stanzas are for and what the ciphertext holds this check does
+// not look at: the rows of AT-08 that open a package do (docs/ACCEPTANCE.md
+// section 11).
 func (b *sourceBench) checkPackage(label string, c sourceCall, p parcelOut, pkg []byte, when processed) uint64 {
 	t := b.t
 	t.Helper()

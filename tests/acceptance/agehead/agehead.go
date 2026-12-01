@@ -2,8 +2,8 @@
 // encryption (docs/PROTOCOL.md section 4a), and says how long the whole
 // ciphertext of a plaintext of a given length is.
 //
-// It decrypts nothing and checks no MAC: that takes a key the tests do not
-// derive, and no primitive is implemented here. What it can say is how many
+// It decrypts nothing and checks no MAC: that takes a private key, which
+// package ageopen uses where a test opens a ciphertext. What it can say is how many
 // recipient stanzas a header holds, that each is an X25519 stanza, the only
 // kind internal/crypto writes and reads, and how many bytes follow the header.
 // It cannot say which keys the stanzas are for, nor what the bytes hold.

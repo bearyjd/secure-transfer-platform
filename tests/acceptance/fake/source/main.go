@@ -1,7 +1,7 @@
 // Command source is a fake SOURCE program for the self-tests of AT-06 to AT-08,
 // AT-10, AT-22 and AT-26: docs/ACCEPTANCE.md section 10, as far as the tests
-// ask. It encrypts nothing: its ciphertext has the form of an age file and
-// random bytes. It is not the code under test and nothing here is delivered.
+// ask. It encrypts with filippo.io/age, so that the judge can open its packages
+// (section 1). It is not the code under test and nothing here is delivered.
 //
 // A run under the name "source+<fault>" breaks the contract in that one way.
 package main
@@ -9,8 +9,8 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/ecdh"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -23,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/agehead"
+	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/ageopen"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/contract"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/fake/kit"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/records"
@@ -270,6 +270,23 @@ func (p *program) flowThere(route string) bool {
 	return err == nil && info.IsDir()
 }
 
+// shared reports that the other route's name leads to the route's flow
+// directory, so that nothing may be written there (section 4.2, step 4; only as
+// far as a row asks). Whether the route's name holds a directory itself is for
+// flowThere to say. The fault named, and shared-high-allowed for HIGH, make the
+// SOURCE not look.
+func (p *program) shared(route, fault string) bool {
+	if kit.Faulty(fault) || (route == high && kit.Faulty("shared-high-allowed")) {
+		return false
+	}
+	own, err := os.Lstat(p.flow(route))
+	if err != nil || !own.IsDir() {
+		return false
+	}
+	other, err := os.Stat(p.flow(otherRoute(route)))
+	return err == nil && os.SameFile(own, other)
+}
+
 func entryThere(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
@@ -503,27 +520,127 @@ func random(n int) []byte {
 	return b
 }
 
-// ciphertext has the form of an age file for the number of recipients and a
-// plaintext of the length.
-func ciphertext(stanzas, plaintext int) []byte {
-	line := func() string { return base64.RawStdEncoding.EncodeToString(random(32)) + "\n" }
-	var out bytes.Buffer
-	out.WriteString("age-encryption.org/v1\n")
-	for range stanzas {
-		out.WriteString("-> X25519 " + line() + line())
+// recipientKeys are the public keys a package is encrypted to: those given, in
+// hexadecimal, unless the program is faulty.
+func (p *program) recipientKeys(route string, keys []string) ([][]byte, error) {
+	var out [][]byte
+	for _, k := range keys {
+		public, err := hex.DecodeString(k)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, public)
 	}
-	out.WriteString("--- " + line())
-	out.Write(random(agehead.PayloadLength(plaintext)))
-	return out.Bytes()
+	other := func() ([]byte, error) {
+		private, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		return private.PublicKey().Bytes(), nil
+	}
+	var err error
+	switch {
+	case kit.Faulty("zero-recipient"):
+		// A faulty program that takes the all-zero key writes a package all the
+		// same; nothing encrypts to that key, so another stands in for it.
+		for i := range out {
+			if bytes.Equal(out[i], make([]byte, len(out[i]))) {
+				if out[i], err = other(); err != nil {
+					return nil, err
+				}
+			}
+		}
+	case kit.Faulty("other-keys"):
+		for i := range out {
+			if out[i], err = other(); err != nil {
+				return nil, err
+			}
+		}
+	case kit.Faulty("one-key-repeated"):
+		for i := range out {
+			out[i] = out[0]
+		}
+	case kit.Faulty("last-key-other") && route == high && len(out) > 2:
+		// The key of the last trust entry of the level.
+		var last []byte
+		for _, t := range p.config.Trusted {
+			if t.Purpose == records.RecipientHigh {
+				last = t.Public
+			}
+		}
+		for i := range out {
+			if bytes.Equal(out[i], last) {
+				if out[i], err = other(); err != nil {
+					return nil, err
+				}
+			}
+		}
+	case kit.Faulty("swapped-levels") && route == high:
+		// As many keys, the first a LOW one.
+		for _, t := range p.config.Trusted {
+			if t.Purpose == records.RecipientLow {
+				out[0] = t.Public
+				break
+			}
+		}
+	case kit.Faulty("keeps-first-keys"):
+		// The keys of the first package of each route, for every later one.
+		path := p.path("first-keys-" + route)
+		var first [][]byte
+		if err := kit.Load(path, &first); err != nil {
+			return nil, err
+		}
+		if first == nil {
+			return out, kit.Save(path, out)
+		}
+		for i := range out {
+			out[i] = first[i]
+		}
+	}
+	return out, nil
+}
+
+// sealedContents is record 11, unless the program is faulty.
+func sealedContents(envelope, content []byte) []byte {
+	digest := records.Digest(content)
+	changed := func(b []byte) []byte {
+		out := slices.Clone(b)
+		if len(out) > 0 {
+			out[len(out)-1] ^= 1
+		}
+		return out
+	}
+	switch {
+	case kit.Faulty("seals-other-envelope"):
+		envelope = changed(envelope)
+	case kit.Faulty("seals-other-content"):
+		content = changed(content)
+		digest = records.Digest(content)
+	case kit.Faulty("seals-other-digest"):
+		digest = changed(digest)
+	case kit.Faulty("seals-first-chunk") && len(content) > 64<<10:
+		// The content past its first chunk is lost, the length kept.
+		cut := make([]byte, len(content))
+		copy(cut, content[:64<<10])
+		content = cut
+	}
+	return records.Encode(records.Map{
+		{Key: 0, Value: 11}, {Key: 1, Value: 1}, {Key: 2, Value: records.Raw(envelope)},
+		{Key: 3, Value: digest}, {Key: 4, Value: content},
+	})
 }
 
 // build makes the package.
 func (p *program) build(a contract.Authorization, envelope, content []byte, names []string, keys []string) []byte {
-	sealed := records.Encode(records.Map{
-		{Key: 0, Value: 11}, {Key: 1, Value: 1}, {Key: 2, Value: records.Raw(envelope)},
-		{Key: 3, Value: records.Digest(content)}, {Key: 4, Value: content},
-	})
-	body := ciphertext(len(keys), len(sealed))
+	sealed := sealedContents(envelope, content)
+	publics, err := p.recipientKeys(a.Route, keys)
+	if err != nil {
+		os.Exit(kit.Failed)
+	}
+	body, err := ageopen.Seal(sealed, publics...)
+	if err != nil {
+		os.Exit(kit.Failed)
+	}
 	if kit.Faulty("plaintext-package") {
 		copy(body[len(body)-len(sealed):], sealed)
 	}
@@ -695,10 +812,14 @@ func (p *program) send() int {
 	if kit.Faulty("reencrypts-after-crash") {
 		e.Seed = p.signer.Seed()
 	}
-	// A SOURCE that also refuses a LOW transfer while route-high leads to
-	// route-low.
-	if target, err := os.Readlink(p.flow(high)); err == nil && target == p.flow(low) && a.Route == low &&
-		kit.Faulty("lone-low-refused") {
+	if p.shared(a.Route, "shared-flow-send") {
+		// A SOURCE that leaves this check to what writes has recorded the
+		// transfer by then.
+		if kit.Faulty("records-before-flow-check") {
+			if err := p.save(id, e, p.build(a, envelope, content, names, keys)); err != nil {
+				return kit.Fault(err)
+			}
+		}
 		return kit.Refuse("FLOW_UNAVAILABLE")
 	}
 	if !p.flowThere(a.Route) {
@@ -998,7 +1119,7 @@ func (p *program) retry() int {
 	if uint64(e.Attempts) >= limit { //nolint:gosec // A small count.
 		return refused("ATTEMPTS_EXHAUSTED")
 	}
-	if !p.flowThere(e.Route) {
+	if !p.flowThere(e.Route) || p.shared(e.Route, "shared-flow-retry") {
 		return refused("FLOW_UNAVAILABLE")
 	}
 	if entryThere(p.flow(e.Route, name)) && !kit.Faulty("overwrites-pending") {

@@ -57,9 +57,9 @@ for, and there must be one. Any other step there (a run step, another
 action, a conditional or shallow checkout) is not emulated, so whether the
 title step is reached is unknown: "unsupported workflow".
 
-A case judged by a task stage (changes, acceptance, verify, gate), the
-known-good case included, first runs the workflow's steps for real, in
-order, as bash scripts, in its one scratch copy, up to the moment the Gate
+A case judged by a task stage (changes, acceptance, verify, verify-red,
+gate), the known-good case included, first runs the workflow's steps for real,
+in order, as bash scripts, in its one scratch copy, up to the moment the Gate
 step starts: the checkout is the copy itself (full history), then the title
 step, which must pass and dispatch kind=task with the title's task id, then
 every step its `if:` enables before the Gate step, each of which must pass,
@@ -96,9 +96,10 @@ Then, in that same tree:
   includes what its own sub-commands printed (all of `make verify`, say):
   what the step or another recorded command printed does not count.
 
-  stage changes, verify or acceptance: the sub-stage runs directly, exactly
-  as the fixture states it, not through the Gate step: `python3 tools/plan.py
-  changes TASK BASE`, `make verify`, or `make verify-acceptance IDS=...`.
+  stage changes, verify, verify-red or acceptance: the sub-stage runs
+  directly, exactly as the fixture states it, not through the Gate step:
+  `python3 tools/plan.py changes TASK BASE`, `make verify`, `make verify-red
+  BASE=...`, or `make verify-acceptance IDS=...`.
   IDS is expect.ids when the case sets it; otherwise it is the ids BASE's own
   tools/plan.py required lists for TASK (run on a checkout of BASE) plus the
   case's ratchet. A ratchet or pre.required id that BASE's plan.py required
@@ -207,7 +208,7 @@ OVERSIZE = "over the size limit"
 # that asks whether Gate's rejection is that invocation's.
 FORCED_STATUS = 117
 
-TASK_STAGES = {"changes", "acceptance", "verify", "gate"}
+TASK_STAGES = {"changes", "acceptance", "verify", "verify-red", "gate"}
 STAGES = {"title", "decision-changes"} | TASK_STAGES
 CASE_KEYS = {"name", "rule", "title", "base", "ratchet", "change", "pre", "expect"}
 EXPECT_KEYS = {"stage", "outcome", "lines", "events", "ids", "pending"}
@@ -1514,13 +1515,15 @@ def base_required(case, cwd, base, env, scratch, task):
 
 
 def sub_stage_command(case, cwd, base, env, scratch, task):
-    """The command a changes, verify or acceptance case runs, as the fixture
-    states it."""
+    """The command a changes, verify, verify-red or acceptance case runs, as
+    the fixture states it."""
     stage = case["expect"]["stage"]
     if stage == "changes":
         return [sys.executable, "-I", "tools/plan.py", "changes", task, base]
     if stage == "verify":
         return ["make", "verify"]
+    if stage == "verify-red":
+        return ["make", "verify-red", f"BASE={base}"]
     ids = case["expect"].get("ids")
     if ids is None:
         ids = base_required(case, cwd, base, env, scratch, task)
@@ -1797,10 +1800,10 @@ def run_case(case, files, workdir, env, alter=None, stop_at_gate=False):
     given, edits the prepared copy before the step runs (the runner's own
     checks use it to break the base under test on purpose).
 
-    A case judged by a task stage (changes, acceptance, verify, gate) runs
-    the workflow's steps for real in this copy up to the Gate step, then is
-    judged on the Gate step's own run (stage gate) or on its sub-stage run
-    directly in the same tree. stop_at_gate stops when the Gate step would
+    A case judged by a task stage (changes, acceptance, verify, verify-red,
+    gate) runs the workflow's steps for real in this copy up to the Gate step,
+    then is judged on the Gate step's own run (stage gate) or on its sub-stage
+    run directly in the same tree. stop_at_gate stops when the Gate step would
     start, after every check on the way there, and, for a sub-stage, after
     working out its command (the runner's own checks use it to test the way
     to Gate without the toolchain image)."""

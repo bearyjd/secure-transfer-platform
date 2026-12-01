@@ -43,7 +43,10 @@ Acceptance tests judge the code from outside. A lead writes down what a test
 may call, in [ACCEPTANCE.md](ACCEPTANCE.md), before the tests are written;
 that file is the contract and states these rules exactly.
 
-- Tests link only the Go standard library and code under `tests/acceptance/`.
+- Tests import only the Go standard library, code under `tests/acceptance/`
+  and, to decrypt packages with keys they made, the package `filippo.io/age`
+  (none below it), whose own dependencies they therefore link. The fake
+  programs of the self-tests may encrypt with it to make such packages.
   They build the code under test with `go build`, run it as a separate
   program, and check its answers, files and network calls.
 - Each task's program lies inside the paths the task already has.
@@ -93,9 +96,10 @@ task.
 4. the acceptance ratchet (section 5): every required id must pass, once and
    then twenty times over with the race detector;
 5. changed packages' tests twenty times over, again leaving the
-   `Test_AT_NN` functions under `tests/acceptance/` to step 4. The other tests
-   of changed acceptance packages, the self-tests, also have a time budget
-   ([ACCEPTANCE.md](ACCEPTANCE.md) section 2.8).
+   `Test_AT_NN` functions under `tests/acceptance/` to step 4. When a Go file
+   there changes, the other tests of all packages under it, the self-tests, run
+   and together have a time budget ([ACCEPTANCE.md](ACCEPTANCE.md) section
+   2.8).
 
 The authoritative run is in CI, using the gate files from the base branch,
 not the ones in the agent's branch. An agent running the gate locally is a

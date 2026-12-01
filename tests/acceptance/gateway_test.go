@@ -1,6 +1,6 @@
 package acceptance
 
-// The bench of AT-09, AT-11, AT-16 and AT-17: the gateway of
+// The bench of AT-09, AT-11, AT-16, AT-17 and AT-28: the gateway of
 // docs/ACCEPTANCE.md section 6.
 //
 //	gateway run-once --appliance <file> --spool <dir> --state <dir> --receiver <url>
@@ -71,7 +71,7 @@ func newGatewayBench(t testing.TB, prog judge.Program, role string) *gatewayBenc
 		b.spool = b.low
 	}
 	b.ca = netkit.NewAuthority(t, "gateway test CA")
-	b.server, b.client = b.ca.Server(t), b.ca.Client(t, "gateway")
+	b.server, b.client = b.ca.Server(t, netkit.Names(b.dropName())), b.ca.Client(t, "gateway")
 	b.drop = b.newDrop(netkit.ServerConfig{})
 	b.startSim()
 	return b
@@ -81,6 +81,14 @@ func (b *gatewayBench) startSim() {
 	b.t.Helper()
 	b.sim = cdssim.Start(b.t, cdssim.Build(b.t, nil), b.ingress, b.high, b.low)
 	b.released = map[string]bool{}
+}
+
+// dropName is the name of the drop this gateway's role leads to.
+func (b *gatewayBench) dropName() string {
+	if b.route == low {
+		return netkit.LowDropName
+	}
+	return netkit.HighDropName
 }
 
 // parcel is a new package for a route.
