@@ -61,8 +61,11 @@ const (
 )
 
 const (
-	// ingestSlots is how many uploads are held in memory at once. Another one
-	// is answered 503 BUSY and nothing of it is read.
+	// ingestSlots is how many uploads are held in memory at once. Each role
+	// that uploads has its own share of them, so that one role cannot keep
+	// another out: HIGH-DROP gives its two roles half each, and LOW-DROP gives
+	// the gateway all of them. A further upload of a role is answered 503 BUSY
+	// and nothing of it is read.
 	ingestSlots = 4
 	// bodyTimeout is how long an upload's body may take to arrive.
 	bodyTimeout = 5 * time.Minute
@@ -110,7 +113,8 @@ type Config struct {
 
 type receiver struct {
 	Config
-	slots chan struct{}
+	// The upload slots of each role. LOW-DROP takes no promotion.
+	directSlots, promotionSlots chan struct{}
 }
 
 // New returns the handler of a receiver. It refuses a configuration that is not
@@ -127,7 +131,13 @@ func New(c Config) (http.Handler, error) {
 	default:
 		return nil, errors.New("api: the configuration is of neither HIGH-DROP nor LOW-DROP")
 	}
-	return &receiver{Config: c, slots: make(chan struct{}, ingestSlots)}, nil
+	share := ingestSlots
+	if c.Bundle != nil {
+		share = ingestSlots / 2
+	}
+	return &receiver{
+		Config: c, directSlots: make(chan struct{}, share), promotionSlots: make(chan struct{}, share),
+	}, nil
 }
 
 // ServeHTTP answers one request. It compares the request line as it was sent:
@@ -142,10 +152,10 @@ func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !ok:
 	case role == Gateway && r.Method == http.MethodPost && r.RequestURI == directPath:
-		s.upload(w, r, "application/octet-stream", wire.ParserCeiling, s.direct)
+		s.upload(w, r, "application/octet-stream", wire.ParserCeiling, s.directSlots, s.direct)
 		return
 	case role == Promotion && s.Bundle != nil && r.Method == http.MethodPost && r.RequestURI == promotionPath:
-		s.upload(w, r, "application/cbor", receipts.BundleLimit, s.promoted)
+		s.upload(w, r, "application/cbor", receipts.BundleLimit, s.promotionSlots, s.promoted)
 		return
 	case role == Management && r.Method == http.MethodGet && r.RequestURI == receiptsPath:
 		s.list(w, "")
@@ -202,9 +212,10 @@ func (s *receiver) write(w http.ResponseWriter, a answer) {
 }
 
 // upload runs steps 1 to 4 of an upload, which are the same at both paths, and
-// hands the whole body to process.
+// hands the whole body to process. It takes one of slots, those of the role that
+// asks, for as long as the body is held.
 func (s *receiver) upload(w http.ResponseWriter, r *http.Request, mediaType string, ceiling int64,
-	process func(body []byte) (answer, error)) {
+	slots chan struct{}, process func(body []byte) (answer, error)) {
 	switch {
 	case len(r.Header.Values("Content-Length")) == 0 || len(r.TransferEncoding) != 0 || r.ContentLength < 0:
 		s.refuse(w, http.StatusLengthRequired, lengthRequired)
@@ -218,8 +229,8 @@ func (s *receiver) upload(w http.ResponseWriter, r *http.Request, mediaType stri
 		return
 	}
 	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		s.refuse(w, http.StatusServiceUnavailable, busy)
 		return

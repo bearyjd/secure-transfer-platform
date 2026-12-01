@@ -59,6 +59,28 @@ func TestCiphertextMismatch(t *testing.T) {
 	}
 }
 
+// The digest alone is not enough: a validly signed manifest that names the
+// ciphertext's digest and another size is a mismatch too.
+func TestCiphertextSize(t *testing.T) {
+	key := receiptstest.Key(t)
+	keys := receiptstest.KeySet(t, receiptstest.Source, key)
+	ciphertext := []byte("synthetic")
+	pack := func(size int) []byte {
+		return receiptstest.PackageOfSize(t, key, receiptstest.ID(1), receipts.High, []string{receipts.High},
+			ciphertext, uint64(size)) //nolint:gosec // A small length.
+	}
+	if _, err := receipts.OpenPackage(pack(len(ciphertext)), keys); err != nil {
+		t.Fatalf("the accepted case: %v", err)
+	}
+	for _, size := range []int{len(ciphertext) - 1, len(ciphertext) + 1} {
+		_, err := receipts.OpenPackage(pack(size), keys)
+		code(t, err, wire.Inconsistent)
+		if m, ok := receipts.MismatchOf(err); !ok || m.Manifest.TransferID != receiptstest.ID(1) {
+			t.Errorf("size %d: no mismatch with the manifest: %v", size, err)
+		}
+	}
+}
+
 func TestItemBound(t *testing.T) {
 	// An array of very many items is refused before it is decoded.
 	many := append([]byte{0x9a, 0x00, 0x10, 0x00, 0x00}, make([]byte, 1<<20)...)
