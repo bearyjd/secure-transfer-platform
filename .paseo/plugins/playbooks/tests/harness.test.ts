@@ -27,6 +27,9 @@
 // the real harness block, and stand-ins for npm, node, make and the task
 // playbook, whose child runs the plugin's fan-out starts.
 //
+// T-240: runs canary itself, in its own worktree, with its real scripts, on a
+// stand-in for main whose gate is a stand-in.
+//
 // No polling and no sleeps: each wait resolves on the RunStore's own change
 // notifications, and a hang is caught by the runner's test timeout.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -1370,6 +1373,95 @@ describe("the factory playbook", () => {
       expect([r.status, outcome(r, "plan"), created.length]).toEqual(["completed", found, 0]);
       expect([r.steps.build!.attempts.length, r.steps.integrate!.attempts.length]).toEqual([0, 0]);
       expect(runOutcomes(r)).toEqual([expect.stringMatching(ended)]);
+    });
+  });
+});
+
+describe("the canary playbook", () => {
+  const canary = () => entries.get("canary")!.playbook!;
+
+  it("is one script step in a worktree of its own, with no agent, that anyone can start", () => {
+    expect(entries.get("canary")!.hidden).toBe(false);
+    expect(canary().steps.map((s) => [s.id, s.role])).toEqual([["run", undefined]]);
+    expect([canary().managerMode, canary().outcomes]).toEqual(["none", ["detected", "missed"]]);
+    expect(JSON.stringify(canary().isolation)).toContain("worktree");
+    const step = canary().steps[0]!;
+    expect(step.outcomes[0]).toBe("no_verdict");
+    const on = step.on as Record<string, unknown>;
+    expect([on.no_verdict, on.failure]).toEqual([expect.objectContaining({ kind: "fail" }), expect.objectContaining({ kind: "fail" })]);
+  });
+
+  describe("run with its real scripts, on a stand-in for main whose gate is a stand-in", () => {
+    const saved = { ...process.env };
+    let dir = "";
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    const put = async (name: string, text: string, mode?: number) => {
+      await mkdir(path.dirname(name), { recursive: true });
+      await writeFile(name, text);
+      if (mode) await chmod(name, mode);
+    };
+    const CATALOG = '[[canary]]\nname = "broken"\nbug = "b"\ntask = "T-010"\nfile = "internal/value.txt"\nold = "good"\nnew = "BROKEN"\nexpect = ["caught"]\n';
+    const gate = (check: string) => `#!/bin/sh\ncd "$(dirname "$0")/.."\n${check}\necho "gate: PASS $1"\n`;
+
+    beforeAll(async () => {
+      const root = path.join(scratch, "canary");
+      dir = path.join(root, "repo");
+      Object.assign(process.env, {
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@invalid",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@invalid",
+        STP_CANARY_STATE_DIR: path.join(root, "state"),
+      });
+      await cp(path.join(repo, ".paseo/plugins/playbooks"), path.join(dir, ".paseo/plugins/playbooks"), {
+        recursive: true,
+        filter: (from) => !["node_modules", "__pycache__"].includes(path.basename(from)),
+      });
+      await mkdir(path.join(dir, "scripts"), { recursive: true });
+      await cp(path.join(repo, "scripts/canary.py"), path.join(dir, "scripts/canary.py"));
+      await put(path.join(dir, "tools/canary/canaries.toml"), CATALOG);
+      await put(path.join(dir, "internal/value.txt"), "good\n");
+      await put(path.join(dir, "scripts/gate.sh"), gate("true"), 0o755);
+      git(dir, "init", "-q", "-b", "main");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", "start");
+      const origin = path.join(root, "origin.git");
+      git(root, "init", "-q", "--bare", "-b", "main", origin);
+      git(dir, "remote", "add", "origin", origin);
+      git(dir, "push", "-q", "origin", "main");
+      git(dir, "fetch", "-q", "origin");
+    });
+
+    afterAll(() => {
+      for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+      Object.assign(process.env, saved);
+    });
+
+    it.each([
+      ["rejects the bug for its reason", "if grep -q BROKEN internal/value.txt; then echo caught; exit 1; fi", "completed", "detected"],
+      ["accepts the bug", "true", "completed", "missed"],
+      ["rejects everything", "echo caught; exit 1", "failed", "no_verdict"],
+    ])("when main's gate %s", async (_, check, status, found) => {
+      await put(path.join(dir, "scripts/gate.sh"), gate(check), 0o755);
+      git(dir, "commit", "-q", "--allow-empty", "-a", "-m", "plan: this gate");
+      git(dir, "push", "-q", "origin", "HEAD:main");
+      git(dir, "fetch", "-q", "origin");
+      const main = git(dir, "rev-parse", "HEAD");
+      const entry = (await loadPlaybooks(dir)).entries.find((e) => e.id === "canary")!;
+      expect(entry.errors).toEqual([]);
+      const r = await run("canary", {}, { playbook: entry.playbook!, dir });
+      expect(r.status, r.failure ?? "").toBe(status);
+      if (status === "completed") {
+        expect(outcome(r, "run")).toBe(found);
+        expect(runOutcomes(r)).toEqual([expect.stringMatching(new RegExp(`\\b${found}\\b`))]);
+        expect(String(r.steps.run!.outputs?.reason)).toContain(`canary: ${found.toUpperCase()}: `);
+      }
+      // Main is as it was, and the run recorded what it found.
+      expect(git(path.join(scratch, "canary/origin.git"), "rev-parse", "main")).toBe(main);
+      const records = (await readFile(path.join(scratch, "canary/state/results.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+      expect(records.at(-1)).toMatchObject({ event: "end", verdict: status === "completed" ? found : "error" });
     });
   });
 });

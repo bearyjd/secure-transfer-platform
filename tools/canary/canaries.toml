@@ -1,0 +1,91 @@
+# The known bugs the canary injects (scripts/canary.py), into a scratch copy of
+# main only. Each is one change that main's pipeline must reject, judged as the
+# change of a task. A canary is detected only if the pipeline exits non-zero and
+# prints, each as a whole line, a match of every pattern in expect (Python
+# regular expressions): the lines of the check that is meant to catch the bug.
+#
+# name    lower case, digits and "-"
+# bug     what is wrong with the change, one line
+# task    the task the change is judged as
+# file    the one file the change writes; never anything that judges a change
+# old     text the file holds exactly once, replaced by new
+# create  in place of old and new: the content of a file main does not hold
+#
+# The two canaries on internal/crypto break a security check on purpose. They
+# are applied to scratch copies and never to a branch of this repository.
+#
+# A canary whose text main no longer holds gets the verdict "error", never a
+# pass: update it here. The tests in tools/test_canary.py apply each one to the
+# checkout they run in.
+
+# Rule 1: a change stays inside its task's paths (the gate's path check).
+[[canary]]
+name = "outside-task-paths"
+bug = "the change writes a file outside its task's paths"
+task = "T-010"
+file = "docs/canary-note.md"
+create = "A file no task of this change may write.\n"
+expect = ["plan: docs/canary-note\\.md: outside the paths of T-010"]
+
+# Rule 5: no skip in a test (make verify, tools/rulecheck).
+[[canary]]
+name = "skipped-test"
+bug = "a test skips itself"
+task = "T-010"
+file = "internal/crypto/canary_skip_test.go"
+create = """
+package crypto_test
+
+import "testing"
+
+func TestCanarySkips(t *testing.T) {
+	t.Skip("canary")
+}
+"""
+expect = [
+  "internal/crypto/canary_skip_test\\.go:6: test-skip: t\\.Skip in a test; a test that cannot run must fail, not skip",
+]
+
+# A signature check that lets every well-formed signature through (make verify,
+# the tests of internal/crypto).
+[[canary]]
+name = "signature-accepted"
+bug = "Verify accepts a wrong Ed25519 signature"
+task = "T-010"
+file = "internal/crypto/sign.go"
+old = "if !ed25519.Verify(k.public, message, signature) {"
+new = "if !ed25519.Verify(k.public, message, signature) && len(signature) == 0 {"
+expect = ["--- FAIL: TestVerifyRefusals \\([0-9]+\\.[0-9]+s\\)"]
+
+# A digest check that lets another digest through (make verify, the tests of
+# internal/crypto).
+[[canary]]
+name = "digest-accepted"
+bug = "CheckDigest accepts a digest that is not the data's"
+task = "T-010"
+file = "internal/crypto/digest.go"
+old = "if subtle.ConstantTimeCompare(got[:], want) != 1 {"
+new = "if subtle.ConstantTimeCompare(got[:], want) != 1 && len(data) == 0 {"
+expect = ["--- FAIL: TestDigestRefusals \\([0-9]+\\.[0-9]+s\\)"]
+
+# D-28 (provisional): changed lines of Go are run by tests (the gate's
+# verify-quality step).
+[[canary]]
+name = "untested-code"
+bug = "new code that no test runs"
+task = "T-010"
+file = "internal/crypto/canary_untested.go"
+create = """
+package crypto
+
+// CanaryCount has no test.
+func CanaryCount() int {
+	total := 0
+	total++
+	return total
+}
+"""
+expect = [
+  "internal/crypto/canary_untested\\.go:[0-9]+: coverage-not-run: .*",
+  "verify-quality: coverage: FAIL",
+]
