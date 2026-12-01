@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"syscall"
 )
 
@@ -61,6 +62,16 @@ func KeptUntilStored(events []Event, from string, stores []Store) error {
 // name outside the watched directories, through a memory mapping, or through a
 // link that was made after the moment and removed again.
 //
+// A file that was opened without a name (O_TMPFILE) is written under "#" and
+// its inode number, also once it has been given a name, and no event joins the
+// two. So after such a moment a write is also an error
+//
+//   - to the unnamed form of a file that at the end is under a name that stands
+//     for the entry and that it already had at that moment, renames aside.
+//
+// This is looked up in the file system as it is now, so it does not see a
+// half-written file that by the end has lost every such name it had then.
+//
 // A write under the name that stands for the entry is for the caller, or for
 // KeptUntilStored, to judge.
 func NotWrittenOnceStored(events []Event, from string, stores []Store) error {
@@ -92,7 +103,7 @@ func NotWrittenOnceStored(events []Event, from string, stores []Store) error {
 				if w.at <= moment {
 					continue
 				}
-				if err := mayBeStored(w, moment, store, ends[w.to]); err != nil {
+				if err := mayBeStored(w, moment, store, ends[w.to], r.there); err != nil {
 					return fmt.Errorf("%q in %s was written after %q was to be complete: %w",
 						w.where.name, w.where.dir, store.Name, err)
 				}
@@ -104,12 +115,25 @@ func NotWrittenOnceStored(events []Event, from string, stores []Store) error {
 
 // mayBeStored returns why a write after the moment may have gone into the file
 // stored for an entry, or nil if it did not.
-func mayBeStored(w written, moment int, store Store, ends []place) error {
+func mayBeStored(w written, moment int, store Store, ends []place, there map[place]*thing) error {
 	switch {
 	case w.removed:
 		return errors.New("through a name that had been deleted")
 	case len(ends) == 0 && w.to.born <= moment:
 		return errors.New("it was there then and is gone, so it may have been another name of the stored file")
+	}
+	for _, name := range store.As {
+		stored := place{store.To, name}
+		if t := there[stored]; t == nil || t.born > moment {
+			continue
+		}
+		unnamed, err := unnamedForm(stored)
+		if err != nil {
+			return err
+		}
+		if w.where.name == unnamed {
+			return fmt.Errorf("it is %q in %s, written through a file that was opened without a name", name, store.To)
+		}
 	}
 	for _, end := range ends {
 		for _, name := range store.As {
@@ -144,6 +168,24 @@ func sameEntry(a, b place) (bool, error) {
 		found[i] = info
 	}
 	return os.SameFile(found[0], found[1]), nil
+}
+
+// unnamedForm returns the name under which the kernel reports writes to the file
+// that p holds now, if that file was opened without a name. It is empty if p
+// holds nothing.
+func unnamedForm(p place) (string, error) {
+	info, err := os.Lstat(filepath.Join(p.dir, p.name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("look at the stored file: %w", err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", fmt.Errorf("look at the stored file: no inode number for %s in %s", p.name, p.dir)
+	}
+	return "#" + strconv.FormatUint(stat.Ino, 10), nil
 }
 
 // replayed is the state after the events.

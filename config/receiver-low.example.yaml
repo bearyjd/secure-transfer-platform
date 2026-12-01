@@ -1,0 +1,17 @@
+# Example for LOW-DROP. Synthetic-data development only.
+#
+# The receiver reads no YAML. Each entry below is one flag of
+# "receiver serve" (docs/ACCEPTANCE.md section 7): "name: value" stands for
+# "--name value". The paths are placeholders. Keys and certificates are made
+# outside this repository; how production ones are made, rotated and revoked is
+# an open decision (D-19).
+appliance: /etc/receiver/appliance.cbor     # record 10, role LOW-DROP
+signing-key: /etc/receiver/receipt.key      # 32-byte seed, own receipt-signing-low key
+state: /var/lib/receiver/state              # existing directory, owned by this receiver alone
+promotion-outbox: /var/lib/receiver/outbox  # existing directory, required for LOW-DROP; promotion reads it
+listen: "127.0.0.1:8443"                    # an IP address and a port
+tls-cert: /etc/receiver/tls.pem             # must name low-drop.synthetic.invalid for clients to accept it
+tls-key: /etc/receiver/tls.key
+client-ca: /etc/receiver/client-ca.pem
+gateway-cert: /etc/receiver/gateway.pem
+management-cert: /etc/receiver/management.pem

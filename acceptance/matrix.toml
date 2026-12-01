@@ -194,3 +194,24 @@ name = "Receiver given an oversized or incomplete package"
 expect = "Rejected, never marked complete"
 level = "L3"
 task = "T-080"
+
+[[test]]
+id = "AT-28"
+name = "Gateway given a package over its limit"
+expect = "Rejected, nothing sent"
+level = "L3"
+task = "T-070"
+
+[[test]]
+id = "AT-29"
+name = "Receiver asked for what its caller may not ask"
+expect = "Denied, nothing stored or disclosed"
+level = "L3"
+task = "T-080"
+
+[[test]]
+id = "AT-30"
+name = "HIGH-DROP given a bundle that fails P1 to P9 or has no HIGH recipient"
+expect = "Rejected, no HIGH receipt"
+level = "L3"
+task = "T-080"
