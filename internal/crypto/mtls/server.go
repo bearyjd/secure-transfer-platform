@@ -120,7 +120,7 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 		SessionTicketsDisabled: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if _, ok := role(state); !ok {
-				return fmt.Errorf("client certificate is no role certificate for client authentication: %w",
+				return fmt.Errorf("client certificate is no verified role certificate for client authentication: %w",
 					ErrPeerUntrusted)
 			}
 			return nil

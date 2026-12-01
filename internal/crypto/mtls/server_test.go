@@ -188,6 +188,31 @@ func TestServerRefusesOtherClients(t *testing.T) {
 	}
 }
 
+// A role certificate that is the client authority as well is trusted only where
+// it signed itself.
+func TestServerTrustsAnAuthorityAloneOnlyIfSelfSigned(t *testing.T) {
+	p := newPKI(t)
+	for name, tc := range authoritiesAlone(t, usage(x509.ExtKeyUsageClientAuth)) {
+		t.Run(name, func(t *testing.T) {
+			files := p.serverFiles()
+			files.ClientCA = tc.cert
+			files.Roles = map[string][]byte{"gateway": tc.cert}
+			var count atomic.Int32
+			m := serve(t, files, roles(&count))
+			got := talk(t, m, p.peer(tc.tls), plainGet)
+			if tc.accepted {
+				if !bytes.HasSuffix(got.answer, []byte("gateway")) || count.Load() != 1 {
+					t.Fatalf("answered %q, %v", got.answer, got.handshake)
+				}
+				return
+			}
+			if len(got.answer) != 0 || count.Load() != 0 {
+				t.Errorf("answered %q; %d requests reached the handler", got.answer, count.Load())
+			}
+		})
+	}
+}
+
 // A role certificate states the client authentication usage. It is judged at
 // the handshake, so a server starts with any.
 func TestServerNeedsTheClientUsage(t *testing.T) {
@@ -451,6 +476,9 @@ func TestServerDropsARequestWithoutARole(t *testing.T) {
 		"TLS 1.2":                 func(s *tls.ConnectionState) { s.Version = tls.VersionTLS12 },
 		"no certificate":          func(s *tls.ConnectionState) { s.PeerCertificates = nil },
 		"not verified":            func(s *tls.ConnectionState) { s.VerifiedChains = nil },
+		"a chain of the certificate alone, not self-signed": func(s *tls.ConnectionState) {
+			s.VerifiedChains = [][]*x509.Certificate{{gateway}}
+		},
 		"a role certificate that states no usage": func(s *tls.ConnectionState) {
 			other := *gateway
 			other.ExtKeyUsage = nil

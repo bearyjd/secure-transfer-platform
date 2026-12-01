@@ -14,6 +14,8 @@
 //     certificate. A server's certificate is also valid for the host in the URL,
 //     and names the drop the client was made for (DropName). No usage is asked
 //     of the authority.
+//   - A certificate may be both the authority and the peer's only where it
+//     signed itself.
 //   - A client sends a request only to a server that asked for its certificate,
 //     and a server answers one only to a client that showed a role certificate.
 //   - A server starts only with a certificate that names its own drop alone.
@@ -130,7 +132,7 @@ var keyUsageExtension = asn1.ObjectIdentifier{2, 5, 29, 15}
 // usage extension, if it has one, includes certificate signing. The library asks
 // neither of a certificate that it finds among its roots, so a leaf configured
 // as its own authority would be trusted with no issuer at all. A self-signed
-// authority may still be the certificate that is pinned.
+// authority may still be the certificate that is pinned (see unsigned).
 func loadAuthority(data []byte) (*x509.Certificate, error) {
 	certificate, err := loadCertificate(data)
 	if err != nil {
@@ -208,10 +210,29 @@ func pool(authority *x509.Certificate) *x509.CertPool {
 }
 
 // checked reports whether a connection is one on which this handshake verified
-// the peer's certificate: TLS 1.3, not resumed, and chained.
+// the peer's certificate: TLS 1.3, not resumed, and chained to the authority by
+// chains that all show an issuer's signature.
 func checked(state tls.ConnectionState) bool {
 	return state.Version == tls.VersionTLS13 && !state.DidResume &&
-		len(state.PeerCertificates) > 0 && len(state.VerifiedChains) > 0
+		len(state.PeerCertificates) > 0 && len(state.VerifiedChains) > 0 &&
+		!slices.ContainsFunc(state.VerifiedChains, unsigned)
+}
+
+// unsigned reports whether a chain shows no issuer's signature. For a
+// certificate that it finds among its roots, the library gives a chain of that
+// certificate alone and checks no signature. Such a chain counts only for a
+// certificate that signed itself: its issuer is its subject, byte for byte, and
+// its signature verifies under its own key, as a certificate authority's.
+func unsigned(chain []*x509.Certificate) bool {
+	switch len(chain) {
+	case 0:
+		return true
+	case 1:
+		only := chain[0]
+		return !bytes.Equal(only.RawIssuer, only.RawSubject) || only.CheckSignatureFrom(only) != nil
+	default:
+		return false
+	}
 }
 
 // states reports whether a certificate that a peer showed states the extended
