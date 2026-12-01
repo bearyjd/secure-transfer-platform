@@ -185,7 +185,7 @@ func TestNoReceiptWithoutThePackage(t *testing.T) {
 			if err := os.Chmod(path, 0o500); err != nil { //nolint:gosec // A directory, made unwritable.
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = os.Chmod(path, dirMode) }) //nolint:gosec // A directory.
+			t.Cleanup(func() { _ = os.Chmod(path, dirMode) })
 			if err := c.fail(s); err == nil {
 				t.Fatal("answered without storing the package")
 			}
@@ -193,7 +193,7 @@ func TestNoReceiptWithoutThePackage(t *testing.T) {
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(path, dirMode); err != nil { //nolint:gosec // A directory.
+			if err := os.Chmod(path, dirMode); err != nil {
 				t.Fatal(err)
 			}
 			s = open(t, dir)
