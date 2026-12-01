@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -138,8 +139,8 @@ func TestClientRefusesAnUntrustedServer(t *testing.T) {
 				t.Fatalf("error %v, want ErrPeerUntrusted", err)
 			}
 			got := <-results
-			if len(got.request) != 0 || got.handshake == nil {
-				t.Errorf("server received %q, handshake %v; want nothing", got.request, got.handshake)
+			if err := beyondRefusal(got.wire); err != nil || got.handshake == nil {
+				t.Errorf("the server received more than a refusal: %v; its handshake: %v", err, got.handshake)
 			}
 			if n := dials.Load(); n != 1 {
 				t.Errorf("%d connections, want 1", n)
@@ -171,8 +172,8 @@ func TestClientNeedsTheServerUsage(t *testing.T) {
 			if !errors.Is(err, ErrPeerUntrusted) {
 				t.Errorf("error %v, want ErrPeerUntrusted", err)
 			}
-			if len(got.request) != 0 || got.handshake == nil {
-				t.Errorf("server received %q, handshake %v; want nothing", got.request, got.handshake)
+			if err := beyondRefusal(got.wire); err != nil || got.handshake == nil {
+				t.Errorf("the server received more than a refusal: %v; its handshake: %v", err, got.handshake)
 			}
 		})
 	}
@@ -207,8 +208,9 @@ func TestClientOtherHandshakeFailures(t *testing.T) {
 			if err == nil || errors.Is(err, ErrPeerUntrusted) {
 				t.Fatalf("error %v, want one that is not ErrPeerUntrusted", err)
 			}
-			if got := <-results; len(got.request) != 0 {
-				t.Errorf("server received %q, want nothing", got.request)
+			got := <-results
+			if err := beyondRefusal(got.wire); err != nil || got.handshake == nil {
+				t.Errorf("the server received more than a refusal: %v; its handshake: %v", err, got.handshake)
 			}
 		})
 	}
@@ -408,7 +410,7 @@ func TestClientNeedsToBeAskedForItsCertificate(t *testing.T) {
 		body, _, err := send(t, c, request)
 		if wants {
 			got := <-asked
-			if err != nil || body != "ok" || len(got.peer) != 1 ||
+			if err != nil || got.handshake != nil || body != "ok" || len(got.peer) != 1 ||
 				!bytes.Equal(got.peer[0], p.gateway.tls.Certificate[0]) {
 				t.Errorf("connection %d: %q, %v; the server saw %d certificates", i, body, err, len(got.peer))
 			}
@@ -417,7 +419,13 @@ func TestClientNeedsToBeAskedForItsCertificate(t *testing.T) {
 		if err == nil || errors.Is(err, ErrPeerUntrusted) || errors.Is(err, ErrRequest) {
 			t.Errorf("connection %d: error %v, want one that is neither ErrPeerUntrusted nor ErrRequest", i, err)
 		}
-		if got := <-notAsked; len(got.request) != 0 {
+		// The refusal is of a finished handshake: the server could read the
+		// request, had one been sent.
+		got := <-notAsked
+		if got.handshake != nil {
+			t.Errorf("connection %d: the server's handshake did not succeed: %v", i, got.handshake)
+		}
+		if len(got.request) != 0 {
 			t.Errorf("connection %d: a server that asked for no certificate received %q", i, got.request)
 		}
 	}
@@ -505,6 +513,10 @@ func TestClientReachesItsOwnDropAlone(t *testing.T) {
 						!bytes.HasPrefix(got.request, []byte("POST /v1/ingest/direct ")) {
 						t.Fatalf("got %q, %v; server saw %q and %d certificates", body, err, got.request, len(shown))
 					}
+					// The check of the refusals below sees an exchange.
+					if beyondRefusal(got.wire) == nil {
+						t.Errorf("a whole exchange passes for a refusal")
+					}
 					return
 				}
 				if !errors.Is(err, ErrPeerUntrusted) {
@@ -515,8 +527,8 @@ func TestClientReachesItsOwnDropAlone(t *testing.T) {
 				if !errors.As(got.handshake, &alert) || alert.Op != "remote error" {
 					t.Errorf("the server's handshake ended with %v, want the client's alert", got.handshake)
 				}
-				if len(got.request) != 0 || len(shown) != 0 {
-					t.Errorf("server received %q and %d certificates; want nothing", got.request, len(shown))
+				if err := beyondRefusal(got.wire); err != nil || len(shown) != 0 {
+					t.Errorf("the server received more than a refusal: %v; %d certificates", err, len(shown))
 				}
 			})
 		}
@@ -656,10 +668,10 @@ func TestClientRefusesOtherRequests(t *testing.T) {
 	}
 }
 
-// sendChanged sends a request, after change, to a server of the test's own, and
-// returns the bytes that the server received, nil if no connection was opened,
-// and the error.
-func sendChanged(t *testing.T, change func(*http.Request)) ([]byte, error) {
+// sendChanged sends a request, after change, to a server of the test's own. It
+// returns the number of connections that the client opened, the bytes that the
+// server received of a request, and the error.
+func sendChanged(t *testing.T, change func(*http.Request)) (int32, []byte, error) {
 	t.Helper()
 	p := newPKI(t)
 	dial, results := rawServer(rawConfig(p.server.tls), okReply)
@@ -671,9 +683,24 @@ func sendChanged(t *testing.T, change func(*http.Request)) ([]byte, error) {
 	change(request)
 	_, _, err = send(t, c, request)
 	if dials.Load() == 0 {
-		return nil, err
+		return 0, nil, err
 	}
-	return (<-results).request, err
+	return dials.Load(), (<-results).request, err
+}
+
+// refusedUnopened requires that a request, after change, is refused with
+// ErrRequest and that no connection was opened for it. The count of connections
+// says so by itself: a server may receive no byte of a connection that was
+// opened.
+func refusedUnopened(t *testing.T, name string, change func(*http.Request)) {
+	t.Helper()
+	dials, received, err := sendChanged(t, change)
+	if !errors.Is(err, ErrRequest) {
+		t.Errorf("%s: error %v, want ErrRequest", name, err)
+	}
+	if dials != 0 {
+		t.Errorf("%s: %d connections opened, want none; the server received %q", name, dials, received)
+	}
 }
 
 // The request target on the wire is origin-form (RFC 9112, section 3.2.1): a
@@ -691,9 +718,7 @@ func TestClientSendsAnOriginFormTargetAlone(t *testing.T) {
 		"a query beyond ASCII":        func(r *http.Request) { r.URL.RawQuery = "a=\u00e9" },
 		"a line end in the query":     func(r *http.Request) { r.URL.RawQuery = "a=b\r\nX: y" },
 	} {
-		if wire, err := sendChanged(t, change); !errors.Is(err, ErrRequest) || wire != nil {
-			t.Errorf("%s: error %v, server received %q; want ErrRequest and no connection", name, err, wire)
-		}
+		refusedUnopened(t, name, change)
 	}
 	for target, change := range map[string]func(*http.Request){
 		"/":                       func(r *http.Request) { r.URL.Path = "" },
@@ -704,7 +729,7 @@ func TestClientSendsAnOriginFormTargetAlone(t *testing.T) {
 		"/v1/receipts?a=b%20c&d=": func(r *http.Request) { r.URL.RawQuery = "a=b%20c&d=" },
 		"/v1/https://elsewhere":   func(r *http.Request) { r.URL.Path = "/v1/https://elsewhere" },
 	} {
-		wire, err := sendChanged(t, change)
+		_, wire, err := sendChanged(t, change)
 		if err != nil || !bytes.HasPrefix(wire, []byte("GET "+target+" HTTP/1.1\r\n")) {
 			t.Errorf("%s: error %v, server received %q", target, err, wire)
 		}
@@ -722,16 +747,13 @@ func TestClientRefusesReservedHeaders(t *testing.T) {
 		}
 		for _, spelled := range []string{name, strings.ToLower(name), strings.ToUpper(name), string(alternating)} {
 			for _, values := range [][]string{{"synthetic"}, nil} {
-				wire, err := sendChanged(t, func(r *http.Request) { r.Header[spelled] = values })
-				if !errors.Is(err, ErrRequest) || wire != nil {
-					t.Errorf("%s %q: error %v, server received %q; want ErrRequest and no connection",
-						spelled, values, err, wire)
-				}
+				refusedUnopened(t, fmt.Sprintf("%s %q", spelled, values),
+					func(r *http.Request) { r.Header[spelled] = values })
 			}
 		}
 	}
 	// Names that only resemble them are ordinary fields.
-	wire, err := sendChanged(t, func(r *http.Request) {
+	_, wire, err := sendChanged(t, func(r *http.Request) {
 		r.Header["X-Host"] = []string{"synthetic"}
 		r.Header["content-type"] = []string{"synthetic"}
 		r.Header["Trailers"] = []string{"synthetic"}
@@ -757,11 +779,9 @@ func TestClientRefusesUpgradeAndTunnelRequests(t *testing.T) {
 		"CONNECT with a path":  func(r *http.Request) { r.Method = http.MethodConnect },
 		"CONNECT in lowercase": func(r *http.Request) { r.Method = "connect" },
 	} {
-		if wire, err := sendChanged(t, change); !errors.Is(err, ErrRequest) || wire != nil {
-			t.Errorf("%s: error %v, server received %q; want ErrRequest and no connection", name, err, wire)
-		}
+		refusedUnopened(t, name, change)
 	}
-	wire, err := sendChanged(t, func(r *http.Request) { r.Header.Set("Connection", "close, x-upgrade") })
+	_, wire, err := sendChanged(t, func(r *http.Request) { r.Header.Set("Connection", "close, x-upgrade") })
 	if err != nil || !bytes.HasPrefix(wire, []byte("GET /v1/receipts ")) {
 		t.Errorf("another option: error %v, server received %q", err, wire)
 	}
@@ -805,8 +825,6 @@ func silentAfter(t *testing.T, certificate tls.Certificate, reply string) (
 // upgrade fields, also to a request that asked for none, and the request's
 // context then bounds no read of it. So no 101 answer is returned.
 func TestClientReturnsNoSwitchedConnection(t *testing.T) {
-	// Far longer than anything here takes: it tells a hang from a slow host.
-	const patience = 20 * time.Second
 	p := newPKI(t)
 	for name, reply := range map[string]string{
 		"with the upgrade fields": "HTTP/1.1 101 Switching Protocols\r\nUpgrade: synthetic\r\nConnection: Upgrade\r\n\r\n",
