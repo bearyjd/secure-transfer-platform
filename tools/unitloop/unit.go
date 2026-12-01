@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -136,6 +137,8 @@ type verdict struct {
 	passed []string
 	// excluded names the test files left out of the build.
 	excluded []string
+	// results is what the run said of each test.
+	results map[string]result
 	// output is what the run printed.
 	output string
 	// ran is whether the tests were run, and profile the coverage profile the
@@ -275,7 +278,8 @@ type candidate struct {
 // halves. It returns verdicts by unit: a finished one for each unit up to the
 // furthest run that passed and, if units are left over, that of the first of
 // them, which its own run did not finish. There is always one for unit k. An
-// error means no judgement could be made.
+// error means no judgement could be made, as when a test passed in one of the
+// runs and failed in another.
 func (c *checker) settle(ctx context.Context, k int) (map[int]verdict, error) {
 	pkg := c.units[k].Package
 	var ready []candidate
@@ -302,11 +306,13 @@ func (c *checker) settle(ctx context.Context, k int) (map[int]verdict, error) {
 	// ready[failed] was run, did not finish, and why is its verdict.
 	passed, failed := 0, len(ready)
 	var why verdict
+	var runs []map[string]result
 	for i := len(ready) - 1; passed < failed; {
 		v := ready[i].verdict
 		if err := c.runTests(ctx, pkg, ready[i].plan, &v); err != nil {
 			return nil, fmt.Errorf("unit %s: %w", c.units[ready[i].k].id(), err)
 		}
+		runs = append(runs, v.results)
 		first := failed == len(ready)
 		if v.finished() {
 			passed = i + 1
@@ -320,6 +326,19 @@ func (c *checker) settle(ctx context.Context, k int) (map[int]verdict, error) {
 			i = passed + (failed-passed)/2
 		}
 	}
+	listed := map[string]bool{}
+	for _, u := range c.units {
+		if u.Package == pkg {
+			for _, t := range u.Tests {
+				listed[t] = true
+			}
+		}
+	}
+	if names := sometimes(runs, listed); len(names) > 0 {
+		return nil, fmt.Errorf("%s: %s passed in one run and failed or was skipped in another; "+
+			"a test that passes only sometimes is failing, and one whose result depends on "+
+			"which test files are built cannot be judged here", pkg, strings.Join(names, ", "))
+	}
 	verdicts := map[int]verdict{}
 	for _, r := range ready[:passed] {
 		verdicts[r.k] = verdict{}
@@ -328,6 +347,31 @@ func (c *checker) settle(ctx context.Context, k int) (map[int]verdict, error) {
 		verdicts[ready[failed].k] = why
 	}
 	return verdicts, nil
+}
+
+// sometimes names, in order, the tests that passed in one of the runs and
+// failed in another. A skip of a test that a unit lists counts as a failure, as
+// it does within one run. A run that gave no result of a test says nothing of
+// it.
+func sometimes(runs []map[string]result, listed map[string]bool) []string {
+	passed, failed := map[string]bool{}, map[string]bool{}
+	for _, results := range runs {
+		for name, r := range results {
+			switch {
+			case r.failed || r.subFailed || (listed[name] && (r.skipped || r.subSkipped)):
+				failed[name] = true
+			case r.passed:
+				passed[name] = true
+			}
+		}
+	}
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(failed)) {
+		if passed[name] {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // runTests runs the package's tests once and adds what it learns to v.
@@ -373,6 +417,7 @@ func (c *checker) runTests(ctx context.Context, pkg string, p plan, v *verdict) 
 	}
 	v.ran = true
 	results, printed := readEvents(output)
+	v.results = results
 	due := slices.Clone(p.due)
 	slices.Sort(due)
 	for _, name := range due {
