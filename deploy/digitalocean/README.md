@@ -1,7 +1,8 @@
 # Virtual test environment on DigitalOcean
 
-A stand-in for the physical hardware and the cloud appliances, to grow as
-services are built. Synthetic data only.
+A stand-in for the physical hardware and the cloud appliances. Synthetic data
+only. `test.sh` runs the local bench on it; `l4.sh` deploys the platform's
+services on it and probes them ([L4 run](#l4-run)).
 
 **No live cloud run has been made.** The OpenTofu definition has been
 validated and tested with a mocked provider, the scripts and the reaper with
@@ -10,11 +11,11 @@ and check the control panel afterwards.
 
 ## What this stands in for
 
-| Droplet | Size | Stands in for | In this slice |
-| --- | --- | --- | --- |
-| bench | s-8vcpu-16gb | CONTROL, SOURCE, clapet, HIGH-GATEWAY, LOW-GATEWAY, as containers on one kernel (profile A) | Runs the [local bench](../virtual/README.md) |
-| HIGH-DROP | s-2vcpu-4gb, Ubuntu 24.04 | The HIGH-DROP appliance | An empty host with its firewall; no receiver exists |
-| LOW-DROP | s-2vcpu-4gb, Ubuntu 24.04 | The LOW-DROP appliance | An empty host with its firewall; no receiver exists |
+| Droplet | Size | Stands in for | `up.sh`, `test.sh` (Ubuntu 24.04) | `l4.sh` (Debian 13) |
+| --- | --- | --- | --- | --- |
+| bench | s-8vcpu-16gb | CONTROL, SOURCE, clapet, HIGH-GATEWAY, LOW-GATEWAY, as containers on one kernel (profile A) | Runs the [local bench](../virtual/README.md) | Builds the images; runs those five |
+| HIGH-DROP | s-2vcpu-4gb | The HIGH-DROP appliance | An empty host with its firewall | The receiver |
+| LOW-DROP | s-2vcpu-4gb | The LOW-DROP appliance | An empty host with its firewall | The receiver and promotion |
 
 Each droplet is in its own VPC with its own firewall; what is and is not
 restricted is in [../../infrastructure/README.md](../../infrastructure/README.md).
@@ -30,8 +31,8 @@ restricted is in [../../infrastructure/README.md](../../infrastructure/README.md
 - **Peripherals.** No label printer, scanner or touchscreen.
 - **Cloud administrative separation.** One team and one token manage all three
   droplets (see TM-34 in the threat model).
-- **Nothing here is L4 evidence yet.** There are no platform services and no
-  L4 suite. A passing run shows that the bench passes on a cloud machine.
+- **Nothing here is L4 evidence yet.** No live run has been made, and the
+  probes of `l4.sh` are provisional: AT-20 and AT-21 stay unproven.
 
 ## Cost
 
@@ -124,6 +125,64 @@ created.
 are left out) to the bench host and runs the bench and its negative control
 there. With `--run` the environment stays up afterwards.
 
+## L4 run
+
+One command creates a run, deploys the platform on it, probes it and destroys it:
+
+```sh
+deploy/digitalocean/l4.sh --ttl 2h --operator-cidr 203.0.113.7/32 --confirm-create
+```
+
+It costs what the droplets cost while they exist. **It has never been run
+against a cloud.** How long it takes is not known. What was chosen for it, and
+has not been decided, is in
+[../../docs/requests/T-130.md](../../docs/requests/T-130.md).
+
+1. Creates the run as `up.sh` does, with Debian 13, whose podman is new enough
+   for [../podman](../podman/README.md).
+2. Installs podman on the three hosts, as root over SSH. On each drop host it
+   makes the user `stp` and lets unprivileged processes listen on port 443.
+3. Copies the committed tree. On the bench, `make dev-deps` and
+   `appliance.py build` build the images; the drops' are copied to their hosts.
+4. On the bench, `transferctl dev init` and the appliance's certificate script
+   make new keys and certificates naming the drops' public addresses. Each
+   drop's files go to its host, through the memory of the machine running the
+   script, and are removed from the bench.
+5. Sends one HIGH and one LOW transfer, the LOW one promoted, until signed HIGH
+   receipts reconcile both in CONTROL. A person's part, carrying the
+   authorization to SOURCE, is played by a file copy.
+6. Probes ([l4/suite.py](l4/suite.py) holds the table):
+
+| Group | What | Expected |
+| --- | --- | --- |
+| AT-20 | Reads of HIGH-DROP with no certificate and with the LOW gateway's, LOW management's and LOW-DROP's server certificates | Refused in the TLS handshake |
+| AT-20 | The same reads with the promotion certificate | 403 `FORBIDDEN` |
+| AT-21 | Writes, deletes and other requests with the first four | Refused in the TLS handshake |
+| AT-21 | Writes, deletes and other requests with the promotion certificate, its one permitted request aside | 403 `FORBIDDEN` |
+| AT-21 | The management identity's receipt lists before and after | Unchanged |
+| firewall | LOW-DROP to HIGH-DROP:22, HIGH-DROP to LOW-DROP:443 | No answer, while LOW-DROP to HIGH-DROP:443 and bench to LOW-DROP:443 connect |
+
+Anything else, an unclear answer included, fails the run. Before probing, the
+HIGH management identity must be served receipts for both transfers.
+
+7. Destroys the run, whatever happened, then runs `leftovers.py`: it fails if a
+   droplet, VPC, firewall, SSH key or node tag of the run is still listed, and
+   deletes the run's two tags (`stp-run:`, `stp-expires:`) once nothing carries
+   them. The tag `stp-env:NAME`, the default VPC and the local log file stay.
+   Volumes, snapshots and reserved addresses are not looked at.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every probe as expected and nothing of the run listed. It does not mark AT-20 or AT-21 as passing |
+| 1 | An expectation was not observed, or the teardown or the look for leftovers failed |
+| 2 | Refused, or the deployment could not be carried out |
+| 129, 130, 143 | Stopped by a signal, after the teardown |
+
+A failure of a creation or destroy step exits with that step's own status.
+`down.sh` does not look for leftovers. After using it for a run of `l4.sh`, run
+the `leftovers.py` command that the failed run printed, or look in the control
+panel.
+
 ## Runs, keys and host keys
 
 Each run has a directory, `deploy/digitalocean/.runs/RUN_ID/`, gitignored and
@@ -210,16 +269,19 @@ infrastructure/check.sh                                            # definition
 
 The first command runs the tests in a network namespace with nothing but
 loopback; plain `python3 -B -m unittest ...` also works, since the tests use a
-fake transport and stand-ins for podman, ssh and the account check. The gate
-does not run any of these yet.
+fake transport and stand-ins for podman, ssh and the account check. The probe
+tests (`test_l4_probe.py`) also need Go with the modules of `make dev-deps`, and
+openssl: they start the real receiver on the loopback interface.
+
+`make verify`, and so the gate, runs the `test_l4_*.py` tests through
+`definition_test.go`. It does not run the others or `infrastructure/check.sh`.
 
 ## Next slices
 
 1. A virtual scanner: signed labels fed to SOURCE as scanner input.
 2. A virtual printer: print jobs captured and decoded.
 3. A virtual screen: the kiosk front ends in a headless browser.
-4. The platform services as they are built: roles on the bench, receivers on
-   the two DROP droplets, per-role users, and outbound rules narrowed to the
-   architecture's paths.
+4. Per-role users, outbound rules narrowed to the architecture's paths, and
+   judged L4 tests of AT-20 and AT-21.
 5. Fault injection (L5): kill, disk full, clock skew, partition.
 6. The reaper scheduled in CI, with its own token limited to what it needs.

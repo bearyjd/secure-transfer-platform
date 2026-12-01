@@ -17,6 +17,8 @@ ENGINE=${ENGINE:-podman}
 RUNS=${STP_VTEST_RUNS:-$DO_DIR/.runs}
 # Asks DigitalOcean whose token this is. The offline tests put a stand-in here.
 ACCOUNT_CHECK=${STP_VTEST_ACCOUNT_CHECK:-$DO_DIR/account.py}
+# Looks for what is left of a destroyed run. Likewise replaced by the tests.
+LEFTOVERS=${STP_VTEST_LEFTOVERS:-$DO_DIR/leftovers.py}
 
 # shellcheck source=infrastructure/tofu-image.env
 . "$INFRA/tofu-image.env"
@@ -37,6 +39,11 @@ TTL=
 TTL_SECONDS=0
 CIDR=
 ENVIRONMENT=stp-vtest
+# The droplets' image; empty leaves the definition's default.
+IMAGE=
+# A function to run after the automatic destroy of a run that was applied, given
+# the account's VPC id and the run's expiry.
+AFTER_DOWN=
 REGION=nyc3
 RUN_ID=
 # Set to put the container engine in a session of its own, out of reach of the
@@ -242,10 +249,10 @@ prepare_run() {
 	done
 	expires=$(date -u -d "+$TTL_SECONDS seconds" +%Y-%m-%dT%H:%M:%SZ)
 	printf 'environment=%s\nregion=%s\nexpires_at=%s\n' "$ENVIRONMENT" "$REGION" "$expires" >"$dir/meta"
-	python3 -I - "$dir" "$ENVIRONMENT" "$RUN_ID" "$REGION" "$expires" "$CIDR" <<'PY'
+	python3 -I - "$dir" "$ENVIRONMENT" "$RUN_ID" "$REGION" "$expires" "$CIDR" "$IMAGE" <<'PY'
 import json, pathlib, sys
 
-directory, environment, run_id, region, expires_at, operator_cidr = sys.argv[1:]
+directory, environment, run_id, region, expires_at, operator_cidr, image = sys.argv[1:]
 directory = pathlib.Path(directory)
 nodes = ("bench", "high-drop", "low-drop")
 values = {
@@ -263,6 +270,8 @@ values = {
         for node in nodes
     },
 }
+if image:
+    values["image"] = image
 (directory / "tofu/run.auto.tfvars.json").write_text(json.dumps(values, indent=2) + "\n")
 # One copy of each private host key is enough.
 for node in nodes:
@@ -307,10 +316,10 @@ for node in ("bench", "high-drop", "low-drop"):
 PY
 }
 
-ssh_bench() { # RUN_DIR REMOTE_COMMAND
-	local dir=$1 address
-	shift
-	address=$(cat -- "$dir/bench_ip")
+ssh_node() { # RUN_DIR NODE USER REMOTE_COMMAND
+	local dir=$1 node=$2 user=$3 address
+	shift 3
+	address=$(cat -- "$dir/${node//-/_}_ip")
 	# -F /dev/null: no user configuration can loosen host key checking.
 	ssh -F /dev/null -i "$dir/id_ed25519" \
 		-o IdentitiesOnly=yes -o BatchMode=yes -o ForwardAgent=no \
@@ -318,22 +327,33 @@ ssh_bench() { # RUN_DIR REMOTE_COMMAND
 		-o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
 		-o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no \
 		-o ConnectTimeout=15 -o ServerAliveInterval=30 \
-		"bench@$address" "$@"
+		"$user@$address" "$@"
+}
+
+ssh_bench() { # RUN_DIR REMOTE_COMMAND
+	local dir=$1
+	shift
+	ssh_node "$dir" bench bench "$@"
 }
 
 # Waiting for a new machine to boot, not retrying a test. A wrong host key is
 # never accepted; it only runs out the clock and fails.
-wait_for_bench() {
-	local dir=$RUNS/$RUN_ID end=$((SECONDS + BOOT_DEADLINE_SECONDS))
-	log "waiting up to $((BOOT_DEADLINE_SECONDS / 60)) minutes for the bench host to accept SSH"
-	until ssh_bench "$dir" true >/dev/null 2>"$dir/ssh-wait.log"; do
+wait_for_ssh() { # RUN_DIR NODE USER
+	local dir=$1 node=$2 user=$3 end=$((SECONDS + BOOT_DEADLINE_SECONDS))
+	log "waiting up to $((BOOT_DEADLINE_SECONDS / 60)) minutes for the $node host to accept SSH"
+	until ssh_node "$dir" "$node" "$user" true >/dev/null 2>"$dir/ssh-wait.log"; do
 		if [ "$SECONDS" -ge "$end" ]; then
 			err "$(cat -- "$dir/ssh-wait.log")"
-			err "the bench host did not accept SSH in time"
+			err "the $node host did not accept SSH in time"
 			return 1
 		fi
 		sleep 10
 	done
+}
+
+wait_for_bench() {
+	local dir=$RUNS/$RUN_ID
+	wait_for_ssh "$dir" bench bench
 	log "waiting for cloud-init to finish on the bench host"
 	# cloud-init exits 2 when it finished with warnings; podman is what matters.
 	local version
@@ -412,6 +432,19 @@ shield_destroy() {
 	DETACH=(setsid --wait)
 }
 
+# After a destroy: removes the run's unused tags and fails if anything of the
+# run is still listed.
+sweep_leftovers() { # ACCOUNT_VPC EXPIRES_AT
+	local status=0 args
+	args=(--environment "$ENVIRONMENT" --run "$RUN_ID" --expires-at "$2" --account-vpc "$1" --apply)
+	"${DETACH[@]}" python3 -I -B "$LEFTOVERS" "${args[@]}" 2>&1 | keep || status=${PIPESTATUS[0]}
+	if [ "$status" -ne 0 ]; then
+		err "LEFTOVERS of run $RUN_ID may remain; look in the control panel, or run again:"
+		err "python3 -I deploy/digitalocean/leftovers.py ${args[*]}"
+	fi
+	return "$status"
+}
+
 # From now until exit, destroy this run on the way out, whatever the way out is.
 # With "keep-on-success", a successful exit leaves it running.
 teardown_on_exit() { # [keep-on-success]
@@ -433,9 +466,18 @@ finish_run() {
 		exit 0
 	fi
 	if [ -d "$RUNS/$RUN_ID" ]; then
+		local applied=0 vpc='' expires=''
+		# Read now: the destroy removes the run's directory.
+		if [ -e "$RUNS/$RUN_ID/apply-started" ]; then
+			applied=1
+			vpc=$(cat -- "$RUNS/$RUN_ID/account-vpc")
+			expires=$(sed -n 's/^expires_at=//p' "$RUNS/$RUN_ID/meta")
+		fi
 		log "tearing down run $RUN_ID (exit status so far: $status)"
 		if ! do_down "$RUN_ID"; then
 			teardown_failed "$RUN_ID"
+			[ "$status" -ne 0 ] || status=1
+		elif [ -n "$AFTER_DOWN" ] && [ "$applied" -eq 1 ] && ! "$AFTER_DOWN" "$vpc" "$expires"; then
 			[ "$status" -ne 0 ] || status=1
 		fi
 	fi
