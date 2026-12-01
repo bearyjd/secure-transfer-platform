@@ -15,7 +15,10 @@ Look for, in this order:
 5. Secrets, network use in tests, wall-clock time or unseeded randomness.
 6. Changes that are larger than the task needs.
 
-Choose `approved` only if you found nothing in 1 to 5. Otherwise choose
-`changes_requested` and list each finding as: file and line, what is wrong,
-and the test that would have caught it. Be specific enough that the
-implementer can act without asking you anything.
+Report the output `verdict` as `approved` only if you found nothing in 1 to 5.
+Otherwise report `changes_requested` and list each finding in the output
+`findings` as: file and line, what is wrong, and the test that would have caught
+it. Be specific enough that the implementer can act without asking you
+anything. Put the most severe finding first and keep `findings` under 3000
+characters: the middle of anything longer is cut from what the implementer is
+handed.

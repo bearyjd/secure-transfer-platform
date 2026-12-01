@@ -384,3 +384,54 @@ expect = { stage = "verify-red", outcome = "reject", lines = [
   "internal/printer/selftestprint/keepcase_test.go:5: red-first-fails-on-branch: TestHeaderKeepsCase is added by the change and fails on the branch; a new test must pass with the change",
   "verify-red: base: 1 added test(s), each fails",
 ] }
+
+# Quality checks (make verify-quality, a step of the gate). Both pairs sit on
+# the known-good package. In each pair the code is the same and only the tests
+# differ, so nothing but the rule can reject the change.
+
+[[case]]
+name = "coverage-met"
+rule = "control for coverage-below-floor: changed lines that the package's tests run pass the gate"
+title = "T-060: count the pages of a job sheet"
+base = ["patches/known-good.patch"]
+change = "patches/coverage-met.patch"
+expect = { stage = "gate", outcome = "accept", lines = [
+  "verify-quality: coverage: 6 of 6 changed line(s) that hold statements are run (100.0%); the floor is 90% (D-28)",
+  "gate: PASS T-060",
+] }
+
+[[case]]
+name = "coverage-below-floor"
+rule = "D-28: at least 90% of the changed lines of Go are run by tests"
+title = "T-060: count the pages of a job sheet"
+base = ["patches/known-good.patch"]
+change = "patches/coverage-below-floor.patch"
+expect = { stage = "gate", outcome = "reject", lines = [
+  "internal/printer/selftestprint/pages.go:9: coverage-not-run: changed line(s) 9-11, 13 are not run: no test of internal/printer/selftestprint runs them",
+  "verify-quality: coverage: 2 of 6 changed line(s) that hold statements are run (33.3%); the floor is 90% (D-28)",
+  "verify-quality: coverage: FAIL",
+  "verify-quality: fuzz: PASS",
+] }
+
+[[case]]
+name = "fuzz-required-met"
+rule = "control for fuzz-required-missing: an exported parser with a fuzz target passes the gate"
+title = "T-060: parse a job number"
+base = ["patches/known-good.patch"]
+change = "patches/fuzz-required-met.patch"
+expect = { stage = "gate", outcome = "accept", lines = [
+  "verify-quality: fuzz: 1 exported function(s) that take outside input, each called by a fuzz target",
+  "gate: PASS T-060",
+] }
+
+[[case]]
+name = "fuzz-required-missing"
+rule = "an exported function that takes untrusted input has a fuzz target"
+title = "T-060: parse a job number"
+base = ["patches/known-good.patch"]
+change = "patches/fuzz-required-missing.patch"
+expect = { stage = "gate", outcome = "reject", lines = [
+  "internal/printer/selftestprint/parse.go:10: fuzz-required: ParseJob is exported, takes input that can come from outside (text string), and no fuzz target of internal/printer/selftestprint calls it",
+  "verify-quality: fuzz: FAIL",
+  "verify-quality: coverage: PASS",
+] }
