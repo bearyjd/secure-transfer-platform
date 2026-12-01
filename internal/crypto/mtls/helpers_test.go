@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -154,6 +155,22 @@ func named[S ~string](names ...S) func(*x509.Certificate) {
 			c.DNSNames = append(c.DNSNames, string(name))
 		}
 	}
+}
+
+// wildcards returns DNS names with a "*", for a certificate of the drop own
+// beside the other drop: those that cover the other drop's name, and those that
+// do not.
+func wildcards(own, other DropName) (covering, apart []string) {
+	label, parent, _ := strings.Cut(string(other), ".")
+	ownLabel, _, _ := strings.Cut(string(own), ".")
+	covering = []string{
+		"*." + parent, "*." + strings.ToUpper(parent), "*." + parent + ".", "*-drop." + parent,
+		label[:1] + "*." + parent, "*" + label + "." + parent, label + ".*.invalid", label + ".synthetic.*", "*.*.*",
+	}
+	apart = []string{
+		"*.test", "*.invalid", "*.drop." + parent, "*." + string(own), ownLabel[:3] + "*." + parent, "x*." + parent,
+	}
+	return covering, apart
 }
 
 func addresses(a ...string) func(*x509.Certificate) {

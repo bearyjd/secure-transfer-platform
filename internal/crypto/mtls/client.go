@@ -71,9 +71,9 @@ func (d DropName) other() (DropName, bool) {
 
 // namedBy reports whether a certificate names this drop and not the other one.
 // The drop's own name counts only as written here: no wildcard, other case,
-// final dot or common name stands for it. The other drop's name counts in any
-// capitals and with a final dot too, since a certificate for both drops tells
-// neither apart.
+// final dot or common name stands for it. No DNS name of the certificate may
+// cover the other drop's name (see covers), since a certificate that stands for
+// both drops tells neither apart.
 func (d DropName) namedBy(certificate *x509.Certificate) bool {
 	other, ok := d.other()
 	if !ok {
@@ -81,12 +81,43 @@ func (d DropName) namedBy(certificate *x509.Certificate) bool {
 	}
 	named := false
 	for _, name := range certificate.DNSNames {
-		if strings.EqualFold(strings.TrimSuffix(name, "."), string(other)) {
+		if covers(name, other) {
 			return false
 		}
 		named = named || name == string(d)
 	}
 	return named
+}
+
+// covers reports whether a certificate's DNS name stands for a drop's name: in
+// any capitals, with or without a final dot, and with each "*" taken for any
+// characters within one label. That is wider than the standard library's rule,
+// which takes a "*" only for a whole first label.
+func covers(name string, drop DropName) bool {
+	labels := strings.Split(strings.ToLower(strings.TrimSuffix(name, ".")), ".")
+	return slices.EqualFunc(labels, strings.Split(string(drop), "."), matchesLabel)
+}
+
+// matchesLabel reports whether pattern, in which each "*" stands for any
+// characters, matches the whole of label.
+func matchesLabel(pattern, label string) bool {
+	parts := strings.Split(pattern, "*")
+	first, last := parts[0], parts[len(parts)-1]
+	if len(parts) == 1 {
+		return pattern == label
+	}
+	if len(label) < len(first)+len(last) || !strings.HasPrefix(label, first) || !strings.HasSuffix(label, last) {
+		return false
+	}
+	// What lies between two stars is taken where it first occurs.
+	rest := label[len(first) : len(label)-len(last)]
+	for _, part := range parts[1 : len(parts)-1] {
+		var found bool
+		if _, rest, found = strings.Cut(rest, part); !found {
+			return false
+		}
+	}
+	return true
 }
 
 // Client sends requests to one server, over mutual TLS. The zero value sends
