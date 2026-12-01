@@ -64,13 +64,13 @@ func (w *lineWatch) bytes() ([]byte, bool) {
 	return bytes.Clone(w.buf.buf.Bytes()), w.buf.overflowed
 }
 
-// Start starts the program with exactly the arguments given, as
+// Spawn starts the program with exactly the arguments given, as
 // docs/ACCEPTANCE.md section 2.2 says a program is run, and returns while it
 // runs. The test must end the run with Terminate, Kill or Crashed; a run it does
 // not end is killed when the test ends.
-func (p Program) Start(t testing.TB, args ...string) *Running {
+func (p Program) Spawn(t testing.TB, args ...string) *Running {
 	t.Helper()
-	r, err := p.start(args...)
+	r, err := p.launch(args...)
 	if err != nil {
 		t.Fatalf("starting %s %s: %v", filepath.Base(p.Path), strings.Join(args, " "), err)
 		return nil
@@ -79,7 +79,7 @@ func (p Program) Start(t testing.TB, args ...string) *Running {
 	return r
 }
 
-func (p Program) start(args ...string) (*Running, error) {
+func (p Program) launch(args ...string) (*Running, error) {
 	if !filepath.IsAbs(p.Path) {
 		return nil, fmt.Errorf("program path %q is not absolute", p.Path)
 	}
@@ -97,30 +97,30 @@ func (p Program) start(args ...string) (*Running, error) {
 	if limit == 0 {
 		limit = RunDeadline
 	}
-	r := &Running{
+	proc := &Running{
 		name: filepath.Base(p.Path) + " " + strings.Join(args, " "), scratch: scratch, limit: limit, left: p.Left,
 		stdout: &lineWatch{buf: boundedBuffer{limit: MaxOutput}, first: make(chan struct{})},
 		stderr: &raceWatch{}, exited: make(chan struct{}),
 	}
 	// The judge ends the process itself; no context does.
-	r.cmd = exec.CommandContext(context.Background(), p.Path, args...) //nolint:gosec // Running the program under test is this package's purpose.
-	r.cmd.Dir = work
-	r.cmd.Env = []string{"HOME=" + home, "TMPDIR=" + tmp, "GORACE=" + RaceSettings}
-	r.cmd.Stdout = r.stdout
-	r.cmd.Stderr = r.stderr
-	r.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	r.cmd.WaitDelay = p.Drain
-	if r.cmd.WaitDelay == 0 {
-		r.cmd.WaitDelay = pipeDelay
+	proc.cmd = exec.CommandContext(context.Background(), p.Path, args...) //nolint:gosec // Running the program under test is this package's purpose.
+	proc.cmd.Dir = work
+	proc.cmd.Env = []string{"HOME=" + home, "TMPDIR=" + tmp, "GORACE=" + RaceSettings}
+	proc.cmd.Stdout = proc.stdout
+	proc.cmd.Stderr = proc.stderr
+	proc.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.cmd.WaitDelay = p.Drain
+	if proc.cmd.WaitDelay == 0 {
+		proc.cmd.WaitDelay = pipeDelay
 	}
-	if err := r.cmd.Start(); err != nil {
+	if err := proc.cmd.Start(); err != nil {
 		return nil, errors.Join(fmt.Errorf("the program cannot be started: %w", err), os.RemoveAll(scratch))
 	}
 	go func() {
-		r.waitErr = r.cmd.Wait()
-		close(r.exited)
+		proc.waitErr = proc.cmd.Wait()
+		close(proc.exited)
 	}()
-	return r, nil
+	return proc, nil
 }
 
 // signal sends a signal to the program, or with group to its process group.
@@ -374,7 +374,7 @@ func (r *Running) kill() error {
 // of its own, as a crash point does (section 6.5): no output and nothing else.
 func (p Program) Crashed(t testing.TB, label string, args ...string) {
 	t.Helper()
-	r := p.Start(t, args...)
+	r := p.Spawn(t, args...)
 	if err := r.crashed(); err != nil {
 		r.fatal(t, label, err)
 	}

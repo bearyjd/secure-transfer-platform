@@ -321,9 +321,9 @@ class Demo:
     # ------------------------------------------------------------ the parts
 
     def transferctl(self, config, directory, *args, want=None):
-        """The administration tool, with one role's configuration and one data
-        directory, both read-only, as /config and /input."""
-        mounts = (definition.config_mount(config),
+        """The administration tool, with one role's appliance file and one data
+        directory, both read-only, as /config/appliance and /input."""
+        mounts = (*definition.config_files(config, "appliance"),
                   definition.Mount(f"data/{directory}", "/input", read_only=True))
         return self.container(definition.Spec("transferctl", args, mounts), "transferctl", want=want)
 
@@ -416,12 +416,12 @@ class Demo:
     def served(self, route):
         """The receipts the route's drop serves its management identity."""
         side = route.lower()
-        config = "control" if route == HIGH else "management-low"
+        config = "control-sync" if route == HIGH else "management-low"
         spec = definition.Spec(
             "demotool",
             ("receipts", "--drop", route, "--url", definition.drop_url(self.appliance, side),
              *definition.tls_client()),
-            (definition.config_mount(config),), network=side)
+            definition.config_files(config, "ca.pem", "drop.pem", "client.pem", "client.key"), network=side)
         line = self.container(spec, "demotool")
         return [base64.b64decode(text, validate=True) for text in line["receipts"]]
 
@@ -630,7 +630,8 @@ class Demo:
              "--signing-key", "/config/control-01.authorization-signing.seed", "--state", "/state",
              "--route", HIGH, "--valid-for", VALIDITY, "--provenance", "/exchange/high.provenance.json",
              "--out", "/out/stranger.auth"),
-            (definition.Mount("data/stranger/keys", "/config", read_only=True),
+            (*(definition.Mount(f"data/stranger/keys/{name}", f"/config/{name}", read_only=True)
+               for name in ("control-01.appliance", "control-01.authorization-signing.seed")),
              definition.Mount("data/stranger/state", "/state"), definition.Mount("data/stranger/out", "/out"),
              definition.Mount("data/control-exchange", "/exchange", read_only=True))), "control")
         self.hand_to_source("stranger.auth", self.path("stranger/out/stranger.auth").read_bytes())
@@ -642,7 +643,7 @@ class Demo:
             ("authorization", "create", "--appliance", "/config/appliance", "--signing-key",
              "/config/signing.seed", "--route", HIGH, "--valid-for", "60", "--now", PAST,
              "--out", "/exchange/expired.auth"),
-            (definition.config_mount("control"), definition.Mount("data/control-exchange", "/exchange"))),
+            (definition.config_mount("control-issue"), definition.Mount("data/control-exchange", "/exchange"))),
             "transferctl")
         self.hand_to_source("expired.auth", self.path("control-exchange/expired.auth").read_bytes())
         refuses("expired.auth", "EXPIRED")

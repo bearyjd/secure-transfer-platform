@@ -68,14 +68,14 @@ func recordEleven(p parcelOut) []byte {
 func (b *openBench) opens(label string, c sourceCall, p parcelOut, replaced ...ageopen.Key) {
 	t := b.t
 	t.Helper()
-	entry := b.model[p.id()]
+	entry := b.model[p.parcelID()]
 	if entry == nil || entry.pkg == nil {
 		t.Fatalf("preparing the test: %s opens a package the bench has not seen", label)
 	}
 	got, err := contract.VerifyPackage(entry.pkg, []contract.Trust{{
 		Appliance: c.config.ID, Purpose: records.ManifestSigning, KID: c.signer.KID(), Public: c.signer.Public,
 	}})
-	b.check(err)
+	b.sourcePrepare(err)
 	var purposes []string
 	switch {
 	case p.route() == high:
@@ -151,13 +151,13 @@ func openedPackages(t testing.TB, prog judge.Program) {
 		b.openableKeys(keys[0], keys[1])
 		label := fmt.Sprintf("opened, %d HIGH and %d LOW keys", keys[0], keys[1])
 		for _, route := range []string{high, low} {
-			p := b.sends(label+": "+route, route)
-			b.opens(label+": "+route, b.sending(p), p)
+			p := b.sourceSends(label+": "+route, route)
+			b.opens(label+": "+route, b.sourceSending(p), p)
 		}
-		kept := b.parcel(label+": LOW not promotable", low)
-		c := b.sending(kept)
+		kept := b.sourceParcel(label+": LOW not promotable", low)
+		c := b.sourceSending(kept)
 		c.rules = c.rules.with(low, func(r *sourceRule) { r.promotable = false })
-		b.accepts(label+": LOW not promotable", c, kept)
+		b.sourceAccepts(label+": LOW not promotable", c, kept)
 		b.opens(label+": LOW not promotable", c, kept)
 	}
 }
@@ -169,8 +169,8 @@ func openedLargeContents(t testing.TB, prog judge.Program) {
 	for _, route := range []string{high, low} {
 		label := "opened, a large content: " + route
 		p := b.holding(b.record(label, route), b.content(label, largeContent))
-		b.accepts(label, b.sending(p), p)
-		b.opens(label, b.sending(p), p)
+		b.sourceAccepts(label, b.sourceSending(p), p)
+		b.opens(label, b.sourceSending(p), p)
 	}
 }
 
@@ -180,14 +180,14 @@ func openedAfterNewKeys(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newOpenBench(t, prog)
 	for _, route := range []string{high, low} {
-		p := b.sends("opened, before the keys are replaced: "+route, route)
-		b.opens("opened, before the keys are replaced: "+route, b.sending(p), p)
+		p := b.sourceSends("opened, before the keys are replaced: "+route, route)
+		b.opens("opened, before the keys are replaced: "+route, b.sourceSending(p), p)
 	}
 	replaced := b.allKeys()
 	b.openableKeys(1, 2)
 	for _, route := range []string{high, low} {
 		label := "opened, every recipient key replaced: " + route
-		p := b.sends(label, route)
-		b.opens(label, b.sending(p), p, replaced...)
+		p := b.sourceSends(label, route)
+		b.opens(label, b.sourceSending(p), p, replaced...)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/crypto/mtls"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts/receiptstest"
 )
 
@@ -82,6 +84,22 @@ func lowFiles(t *testing.T) files {
 	}
 	return f
 }
+
+// highFiles are lowFiles made into those of a HIGH-DROP.
+func highFiles(t *testing.T) files {
+	t.Helper()
+	f := lowFiles(t)
+	trusted := func(purpose string) [2]any { return [2]any{purpose, receiptstest.Key(t).VerifyKey().Bytes()} }
+	f.flags["--appliance"] = f.write(t, "high", record(t, appliance.HighDrop, appliance.Test,
+		appliance.ReceiptSigningHigh, f.key.VerifyKey().Bytes(), trusted(appliance.ManifestSigning),
+		trusted(appliance.PromotionSigning), trusted(appliance.ReceiptSigningLow)))
+	delete(f.flags, "--promotion-outbox")
+	f.flags["--promotion-cert"] = f.flags["--tls-cert"]
+	return f
+}
+
+// unreadTLS stands for mtls.NewServer where a test reads no certificate.
+func unreadTLS(mtls.DropName, mtls.ServerFiles) (*mtls.Server, error) { return nil, nil }
 
 func (f files) arguments() []string {
 	args := []string{"serve"}
@@ -159,6 +177,123 @@ func TestConfigurationIsRefused(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 		refusedWith(t, f, configInvalid)
+	}
+}
+
+// The TLS server is made for the drop that the appliance record's role names
+// (docs/ACCEPTANCE.md section 5.1). The two drops here are given the same TLS
+// files, which are no certificates: nothing in them can say it.
+func TestDropNameIsTheApplianceRole(t *testing.T) {
+	for name, c := range map[string]struct {
+		files func(t *testing.T) files
+		want  mtls.DropName
+	}{
+		"HIGH-DROP": {highFiles, mtls.HighDropName},
+		"LOW-DROP":  {lowFiles, mtls.LowDropName},
+	} {
+		f := c.files(t)
+		var asked []mtls.DropName
+		_, err := configureWith(options{flags: f.flags},
+			func(drop mtls.DropName, _ mtls.ServerFiles) (*mtls.Server, error) {
+				asked = append(asked, drop)
+				return nil, nil
+			})
+		if err != nil || !slices.Equal(asked, []mtls.DropName{c.want}) {
+			t.Errorf("%s: the server was made for %q, error %v; want once, for %q", name, asked, err, c.want)
+		}
+		// The real constructor takes that name and gets as far as the files.
+		if _, err := configure(options{flags: f.flags}); err == nil || !strings.Contains(err.Error(), "server identity") {
+			t.Errorf("%s: with the real constructor: %v", name, err)
+		}
+	}
+}
+
+// LOW-DROP starts only with an outbox that is seen to be apart from its state:
+// a start removes what lies in the state's tmp/, entries still to be promoted
+// among it if the outbox is there.
+func TestOutboxApartFromState(t *testing.T) {
+	listened := errors.New("the start reached listening")
+	for name, c := range map[string]struct {
+		// lay returns the --state and the --promotion-outbox under root.
+		lay   func(t *testing.T, root string) (state, outbox string)
+		apart bool
+	}{
+		"beside it": {func(t *testing.T, root string) (string, string) {
+			return makeDir(t, root, "state"), makeDir(t, root, "outbox")
+		}, true},
+		"beside it, with a name that begins alike": {func(t *testing.T, root string) (string, string) {
+			return makeDir(t, root, "state"), makeDir(t, root, "state-outbox")
+		}, true},
+		"the state itself": {func(t *testing.T, root string) (string, string) {
+			state := makeDir(t, root, "state")
+			return state, state
+		}, false},
+		"the state under another spelling": {func(t *testing.T, root string) (string, string) {
+			state := makeDir(t, root, "state")
+			return state, state + "/."
+		}, false},
+		"the state's tmp": {func(t *testing.T, root string) (string, string) {
+			return makeDir(t, root, "state"), makeDir(t, root, "state/tmp")
+		}, false},
+		"deep in the state": {func(t *testing.T, root string) (string, string) {
+			return makeDir(t, root, "state"), makeDir(t, root, "state/a/b")
+		}, false},
+		"in the state, reached through a link": {func(t *testing.T, root string) (string, string) {
+			state := makeDir(t, root, "state")
+			makeDir(t, root, "state/tmp")
+			link(t, state, filepath.Join(root, "way"))
+			return state, filepath.Join(root, "way", "tmp")
+		}, false},
+		"around the state": {func(t *testing.T, root string) (string, string) {
+			return makeDir(t, root, "outbox/state"), filepath.Join(root, "outbox")
+		}, false},
+		"around the state, which is reached through a link": {func(t *testing.T, root string) (string, string) {
+			makeDir(t, root, "outbox/state")
+			link(t, filepath.Join(root, "outbox"), filepath.Join(root, "way"))
+			return filepath.Join(root, "way", "state"), filepath.Join(root, "outbox")
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := lowFiles(t)
+			f.flags["--state"], f.flags["--promotion-outbox"] = c.lay(t, t.TempDir())
+			s, err := configureWith(options{flags: f.flags}, unreadTLS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			env := testEnvironment(t, &stdout, &stderr)
+			env.listen = func(context.Context, string) (net.Listener, error) { return nil, listened }
+			err = s.start(context.Background(), options{flags: f.flags}, env)
+			var refused *refusal
+			switch {
+			case c.apart:
+				if !errors.Is(err, listened) {
+					t.Errorf("%v, want a start that listens", err)
+				}
+			case !errors.As(err, &refused) || refused.code != outboxUnavailable:
+				t.Errorf("%v, want %s", err, outboxUnavailable)
+			default:
+				if _, err := os.Lstat(filepath.Join(f.flags["--state"], "lock")); err == nil {
+					t.Error("a refused start opened the state")
+				}
+			}
+		})
+	}
+}
+
+func makeDir(t *testing.T, root, name string) string {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func link(t *testing.T, target, name string) {
+	t.Helper()
+	if err := os.Symlink(target, name); err != nil {
+		t.Fatal(err)
 	}
 }
 

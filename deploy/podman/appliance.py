@@ -71,18 +71,36 @@ DATA = (
 )
 
 # What each configuration directory holds: its name there, and the file of the
-# provisioning directory it is copied from. A role is given its own directory
-# and no other.
+# provisioning directory it is copied from. A role holds what its one program or
+# command reads and nothing more, and its container is given its own directory
+# and no other. CONTROL and SOURCE have a role for each set of files their
+# commands read, so that signing seeds and TLS keys go only where they are used.
 CONFIG = {
+    # label and status.
     "control": {
         "appliance": "deployment/control-01.appliance",
+    },
+    "control-issue": {
+        "appliance": "deployment/control-01.appliance",
         "signing.seed": "deployment/control-01.authorization-signing.seed",
+    },
+    # sync is on a network: it signs nothing and is not given the seed.
+    "control-sync": {
+        "appliance": "deployment/control-01.appliance",
         "ca.pem": "tls/ca.pem", "drop.pem": "tls/drop-high.pem",
         "client.pem": "tls/management-high.pem", "client.key": "tls/management-high.key",
     },
+    # status.
     "source": {
         "appliance": "deployment/source-01.appliance",
+    },
+    "source-send": {
+        "appliance": "deployment/source-01.appliance",
         "signing.seed": "deployment/source-01.manifest-signing.seed",
+        "source-policy.json": "deployment/source-policy.json",
+    },
+    "source-retry": {
+        "appliance": "deployment/source-01.appliance",
         "source-policy.json": "deployment/source-policy.json",
     },
     "gateway-high": {
@@ -123,6 +141,10 @@ CONFIG = {
 }
 
 CLIENTS = ("gateway-high", "gateway-low", "promotion", "management-high", "management-low")
+
+# The files of a role that transferctl's config check reads, and the flag each
+# is given as.
+CHECKED = {"appliance": "--appliance", "signing.seed": "--signing-key", "source-policy.json": "--policy"}
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
@@ -176,6 +198,12 @@ def safe_path(path):
 
 def config_mount(role, target="/config"):
     return Mount(f"config/{role}", target, read_only=True)
+
+
+def config_files(role, *names):
+    """Single files of a role's directory, for a container that is not to have
+    the rest of it."""
+    return tuple(Mount(f"config/{role}/{name}", f"/config/{name}", read_only=True) for name in names)
 
 
 def tls_client(ca="/config/ca.pem"):
@@ -232,7 +260,7 @@ def service(appliance, name):
             "control",
             ("sync", "--appliance", "/config/appliance", "--state", "/state",
              "--high-drop", drop_url(appliance, "high"), *tls_client()),
-            (config_mount("control"), Mount("data/control-state", "/state")),
+            (config_mount("control-sync"), Mount("data/control-state", "/state")),
             network="high")
     raise Refused(f"no service is called {name!r}")
 
@@ -249,23 +277,29 @@ def operator(program, arguments):
         if command not in ("issue", "label", "status"):
             raise Refused("control takes issue, label or status; sync is `run control-sync`")
         fixed = (*own, "/state")
+        role = "control"
+        mounts = [Mount("data/control-state", "/state")]
         if command == "issue":
+            role = "control-issue"
             fixed += ("--signing-key", "/config/signing.seed")
-        return Spec("control", (command, *fixed, *rest),
-                    (config_mount("control"), Mount("data/control-state", "/state"),
-                     Mount("data/control-exchange", "/exchange")))
+        if command != "status":
+            mounts.append(Mount("data/control-exchange", "/exchange"))
+        return Spec("control", (command, *fixed, *rest), (config_mount(role), *mounts))
     if program == "source":
         if command not in ("send", "retry", "status"):
             raise Refused("source takes send, retry or status")
         fixed = (*own, "/state", "--spool", "/spool")
+        role = "source"
+        mounts = [Mount("data/source-state", "/state"), Mount("data/cds-ingress", "/spool")]
         if command != "status":
+            role = f"source-{command}"
             fixed += ("--policy", "/config/source-policy.json")
+            # The authorization is read there.
+            mounts.append(Mount("data/source-inbox", "/inbox", read_only=True))
         if command == "send":
             fixed += ("--signing-key", "/config/signing.seed", "--ingest", "/ingest")
-        return Spec("source", (command, *fixed, *rest),
-                    (config_mount("source"), Mount("data/source-state", "/state"),
-                     Mount("data/cds-ingress", "/spool"), Mount("data/ingest", "/ingest", read_only=True),
-                     Mount("data/source-inbox", "/inbox", read_only=True)))
+            mounts.append(Mount("data/ingest", "/ingest", read_only=True))
+        return Spec("source", (command, *fixed, *rest), (config_mount(role), *mounts))
     raise Refused(f"no operator command is called {program!r}")
 
 
@@ -609,16 +643,17 @@ def init(root, name, limit=DEFAULT_LIMIT):
 
 
 def check_configuration(appliance):
-    """Has transferctl read each role's files as its program will."""
+    """Has transferctl read each role's appliance file, signing seed and release
+    policy as its program will. It is given those files of the role and no
+    certificate or TLS key."""
     for role, files in CONFIG.items():
         if "appliance" not in files:
             continue
-        args = ["config", "check", "--appliance", "/config/appliance"]
-        if role in ("source", "control", "drop-high", "drop-low", "promotion"):
-            args += ["--signing-key", "/config/signing.seed"]
-        if role == "source":
-            args += ["--policy", "/config/source-policy.json"]
-        transferctl(appliance, [config_mount(role)], *args)
+        read = [name for name in CHECKED if name in files]
+        args = ["config", "check"]
+        for name in read:
+            args += [CHECKED[name], f"/config/{name}"]
+        transferctl(appliance, config_files(role, *read), *args)
 
 
 # ----------------------------------------------------------------- systemd

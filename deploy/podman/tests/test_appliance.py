@@ -41,20 +41,93 @@ GIVEN = {
     "promotion": ("promotion", "high", {"/config": ("config/promotion", False),
                                         "/outbox": ("data/drop-low/outbox", False),
                                         "/data": ("data/promotion", True)}),
-    "control-sync": ("control", "high", {"/config": ("config/control", False),
+    "control-sync": ("control", "high", {"/config": ("config/control-sync", False),
                                          "/state": ("data/control-state", True)}),
 }
+CONTROL_STATE = {"/state": ("data/control-state", True)}
+EXCHANGE = {"/exchange": ("data/control-exchange", True)}
+SOURCE_DATA = {"/state": ("data/source-state", True), "/spool": ("data/cds-ingress", True)}
+INBOX = {"/inbox": ("data/source-inbox", False)}
 OPERATORS = {
-    "control": ("control", "", {"/config": ("config/control", False),
-                                "/state": ("data/control-state", True),
-                                "/exchange": ("data/control-exchange", True)}),
-    "source": ("source", "", {"/config": ("config/source", False),
-                              "/state": ("data/source-state", True),
-                              "/spool": ("data/cds-ingress", True),
-                              "/ingest": ("data/ingest", False),
-                              "/inbox": ("data/source-inbox", False)}),
+    "control issue": ("control", "", {"/config": ("config/control-issue", False), **CONTROL_STATE, **EXCHANGE}),
+    "control label": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE, **EXCHANGE}),
+    "control status": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE}),
+    "source send": ("source", "", {"/config": ("config/source-send", False), **SOURCE_DATA, **INBOX,
+                                   "/ingest": ("data/ingest", False)}),
+    "source retry": ("source", "", {"/config": ("config/source-retry", False), **SOURCE_DATA, **INBOX}),
+    "source status": ("source", "", {"/config": ("config/source", False), **SOURCE_DATA}),
 }
 ADDRESS = {"high": "10.89.4.10", "low": "10.89.5.10"}
+
+
+CONTROL_RECORD = "deployment/control-01.appliance"
+CONTROL_SEED = "deployment/control-01.authorization-signing.seed"
+SOURCE_RECORD = "deployment/source-01.appliance"
+SOURCE_SEED = "deployment/source-01.manifest-signing.seed"
+SOURCE_POLICY = "deployment/source-policy.json"
+
+
+def client_of(side, who):
+    """What a client of a drop reads for its connection."""
+    return {"ca.pem": "tls/ca.pem", "drop.pem": f"tls/drop-{side}.pem",
+            "client.pem": f"tls/{who}.pem", "client.key": f"tls/{who}.key"}
+
+
+def server_of(side, *clients):
+    """What a drop reads for its connections."""
+    return {"ca.pem": "tls/ca.pem", "tls.pem": f"tls/drop-{side}.pem", "tls.key": f"tls/drop-{side}.key",
+            **{f"{name}.pem": f"tls/{peer}.pem" for name, peer in clients}}
+
+
+# Every file of the configuration each container can see: its name under
+# /config, and the file of the provisioning directory behind it. Written out
+# here and not taken from appliance.py.
+SEEN = {
+    "clapet": {},
+    "gateway-high": {"appliance": "deployment/high-gateway-01.appliance", **client_of("high", "gateway-high")},
+    "gateway-low": {"appliance": "deployment/low-gateway-01.appliance", **client_of("low", "gateway-low")},
+    "drop-high": {"appliance": "deployment/high-drop-01.appliance",
+                  "signing.seed": "deployment/high-drop-01.receipt-signing-high.seed",
+                  **server_of("high", ("gateway", "gateway-high"), ("management", "management-high"),
+                              ("promotion", "promotion"))},
+    "drop-low": {"appliance": "deployment/low-drop-01.appliance",
+                 "signing.seed": "deployment/low-drop-01.receipt-signing-low.seed",
+                 **server_of("low", ("gateway", "gateway-low"), ("management", "management-low"))},
+    "promotion": {"appliance": "deployment/low-drop-01.appliance",
+                  "signing.seed": "deployment/low-drop-01.promotion-signing.seed",
+                  **client_of("high", "promotion")},
+    "control-sync": {"appliance": CONTROL_RECORD, **client_of("high", "management-high")},
+    "control issue": {"appliance": CONTROL_RECORD, "signing.seed": CONTROL_SEED},
+    "control label": {"appliance": CONTROL_RECORD},
+    "control status": {"appliance": CONTROL_RECORD},
+    "source send": {"appliance": SOURCE_RECORD, "signing.seed": SOURCE_SEED, "source-policy.json": SOURCE_POLICY},
+    "source retry": {"appliance": SOURCE_RECORD, "source-policy.json": SOURCE_POLICY},
+    "source status": {"appliance": SOURCE_RECORD},
+}
+
+
+def seen(mounts):
+    """The configuration files these mounts show a container: {path there: file
+    of the provisioning directory}. A mount of one role's directory shows all of
+    it; a mount of one of its files shows that file."""
+    files = {}
+    for mount in mounts:
+        at_config = mount.target == "/config" or mount.target.startswith("/config/")
+        parts = mount.source.split("/")
+        if not at_config and parts[0] != "config":
+            continue
+        if not at_config or parts[0] != "config" or len(parts) not in (2, 3) or not mount.read_only:
+            raise AssertionError(f"not a role's configuration, read-only under /config: {mount}")
+        held = definition.CONFIG[parts[1]]
+        if len(parts) == 2:
+            files.update({f"{mount.target}/{name}": origin for name, origin in held.items()})
+        else:
+            files[mount.target] = held[parts[2]]
+    return files
+
+
+def under_config(files):
+    return {f"/config/{name}": origin for name, origin in files.items()}
 
 
 def an_appliance(root=pathlib.Path("/srv/stp")):
@@ -82,9 +155,9 @@ class ContainerTests(unittest.TestCase):
     def specs(self):
         for name in definition.SERVICES:
             yield name, definition.service(self.appliance, name), GIVEN[name]
-        for program in OPERATORS:
-            command = "status"
-            yield program, definition.operator(program, [command]), OPERATORS[program]
+        for name, given in OPERATORS.items():
+            program, command = name.split()
+            yield name, definition.operator(program, [command]), given
 
     def test_every_service_is_in_the_table(self):
         self.assertEqual(set(definition.SERVICES), set(GIVEN))
@@ -118,7 +191,7 @@ class ContainerTests(unittest.TestCase):
 
     def test_networks(self):
         expected = {
-            "clapet": "--network=none", "control": "--network=none", "source": "--network=none",
+            "clapet": "--network=none", **{name: "--network=none" for name in OPERATORS},
             "drop-high": "--network=stp-test-high:ip=10.89.4.10",
             "drop-low": "--network=stp-test-low:ip=10.89.5.10",
             "gateway-high": "--network=stp-test-high", "gateway-low": "--network=stp-test-low",
@@ -144,7 +217,7 @@ class ContainerTests(unittest.TestCase):
             args = definition.service(self.appliance, name).args
             self.assertEqual(flag(args, "--high-drop"), "https://10.89.4.10:8443")
         self.assertEqual(definition.CONFIG["promotion"]["drop.pem"], "tls/drop-high.pem")
-        self.assertEqual(definition.CONFIG["control"]["drop.pem"], "tls/drop-high.pem")
+        self.assertEqual(definition.CONFIG["control-sync"]["drop.pem"], "tls/drop-high.pem")
 
     def test_receivers(self):
         high = definition.service(self.appliance, "drop-high")
@@ -285,6 +358,185 @@ class ConfigurationTests(unittest.TestCase):
             "--tmpfs", "/tmp:rw,mode=1777", "--env", "HOME=/tmp",
             "--volume", "/srv/stp/.provision/tls:/out:z",
             definition.base_image(), "sh", "-c", definition.certificate_script(drops)]])
+
+
+class FilesTests(unittest.TestCase):
+    """No container is given a file it does not read."""
+
+    def containers(self):
+        appliance = an_appliance()
+        for name in definition.SERVICES:
+            yield name, definition.service(appliance, name)
+        for name in SEEN:
+            if " " in name:
+                program, command = name.split()
+                yield name, definition.operator(program, [command])
+
+    def test_each_container_sees_its_files_and_no_other(self):
+        containers = dict(self.containers())
+        self.assertEqual(set(containers), set(SEEN))
+        for name, spec in containers.items():
+            with self.subTest(name):
+                self.assertEqual(seen(spec.mounts), under_config(SEEN[name]))
+
+    def test_each_file_a_container_sees_is_one_its_program_is_pointed_at(self):
+        for name, spec in self.containers():
+            with self.subTest(name):
+                self.assertEqual(set(seen(spec.mounts)), {w for w in spec.args if w.startswith("/config/")})
+
+    def test_who_sees_each_secret(self):
+        holders = {}
+        for name, spec in self.containers():
+            for origin in seen(spec.mounts).values():
+                if origin.endswith((".seed", ".key")):
+                    holders.setdefault(origin, set()).add(name)
+        # No container has management-low's key: no service uses that identity.
+        self.assertEqual(holders, {
+            CONTROL_SEED: {"control issue"},
+            SOURCE_SEED: {"source send"},
+            "deployment/high-drop-01.receipt-signing-high.seed": {"drop-high"},
+            "deployment/low-drop-01.receipt-signing-low.seed": {"drop-low"},
+            "deployment/low-drop-01.promotion-signing.seed": {"promotion"},
+            "tls/management-high.key": {"control-sync"},
+            "tls/gateway-high.key": {"gateway-high"},
+            "tls/gateway-low.key": {"gateway-low"},
+            "tls/promotion.key": {"promotion"},
+            "tls/drop-high.key": {"drop-high"},
+            "tls/drop-low.key": {"drop-low"},
+        })
+
+    def test_the_configuration_check_is_given_only_what_it_reads(self):
+        calls = []
+        with mock.patch.object(definition, "transferctl",
+                               lambda _, mounts, *args: calls.append((tuple(mounts), args))):
+            definition.check_configuration(an_appliance())
+        flags = {"/config/appliance": "--appliance", "/config/signing.seed": "--signing-key",
+                 "/config/source-policy.json": "--policy"}
+        checked = set()
+        for mounts, args in calls:
+            with self.subTest(mounts[0].source):
+                self.assertEqual(args[:2], ("config", "check"))
+                given = seen(mounts)
+                self.assertEqual(dict(zip(args[3::2], args[2::2])),
+                                 {path: flags.get(path) for path in given})
+                checked.update(given.values())
+        # Every record, seed and policy is still read; no certificate or TLS key.
+        self.assertEqual(checked, {origin for files in SEEN.values() for origin in files.values()
+                                   if origin.startswith("deployment/")})
+
+
+class DemonstrationFilesTests(unittest.TestCase):
+    """The containers the demonstration adds are given what they read."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.appliance = an_appliance(pathlib.Path(directory.name).resolve())
+        for name in definition.DATA:
+            (self.appliance.root / "data" / name).mkdir(parents=True, exist_ok=True)
+        self.demo = demo.Demo(self.appliance, say=lambda _: None)
+        self.specs = []
+
+    def data(self, relative):
+        return self.appliance.root / "data" / relative
+
+    def test_package_inspection(self):
+        self.demo.container = lambda spec, *_, **__: self.specs.append(spec)
+        for side in definition.SIDES:
+            self.specs.clear()
+            self.demo.transferctl(f"gateway-{side}", f"{side}-side/spool", "package", "inspect")
+            with self.subTest(side):
+                self.assertEqual(seen(self.specs[0].mounts), {
+                    "/config/appliance": f"deployment/{side}-gateway-01.appliance"})
+
+    def test_receipt_probes(self):
+        def container(spec, *_, **__):
+            self.specs.append(spec)
+            return {"receipts": []}
+
+        self.demo.container = container
+        for route, side in (("HIGH", "high"), ("LOW", "low")):
+            self.specs.clear()
+            self.demo.served(route)
+            with self.subTest(route):
+                self.assertEqual(seen(self.specs[0].mounts),
+                                 under_config(client_of(side, f"management-{side}")))
+
+    def test_receipt_verification(self):
+        t = demo.Transfer("HIGH", "high", "an-id", "a-digest", manifest="m", ciphertext="c")
+
+        def container(spec, *_, **__):
+            self.specs.append(spec)
+            return {"transfer_id": "an-id", "original_route": "HIGH", "outcome": "COLLECTED",
+                    "collection": "HIGH", "receiver": "r", "ingest": "DIRECT",
+                    "authorization_digest": "a-digest", "manifest_digest": "m", "ciphertext_digest": "c"}
+
+        self.demo.container = container
+        self.demo.receipt(b"synthetic", t, "HIGH", "r", "DIRECT")
+        self.assertEqual(seen(self.specs[0].mounts), {"/config/appliance": CONTROL_RECORD})
+
+    def test_authorization_verification_and_provenance(self):
+        class Stop(Exception):
+            pass
+
+        ids = {route: f"00000000-0000-7000-8000-00000000000{i}" for i, route in enumerate(demo.ROUTES)}
+
+        def container(spec, *_, **__):
+            self.specs.append(spec)
+            route = demo.LOW if "/input/low.auth" in spec.args else demo.HIGH
+            return {"transfer_id": ids[route], "route": route, "authorization_digest": "a-digest",
+                    "issuer": "control-01"}
+
+        def stop(*_):
+            raise Stop
+
+        self.demo.container = container
+        self.demo.control_status = self.demo.issue = lambda *_, **__: None
+        self.demo.authorize = lambda route, name: demo.Transfer(route, name, ids[route], "a-digest")
+        self.demo.label = stop
+        with self.assertRaises(Stop):
+            self.demo.run()
+        records = {"transferctl": SOURCE_RECORD, "demotool": CONTROL_RECORD}
+        self.assertEqual([spec.image for spec in self.specs], ["transferctl", "demotool"] * 2)
+        for spec in self.specs:
+            with self.subTest(spec.image):
+                self.assertEqual(seen(spec.mounts), {"/config/appliance": records[spec.image]})
+
+    def test_label_reading(self):
+        def container(spec, *_, **__):
+            self.specs.append(spec)
+            return {"bytes": 9}
+
+        for kind in ("auth", "scanned"):
+            self.data(f"control-exchange/high.{kind}").write_bytes(b"synthetic")
+        self.demo.container = container
+        self.demo.operator = lambda *_, **__: None
+        self.demo.label(demo.Transfer("HIGH", "high", "an-id"))
+        self.assertEqual(seen(self.specs[0].mounts), {"/config/appliance": CONTROL_RECORD})
+
+    def test_the_authorizations_made_to_be_refused(self):
+        def container(spec, *_, **__):
+            self.specs.append(spec)
+            if spec.image == "control":
+                self.data("stranger/out/stranger.auth").write_bytes(b"synthetic")
+            if spec.args[:2] == ("authorization", "create"):
+                self.data("control-exchange/expired.auth").write_bytes(b"synthetic")
+
+        self.data("control-exchange/spare.auth").write_bytes(b"synthetic")
+        self.demo.container = container
+        self.demo.send = self.demo.source_status = lambda *_, **__: None
+        self.demo.authorize = lambda route, name: demo.Transfer(route, name, "spare-id")
+        sent = {route: demo.Transfer(route, route.lower(), f"{route}-id") for route in demo.ROUTES}
+        self.demo.invalid_authorizations(sent)
+        (stranger,) = [spec for spec in self.specs if spec.image == "control"]
+        (expired,) = [spec for spec in self.specs if spec.args[:2] == ("authorization", "create")]
+        # CONTROL of the stranger: its own record and seed, not the other keys
+        # made with them.
+        keys = ("control-01.appliance", "control-01.authorization-signing.seed")
+        self.assertCountEqual(
+            [(m.source, m.target, m.read_only) for m in stranger.mounts if m.target.startswith("/config")],
+            [(f"data/stranger/keys/{name}", f"/config/{name}", True) for name in keys])
+        self.assertEqual(seen(expired.mounts), under_config(SEEN["control issue"]))
 
 
 class RecordTests(unittest.TestCase):
@@ -483,8 +735,9 @@ class LayoutTests(unittest.TestCase):
             for mount in definition.service(self.appliance, name).mounts:
                 if mount.source.startswith("data/"):
                     self.assertIn(mount.source.removeprefix("data/"), definition.DATA)
-        for program in OPERATORS:
-            for mount in definition.operator(program, ["status"]).mounts:
+        for name in OPERATORS:
+            program, command = name.split()
+            for mount in definition.operator(program, [command]).mounts:
                 if mount.source.startswith("data/"):
                     self.assertIn(mount.source.removeprefix("data/"), definition.DATA)
 

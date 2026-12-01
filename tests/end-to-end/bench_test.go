@@ -156,7 +156,7 @@ func (d *demo) startReceivers() {
 		} else {
 			args = append(args, "--promotion-outbox", d.path("outbox"))
 		}
-		process := d.programs["receiver"].Start(d.t, args...)
+		process := d.programs["receiver"].Spawn(d.t, args...)
 		line := process.Ready(d.t, route+"-DROP")
 		address := d.text(line, "address")
 		d.drops[route] = &drop{address: address, process: process}
@@ -185,13 +185,13 @@ func (d *demo) dropReceipts(route, target string) [][]byte {
 		d.t.Fatalf("ask %s-DROP for %s: %v", route, target, err)
 	}
 	if response.Status != http.StatusOK {
-		d.t.Fatalf("%s-DROP answers %s", route, response)
+		d.t.Fatalf("%s-DROP answers %s", route, response.Describe())
 	}
 	var body struct {
 		Receipts []string `json:"receipts"`
 	}
 	if err := json.Unmarshal(response.Body, &body); err != nil || body.Receipts == nil {
-		d.t.Fatalf("%s-DROP answers %s: %v", route, response, err)
+		d.t.Fatalf("%s-DROP answers %s: %v", route, response.Describe(), err)
 	}
 	var all [][]byte
 	for _, text := range body.Receipts {
