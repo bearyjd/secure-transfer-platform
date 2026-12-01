@@ -13,7 +13,8 @@
 //     usage, or any purpose alone, does not), and is byte for byte a configured
 //     certificate. A server's certificate is also valid for the host in the URL,
 //     and names the drop the client was made for (DropName). No usage is asked
-//     of the authority.
+//     of the authority, though the library applies the usages that it names to
+//     what it issued.
 //   - A certificate may be both the authority and the peer's only where it
 //     signed itself.
 //   - A client sends a request only to a server that asked for its certificate,
