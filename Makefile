@@ -15,11 +15,13 @@
 #   make verify-repeat BASE=origin/main
 #   make verify-judged BASE=origin/main IDS="AT-01 AT-02"
 #   make verify-red BASE=origin/main  new tests fail on base and pass on the branch
-#   make -s --no-print-directory next-unit SPEC=<unit spec>
+#   make -s --no-print-directory next-unit SPEC=<unit spec> SPEC_COMMIT=<id>
 #                                     the first unfinished function of the spec
-#   make unit-check SPEC=<unit spec> UNIT=<package>:<function> [BASE=<ref>]
+#   make unit-check SPEC=<unit spec> SPEC_COMMIT=<id> UNIT=<package>:<function> [BASE=<ref>]
 #                                     test that function's package with the race
 #                                     detector; coverage of the changed lines
+#                                     SPEC is the path of the unit spec in the
+#                                     tests author's commit SPEC_COMMIT
 #   make dev-shell                    a shell inside the image
 #   make dev-image-refresh            rebuild the image, new vulnerability snapshot
 #   make gate-selftest                every gate self-test fixture gets its verdict
@@ -167,7 +169,8 @@ verify-red: dev-deps
 
 # The unit loop (tools/unitloop): quick feedback while a task is built one
 # function at a time. Not a gate: scripts/gate.sh alone decides. The unit spec
-# is described in scripts/unit-input.py.
+# is described in scripts/unit-input.py, which reads it from the commit
+# SPEC_COMMIT, never from the working tree.
 #
 # Neither target builds the image or downloads a module, so neither uses the
 # network; run make dev-deps once first. Unlike a check of the gate, they keep
@@ -193,10 +196,10 @@ UNIT_RUN = $(ENGINE) run --rm -i --network=none $(DEV_USER) $(DEV_SRC) \
 
 # Judges the working tree, committed or not.
 unit-check: dev-check-host
-	@test -n "$$SPEC" && test -n "$$UNIT" || \
-		{ echo "usage: make unit-check SPEC=<unit spec> UNIT=<package>:<function> [BASE=<ref>]"; exit 1; }; \
+	@test -n "$$SPEC" && test -n "$$SPEC_COMMIT" && test -n "$$UNIT" || \
+		{ echo "usage: make unit-check SPEC=<unit spec> SPEC_COMMIT=<id> UNIT=<package>:<function> [BASE=<ref>]"; exit 1; }; \
 	$(UNIT_PREPARE); \
-	request=$$(python3 -I scripts/unit-input.py check "$$SPEC" "$$UNIT" "$${BASE:-origin/main}") || exit 1; \
+	request=$$(python3 -I scripts/unit-input.py check "$$SPEC_COMMIT" "$$SPEC" "$$UNIT" "$${BASE:-origin/main}") || exit 1; \
 	printf '%s\n' "$$request" | \
 		$(UNIT_RUN) "$$id" bash -euc 'cat >/judge/request.json; exec make --no-print-directory unit-check'
 
@@ -204,10 +207,11 @@ unit-check: dev-check-host
 # stream holds bytes a shell variable cannot, so it goes straight through the
 # pipe; if the script fails it writes nothing, and the container fails too.
 next-unit: dev-check-host
-	@test -n "$$SPEC" || { echo "usage: make next-unit SPEC=<unit spec>"; exit 1; }; \
+	@test -n "$$SPEC" && test -n "$$SPEC_COMMIT" || \
+		{ echo "usage: make next-unit SPEC=<unit spec> SPEC_COMMIT=<id>"; exit 1; }; \
 	$(UNIT_PREPARE); \
 	head=$$(git rev-parse --verify 'HEAD^{commit}') || exit 1; \
-	python3 -I scripts/unit-input.py next "$$SPEC" "$$head" | \
+	python3 -I scripts/unit-input.py next "$$SPEC_COMMIT" "$$SPEC" "$$head" | \
 		$(UNIT_RUN) "$$id" bash -euc 'IFS= read -r request; printf "%s\n" "$$request" >/judge/request.json; tar -x -C /judge -f -; test -f /judge/complete; chmod -R a-w /judge/head; exec make --no-print-directory next-unit'
 
 dev-check-host:
