@@ -19,8 +19,14 @@
 //   - a function or method with a body, and a package variable holding a
 //     function literal, that the fork did not have with the same code,
 //     comments and layout apart, in a file that is not a test file;
-//   - a mutant that the type checker rejects is not counted, and a function
-//     of which no mutant can be made is named;
+//   - an edit that is faulted only for leaving a local variable, an import or
+//     a label unused is run with a blank use of the variable, a blank import or
+//     without the label (repair.go); one with only such soft faults that cannot
+//     be written so that it builds survives;
+//   - any other edit that does not parse or that the type checker rejects is
+//     not a mutant and is not counted. A function of which no mutant can be
+//     made is named; if it had edits and all were rejected, it counts as one
+//     survivor, and if there was nothing in it to edit, it is not counted;
 //   - a mutant that runs out of time is killed, and is printed;
 //   - a mutant that does not build all the same, that gives no verdict, or that
 //     no test run could see (its file is not built here, its package uses cgo

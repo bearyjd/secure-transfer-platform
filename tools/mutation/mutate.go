@@ -110,14 +110,18 @@ type mutant struct {
 	line, column   int
 	// was and now show a reader the edit; now is "" for a removal.
 	was, now string
+	// repairs is what else must change for the file to build (repair.go), nil
+	// for nothing. It is behind a pointer so that mutants stay comparable.
+	repairs *[]patch
 }
 
-// apply is the file's source with the edit made.
+// apply is the file's source with the edit made, and its repairs.
 func (m mutant) apply(src []byte) []byte {
-	out := make([]byte, 0, len(src)-(m.end-m.start)+len(m.with))
-	out = append(out, src[:m.start]...)
-	out = append(out, m.with...)
-	return append(out, src[m.end:]...)
+	edited := patched(src, []patch{{start: m.start, end: m.end, with: m.with}})
+	if m.repairs == nil {
+		return edited
+	}
+	return patched(edited, *m.repairs)
 }
 
 // snippetRunes is how much of a piece of source a report shows.

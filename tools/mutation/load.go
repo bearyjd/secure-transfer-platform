@@ -139,9 +139,14 @@ func load(ctx context.Context, goTool goRunner, head tree, dir string) (pkg *loa
 	return pkg, "", nil
 }
 
-// check checks the types of the package made of files.
+// typeCheck is how the types of the package are checked.
+func (l *loaded) typeCheck() types.Config {
+	return types.Config{Importer: l.imp, GoVersion: l.goVersion, Sizes: types.SizesFor("gc", runtime.GOARCH)}
+}
+
+// check checks the types of the package made of files, up to the first fault.
 func (l *loaded) check(files []*ast.File, info *types.Info) error {
-	conf := types.Config{Importer: l.imp, GoVersion: l.goVersion, Sizes: types.SizesFor("gc", runtime.GOARCH)}
+	conf := l.typeCheck()
 	if _, err := conf.Check(l.path, l.fset, files, info); err != nil {
 		return fmt.Errorf("check the types of %s: %w", l.path, err)
 	}
@@ -151,9 +156,17 @@ func (l *loaded) check(files []*ast.File, info *types.Info) error {
 // accepts reports whether the package with the edit made parses and its types
 // check, as far as go/types says.
 func (l *loaded) accepts(m mutant) bool {
+	edited, faults := l.diagnose(m)
+	return edited != nil && len(faults) == 0
+}
+
+// diagnose is the edited file and every fault the type checker finds in the
+// package with it. The file is nil if the edit does not parse, or if the check
+// fails without saying where.
+func (l *loaded) diagnose(m mutant) (*ast.File, []types.Error) {
 	edited, err := parser.ParseFile(l.fset, m.file, m.apply(l.src[m.file]), parser.SkipObjectResolution)
 	if err != nil {
-		return false
+		return nil, nil
 	}
 	files := make([]*ast.File, len(l.names))
 	for i, name := range l.names {
@@ -162,5 +175,20 @@ func (l *loaded) accepts(m mutant) bool {
 			files[i] = edited
 		}
 	}
-	return l.check(files, nil) == nil
+	var faults []types.Error
+	unplaced := false
+	conf := l.typeCheck()
+	conf.Error = func(err error) {
+		var fault types.Error
+		if errors.As(err, &fault) {
+			faults = append(faults, fault)
+		} else {
+			unplaced = true
+		}
+	}
+	_, err = conf.Check(l.path, l.fset, files, nil)
+	if unplaced || (err != nil && len(faults) == 0) {
+		return nil, nil
+	}
+	return edited, faults
 }

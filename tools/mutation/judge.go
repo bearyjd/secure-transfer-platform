@@ -58,8 +58,9 @@ type checker struct {
 	runner runner
 
 	results []judged
-	// rejected counts the edits the type checker would not take.
-	rejected int
+	// rejected counts the edits the type checker would not take, and repaired
+	// those that are run with an unused name put to use (repair.go).
+	rejected, repaired int
 	// failed is whether a finding fails the check whatever the figure is.
 	failed bool
 }
@@ -87,13 +88,18 @@ func (c *checker) unrunnable(f function, why string) error {
 		}
 	}
 	if len(found) == 0 {
-		found = []mutant{{file: f.file, function: f.name, kind: opNone, line: f.line, column: 1,
-			start: f.offset, end: f.offset}}
+		found = []mutant{nothingToEdit(f)}
 	}
 	for _, m := range found {
 		c.results = append(c.results, judged{mutant: m, declaredAt: f.line, outcome: unseen, why: why})
 	}
 	return nil
+}
+
+// nothingToEdit stands for a function of which no edit can be tried.
+func nothingToEdit(f function) mutant {
+	return mutant{file: f.file, function: f.name, kind: opNone, line: f.line, column: 1,
+		start: f.offset, end: f.offset}
 }
 
 // candidate is a mutant that can be run, of a declaration at a line.
@@ -123,17 +129,31 @@ func (c *checker) candidates(pkg *loaded, funcs []function) ([]candidate, error)
 			if d.offset != f.offset {
 				continue
 			}
-			before := len(found)
-			for _, m := range generate(pkg.fset, f.file, pkg.src[f.file], d, pkg.info) {
-				if !pkg.accepts(m) {
+			before := len(found) + len(c.results)
+			made := generate(pkg.fset, f.file, pkg.src[f.file], d, pkg.info)
+			for _, m := range made {
+				switch built, fit := pkg.buildable(m); fit {
+				case notAProgram:
 					c.rejected++
-					continue
+				case unrepairable:
+					c.results = append(c.results, judged{mutant: m, declaredAt: f.line, outcome: unseen,
+						why: "the check cannot write it so that it builds"})
+				case runnable:
+					if built.repairs != nil {
+						c.repaired++
+					}
+					found = append(found, candidate{mutant: built, declaredAt: f.line})
 				}
-				found = append(found, candidate{mutant: m, declaredAt: f.line})
 			}
-			// Said out loud: nothing here is checked by the figure.
-			if len(found) == before {
-				c.report.say("verify-mutation: %s:%d: %s: no mutant of it can be made", f.file, f.line, f.name)
+			if len(found)+len(c.results) > before {
+				continue
+			}
+			// Said out loud: no edit of this function is tried. If there were
+			// edits to try, the function does not pass for want of them.
+			c.report.say("verify-mutation: %s:%d: %s: no mutant of it can be made", f.file, f.line, f.name)
+			if len(made) > 0 {
+				c.results = append(c.results, judged{mutant: nothingToEdit(f), declaredAt: f.line, outcome: unseen,
+					why: "the type checker rejects every edit of it"})
 			}
 		}
 	}
@@ -277,6 +297,10 @@ func (c *checker) summary() bool {
 		c.report.say("verify-mutation: %s:%d: %s: %d of %d mutant(s) killed",
 			first.file, first.declaredAt, first.function, killedHere, to-from)
 		from = to
+	}
+	if c.repaired > 0 {
+		c.report.say("verify-mutation: %d edit(s) leave a name or a label unused and are run with a blank use of it, "+
+			"a blank import or without the label", c.repaired)
 	}
 	if c.rejected > 0 {
 		c.report.say("verify-mutation: %d edit(s) that the type checker rejects are not counted", c.rejected)
