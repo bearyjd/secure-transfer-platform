@@ -20,8 +20,10 @@ import (
 //
 // The policy file's form is a proposal that nobody has approved
 // (docs/requests/T-006.md, item 6; D-13 is open), and which keys a package is
-// encrypted to is a cryptographic choice that needs a person (item 3). The
-// judge opens no package: it sees only how many stanzas a ciphertext has.
+// encrypted to is a cryptographic choice that needs a person (item 3). Some
+// rows open packages with keys the test made and read the sealed contents
+// (opened_test.go; item 15); the others see only how many stanzas a ciphertext
+// has.
 func Test_AT_08(t *testing.T) { at08(t, judge.Build(t, sourcePackage)) }
 
 func at08(t testing.TB, prog judge.Program) {
@@ -33,6 +35,9 @@ func at08(t testing.TB, prog judge.Program) {
 	wrongPolicyValues(t, prog)
 	unreadablePolicies(t, prog)
 	widestPolicy(t, prog)
+	openedPackages(t, prog)
+	openedLargeContents(t, prog)
+	openedAfterNewKeys(t, prog)
 }
 
 // releasedByRoute is the accepted case: each route only into its own flow, with

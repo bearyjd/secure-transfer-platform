@@ -155,6 +155,21 @@ func TestSelfAT08(t *testing.T) {
 			fails("no-escapes", "the widest policy: send"),
 			fails("attempts-up-to-15", "the widest policy: send"),
 		),
+		partOf("opened", openedPackages,
+			fails("other-keys", "the HIGH package does not open with recipient-high-01"),
+			fails("swapped-levels", "opens with recipient-low-01, a key the table does not give it"),
+			fails("one-key-repeated", "does not open with recipient-"),
+			fails("last-key-other", "the HIGH package does not open with recipient-high-03"),
+			fails("seals-other-envelope", "the sealed contents"),
+			fails("seals-other-content", "the sealed contents"),
+			fails("seals-other-digest", "the sealed contents"),
+		),
+		partOf("opened-large", openedLargeContents,
+			fails("seals-first-chunk", "a large content: HIGH: the sealed contents"),
+		),
+		partOf("opened-new-keys", openedAfterNewKeys,
+			fails("keeps-first-keys", "every recipient key replaced: HIGH", "replaced key 1"),
+		),
 	)
 }
 
