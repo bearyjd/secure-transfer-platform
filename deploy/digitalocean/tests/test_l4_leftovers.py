@@ -102,6 +102,20 @@ class Leftovers(unittest.TestCase):
         self.assertIn("another run", out)
         self.assertEqual(api.deleted(), [])
 
+    def test_a_tag_whose_use_is_not_known_is_not_deleted(self):
+        for name in (RUN_TAG, EXPIRY_TAG):
+            with self.subTest(name):
+                api = Api()
+                api.tags += [{"name": name, "resources": {}}]
+                status, out = self.run_it(api)
+                self.assertEqual(status, 1, out)
+                self.assertIn("LEFT BEHIND", out)
+                self.assertEqual(api.deleted(), [])
+        # Another's tag listed without a count says nothing about this run.
+        api = Api()
+        api.tags += [{"name": "another", "resources": {}}]
+        self.assertEqual(self.run_it(api)[0], 0)
+
     def test_every_kind_of_leftover_fails(self):
         own = f"{ENVIRONMENT}-{RUN}"
         for kind, item in (

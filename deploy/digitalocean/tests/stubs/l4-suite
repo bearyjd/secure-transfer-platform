@@ -12,6 +12,7 @@ run = pathlib.Path(argv[0])
 values = json.loads((run / "tofu/run.auto.tfvars.json").read_text())
 with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps({"program": "suite", "argv": argv, "image": values.get("image"),
+                          "token_in_env": "DIGITALOCEAN_TOKEN" in os.environ,
                           "addresses": sorted(p.name for p in run.glob("*_ip"))}) + "\n")
 ready = os.environ.get("STUB_SUITE_READY_FD")
 if ready:

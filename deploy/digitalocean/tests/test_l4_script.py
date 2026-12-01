@@ -62,6 +62,42 @@ class Script(test_scripts.Case):
         for call in self.calls("ssh"):
             self.assertIn("StrictHostKeyChecking=yes", call["argv"])
 
+    def test_a_run_id_already_in_use_leaves_the_older_run_alone(self):
+        run = self.up()
+        # The next run draws the same id: od is where new_run_id gets it.
+        programs = self.scratch / "bin"
+        programs.mkdir()
+        od = programs / "od"
+        od.write_text("#!/bin/sh\necho ' " + " ".join(re.findall("..", run.name)) + "'\n")
+        od.chmod(0o755)
+        for name, args in (("l4.sh", CREATE), ("up.sh", CREATE),
+                           ("test.sh", ["--one-shot", *CREATE])):
+            with self.subTest(name):
+                done = self.script(name, *args, PATH=f"{programs}:{self.env['PATH']}")
+                self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(self.calls(), [], done.stdout + done.stderr)
+                self.assertEqual(self.run_dirs(), [run])
+                self.assertTrue((run / "tofu/terraform.tfstate").exists())
+
+    def test_the_suite_is_not_given_the_token(self):
+        self.assertEqual(self.l4().returncode, 0)
+        (suite,) = self.calls("suite")
+        self.assertFalse(suite["token_in_env"])
+
+    def test_down_says_how_to_look_for_leftovers(self):
+        failed = self.l4(STUB_FAIL="none-left")
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        (run,) = self.run_dirs()
+        expires = re.search(r"^expires_at=(.*)$", (run / "meta").read_text(), re.M)[1]
+        done = self.script("down.sh", "--run", run.name)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        command = ("python3 -I deploy/digitalocean/leftovers.py --environment stp-vtest "
+                   f"--run {run.name} --expires-at {expires} "
+                   "--account-vpc 0f0e0d0c-default-vpc --apply")
+        self.assertIn(command, done.stdout)
+        # It is also in the run's log, which outlives the run directory.
+        self.assertIn(command, self.run_log())
+
     def test_up_keeps_the_default_image(self):
         run = self.up()
         self.assertNotIn("image", json.loads((run / "tofu/run.auto.tfvars.json").read_text()))
