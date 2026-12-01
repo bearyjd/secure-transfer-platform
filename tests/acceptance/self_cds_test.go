@@ -75,6 +75,9 @@ func TestSelfAT12(t *testing.T) {
 		fails("removes-after-partial-link", "receive the HIGH packages", "was written after"),
 		fails("writes-unlinked-after-link", "receive the HIGH packages", "had been deleted"),
 		fails("removes-after-partial-quarantine", "a name in capitals", "was written after"),
+		fails("links-unnamed-partial", "receive the HIGH packages", "opened without a name"),
+		fails("removes-after-unnamed-partial-link", "receive the HIGH packages", "opened without a name"),
+		fails("removes-after-unnamed-partial-quarantine", "a name in capitals", "opened without a name"),
 		fails("keeps-under-another-name", "receive the HIGH packages", "never left the spool"),
 	)
 }
@@ -107,6 +110,9 @@ func TestSelfAT15(t *testing.T) {
 		fails("links-partial", "was written after"),
 		fails("removes-after-partial-link", "was written after"),
 		fails("removes-after-partial-quarantine", "one byte over the limit", "was written after"),
+		fails("links-unnamed-partial", "opened without a name"),
+		fails("removes-after-unnamed-partial-link", "opened without a name"),
+		fails("removes-after-unnamed-partial-quarantine", "one byte over the limit", "opened without a name"),
 		fails("caps-at-32-mib", "a package of exactly the parser ceiling"),
 	)
 }
@@ -129,5 +135,7 @@ func TestSelfAT15Receive(t *testing.T) {
 		fails("removes-before-quarantine", "one byte over the limit", "left the spool before"),
 		fails("links-partial", "the accepted case", "was written after"),
 		fails("removes-after-partial-quarantine", "one byte over the limit", "was written after"),
+		fails("links-unnamed-partial", "the accepted case", "opened without a name"),
+		fails("removes-after-unnamed-partial-quarantine", "one byte over the limit", "opened without a name"),
 	)
 }

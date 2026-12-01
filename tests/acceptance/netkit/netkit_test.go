@@ -2,8 +2,10 @@ package netkit_test
 
 import (
 	"bytes"
+	"crypto/x509"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,6 +152,20 @@ func TestWhatAClientRefuses(t *testing.T) {
 	older.OldTLS = true
 	if response, err := older.Do(t, "GET", "/", "", nil); err != nil || response.Status != 200 {
 		t.Errorf("a TLS 1.2 client at a TLS 1.2 server: %v %v", response, err)
+	}
+}
+
+func TestNamesOfAServerCertificate(t *testing.T) {
+	t.Parallel()
+	ca := netkit.NewAuthority(t, "a CA")
+	for _, names := range [][]string{nil, {netkit.LowDropName}, {netkit.HighDropName, netkit.LowDropName}} {
+		c, err := x509.ParseCertificate(ca.Server(t, netkit.Names(names...)).DER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(c.DNSNames, names) || len(c.IPAddresses) != 1 || c.IPAddresses[0].String() != netkit.Loopback {
+			t.Errorf("%q: the certificate has the names %q and the addresses %v", names, c.DNSNames, c.IPAddresses)
+		}
 	}
 }
 
