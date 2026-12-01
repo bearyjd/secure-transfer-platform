@@ -304,8 +304,13 @@ func (c *Client) URL() string {
 // Its header holds no Host, Transfer-Encoding, Content-Length or Trailer field
 // in any capitals: the transport writes those from the request's own fields. It
 // asks for no other protocol and no tunnel: it has no Upgrade field, no
-// "upgrade" in a Connection field, and its method is not CONNECT. Otherwise the
-// error is ErrRequest and no connection is opened.
+// "upgrade" in a Connection field, and its method is not CONNECT in any
+// capitals. Otherwise the error is ErrRequest and no connection is opened.
+//
+// The rule on CONNECT is broader than the contract's, which names CONNECT
+// alone: methods are case-sensitive (RFC 9110, section 9.1), so "connect" is
+// another method. It is refused too, in case a server or an intermediary reads
+// it as CONNECT. No program has a use for it.
 //
 // The request goes only to a server that asked for the client's certificate in
 // the handshake.
