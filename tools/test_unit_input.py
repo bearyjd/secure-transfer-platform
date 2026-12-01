@@ -5,7 +5,7 @@ make next-unit, on the host and in the container.
     python3 -I tools/test_unit_input.py
 
 The spec parser is tested in this process; the commands run on a copy of the
-script in a throwaway repository. The make recipes run with stand-ins for the
+script in a throwaway repository, where a commit holds the unit spec. The make recipes run with stand-ins for the
 container engine and for go. Offline; no third-party packages. `make verify`
 runs this.
 """
@@ -30,6 +30,11 @@ sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location("unit_input", SCRIPTS / "unit-input.py")
 ui = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
+
+# Where the throwaway repository keeps its unit spec, and what the commands say
+# when they are not given the full id of the commit that holds it.
+PATH = "docs/units/T-020.toml"
+NOT_AN_ID = "SPEC_COMMIT must be the full id"
 
 SPEC = b'''task = "T-020"
 
@@ -182,8 +187,8 @@ class Commands(unittest.TestCase):
         (self.repo / "scripts").mkdir(parents=True)
         for name in ("unit-input.py", "export-tree.py"):
             shutil.copy(SCRIPTS / name, self.repo / "scripts" / name)
-        self.spec = self.tmp / "units.toml"
-        self.spec.write_bytes(SPEC)
+        self.spec = PATH
+        self.write(PATH, SPEC)
         self.write("internal/a/a.go", "package a\n\nfunc A() {}\n\nfunc B() {}\n")
         self.write("internal/a/gone.go", "package a\n")
         self.write("internal/a/a_test.go", "package a\n")
@@ -192,6 +197,8 @@ class Commands(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.commit("start")
         self.start = self.git("rev-parse", "HEAD").strip()
+        # The commit that holds the unit spec, standing in for the tests author's.
+        self.spec_commit = self.start
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
 
     def write(self, name, text):
@@ -206,10 +213,18 @@ class Commands(unittest.TestCase):
     def commit(self, subject):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", subject)
+        return self.git("rev-parse", "HEAD").strip()
 
     def run_script(self, *args):
+        # The limit only turns a read that hangs into a failure.
         return subprocess.run([sys.executable, "-I", "scripts/unit-input.py", *args], cwd=self.repo,
-                              env=self.env, capture_output=True)
+                              env=self.env, capture_output=True, timeout=60)
+
+    def check_args(self, unit="internal/a:Parse", base="origin/main", commit=None, spec=None):
+        return ("check", commit or self.spec_commit, spec or self.spec, unit, base)
+
+    def next_args(self, head="HEAD", commit=None, spec=None):
+        return ("next", commit or self.spec_commit, spec or self.spec, head)
 
     def request(self, *args):
         out = self.run_script(*args)
@@ -218,7 +233,7 @@ class Commands(unittest.TestCase):
         return json.loads(line), rest
 
     def check(self, base="origin/main"):
-        got, rest = self.request("check", str(self.spec), "internal/a:Parse", base)
+        got, rest = self.request(*self.check_args(base=base))
         self.assertEqual(rest, b"")
         return got
 
@@ -275,26 +290,94 @@ class Commands(unittest.TestCase):
 
     def test_a_link_for_a_new_source_file_is_refused(self):
         (self.repo / "internal/a/link.go").symlink_to("a.go")
-        self.refused("not a regular file", "check", str(self.spec), "internal/a:Parse", "origin/main")
+        self.refused("not a regular file", *self.check_args())
 
     def test_check_refuses_an_unknown_unit_or_base(self):
-        self.refused("is not a unit of the spec", "check", str(self.spec), "internal/a:Other", "origin/main")
-        self.refused("unit-input:", "check", str(self.spec), "internal/a:Parse", "origin/gone")
-        self.refused("unit-input:", "check", str(self.spec), "internal/a:Parse", "--all")
+        self.refused("is not a unit of the spec", *self.check_args(unit="internal/a:Other"))
+        self.refused("unit-input:", *self.check_args(base="origin/gone"))
+        self.refused("unit-input:", *self.check_args(base="--all"))
 
     def test_refuses_a_spec_it_cannot_read(self):
-        self.refused("cannot read the unit spec", "check", str(self.tmp / "none"), "internal/a:Parse", "main")
-        self.refused("not a regular file", "next", str(self.tmp), "HEAD")
-        fifo = self.tmp / "fifo"
-        os.mkfifo(fifo)
-        self.refused("not a regular file", "next", str(fifo), "HEAD")
-        self.spec.write_text("task = 1\n")
-        self.refused("unit-input:", "next", str(self.spec), "HEAD")
+        self.refused("holds no file", *self.check_args(spec="docs/units/none.toml"))
+        self.refused("not a regular file", *self.next_args(spec="docs/units"))
+        link = "docs/units/link.toml"
+        (self.repo / link).symlink_to("T-020.toml")
+        linked = self.commit("a link to the spec")
+        self.refused("not a regular file", *self.next_args(commit=linked, spec=link))
+        self.write(PATH, "task = 1\n")
+        bad = self.commit("a bad spec")
+        self.refused("unit spec", *self.next_args(commit=bad))
+        self.write(PATH, SPEC + b"#" * ui.MAX_SPEC_BYTES)
+        big = self.commit("a spec over the limit")
+        self.refused("is over", *self.next_args(commit=big))
+
+    def test_the_spec_is_named_by_its_path_in_the_repository(self):
+        for path in (str(self.repo / PATH), "", "./" + PATH, "docs/../" + PATH, "docs//units/T-020.toml",
+                     PATH + "/", "../repo/" + PATH, ":(top)" + PATH, "docs/units/*.toml"):
+            with self.subTest(path):
+                out = self.run_script("next", self.spec_commit, path, "HEAD")
+                self.assertEqual((out.returncode, out.stdout), (1, b""), out.stderr)
+                self.assertIn(b"unit-input:", out.stderr)
+
+    def weakened(self):
+        """What an implementer might make of the spec: one unit, one test."""
+        return spec(package='"internal/a"', function='"Parse"', tests='["TestParse"]')
+
+    def test_the_spec_is_read_from_the_given_commit_only(self):
+        # Changed in a later commit, then again on disk: neither is read.
+        self.write(PATH, self.weakened())
+        self.commit("T-020: change the spec")
+        self.write(PATH, "task = 1\n")
+        self.assertEqual(self.check()["unit"], "internal/a:Parse")
+        self.assertEqual(self.check()["units"], ui.parse_spec(SPEC)["units"])
+        got, _ = self.request(*self.next_args())
+        self.assertEqual(got["units"], ui.parse_spec(SPEC)["units"])
+
+    def test_a_pipe_or_no_file_on_disk_changes_nothing(self):
+        (self.repo / PATH).unlink()
+        self.assertEqual(self.check()["units"], ui.parse_spec(SPEC)["units"])
+        os.mkfifo(self.repo / PATH)
+        self.assertEqual(self.check()["units"], ui.parse_spec(SPEC)["units"])
+
+    def test_a_replaced_object_does_not_stand_in_for_the_spec(self):
+        old = self.git("rev-parse", f"HEAD:{PATH}").strip()
+        (self.tmp / "other").write_bytes(self.weakened())
+        new = self.git("hash-object", "-w", str(self.tmp / "other")).strip()
+        self.git("replace", old, new)
+        self.assertEqual(self.check()["units"], ui.parse_spec(SPEC)["units"])
+
+    def test_the_commit_is_given_by_its_full_id(self):
+        self.git("tag", "-a", "-m", "tag", "spec")
+        tag = self.git("rev-parse", "spec").strip()
+        for given in ("HEAD", "main", "spec", self.start[:12], self.start.upper(), self.start + "^",
+                      "--all", "", " " + self.start):
+            with self.subTest(given):
+                for args in (("check", given, PATH, "internal/a:Parse", "origin/main"),
+                             ("next", given, PATH, "HEAD")):
+                    self.refused(NOT_AN_ID, *args)
+        self.refused("is not a commit", *self.next_args(commit=tag))
+        self.refused("unit-input:", *self.next_args(commit="0" * 40))
+        tree = self.git("rev-parse", "HEAD^{tree}").strip()
+        self.refused("unit-input:", *self.next_args(commit=tree))
+
+    def test_the_commit_is_in_the_history_of_what_is_judged(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.write(PATH, self.weakened())
+        side = self.commit("a spec on another branch")
+        self.git("checkout", "-q", "main")
+        for args in (self.check_args(commit=side), self.next_args(commit=side)):
+            self.refused("is not in the history of", *args)
+        # A commit that comes after the one judged is not in its history either.
+        self.write(PATH, self.weakened())
+        later = self.commit("T-020: later")
+        self.refused("is not in the history of", *self.next_args(head=self.start, commit=later))
+        got, _ = self.request(*self.next_args(commit=later))
+        self.assertEqual(len(got["units"]), 1)
 
     def test_next_streams_the_request_then_the_commit_only(self):
         self.write("internal/a/a.go", "package a // not committed\n")
         self.write("internal/a/untracked.go", "package a\n")
-        got, stream = self.request("next", str(self.spec), "HEAD")
+        got, stream = self.request(*self.next_args())
         self.assertEqual(got, {"mode": "next", **ui.parse_spec(SPEC), "head": self.start, "uncommitted": 2})
         with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as tar:
             names = tar.getnames()
@@ -305,7 +388,7 @@ class Commands(unittest.TestCase):
 
     def test_next_counts_no_change_in_a_clean_tree_and_writes_nothing(self):
         before = self.snapshot()
-        got, _ = self.request("next", str(self.spec), self.start)
+        got, _ = self.request(*self.next_args(head=self.start))
         self.assertEqual(got["uncommitted"], 0)
         self.check()
         self.assertEqual(self.snapshot(), before)
@@ -315,13 +398,15 @@ class Commands(unittest.TestCase):
         return {str(p.relative_to(self.repo)): p.read_bytes() for p in sorted(self.repo.rglob("*")) if p.is_file()}
 
     def test_next_refuses_a_commit_that_is_not_there_or_cannot_be_exported(self):
-        self.refused("unit-input:", "next", str(self.spec), "0" * 40)
+        self.refused("unit-input:", *self.next_args(head="0" * 40))
         (self.repo / "link").symlink_to("notes.txt")
         self.commit("a link")
-        self.refused("cannot export the tree", "next", str(self.spec), "HEAD")
+        self.refused("cannot export the tree", *self.next_args())
 
     def test_usage(self):
-        for args in ((), ("check", "a", "b"), ("next", "a"), ("list", "a", "b")):
+        for args in ((), ("check", "a", "b"), ("next", "a"), ("list", "a", "b"),
+                     # Without a commit for the spec, as before there was one.
+                     ("check", "a", "b", "c"), ("next", "a", "b")):
             out = self.run_script(*args)
             self.assertEqual((out.returncode, out.stdout), (2, b""), args)
             self.assertIn(b"usage:", out.stderr)
@@ -364,7 +449,7 @@ class MakeTargets(unittest.TestCase):
         self.record.write_text(self.image + "\n")
         # make verify runs these tests under a make of its own, in the image.
         for name in ("STP_DEV_CONTAINER", "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES",
-                     "SPEC", "UNIT", "BASE"):
+                     "SPEC", "SPEC_COMMIT", "UNIT", "BASE"):
             self.env.pop(name, None)
         self.env.update(FAKE_LOG=str(self.log), FAKE_INPUTS=inputs)
 
@@ -372,6 +457,9 @@ class MakeTargets(unittest.TestCase):
         return subprocess.run(["make", "-s", "--no-print-directory", f"ENGINE={self.engine}",
                                f"DEV_CACHE={self.cache}", *args], cwd=self.repo, env=self.env,
                               capture_output=True, text=True)
+
+    def spec_args(self, commit=None):
+        return (f"SPEC={self.spec}", f"SPEC_COMMIT={commit or self.spec_commit}")
 
     def calls(self):
         if not self.log.exists():
@@ -402,7 +490,7 @@ class MakeTargets(unittest.TestCase):
 
     def test_unit_check_sends_the_request_to_one_offline_container(self):
         self.write("internal/a/new.go", "package a\n")
-        out = self.make("unit-check", f"SPEC={self.spec}", "UNIT=internal/a:Parse")
+        out = self.make("unit-check", *self.spec_args(), "UNIT=internal/a:Parse")
         self.assertEqual(out.returncode, 0, out.stderr)
         run = self.one_run()
         self.assertIn("make --no-print-directory unit-check", run["argv"][-1])
@@ -411,7 +499,7 @@ class MakeTargets(unittest.TestCase):
         self.assertEqual(request["changed"], {"internal/a/new.go": [[1, 1]]})
 
     def test_next_unit_sends_the_request_and_the_commit(self):
-        out = self.make("next-unit", f"SPEC={self.spec}")
+        out = self.make("next-unit", *self.spec_args())
         self.assertEqual(out.returncode, 0, out.stderr)
         run = self.one_run()
         self.assertIn("make --no-print-directory next-unit", run["argv"][-1])
@@ -421,28 +509,42 @@ class MakeTargets(unittest.TestCase):
             self.assertIn("complete", tar.getnames())
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_the_spec_sent_is_the_commits_not_the_one_on_disk(self):
+        self.write(PATH, spec(package='"internal/a"', function='"Parse"', tests='["TestParse"]'))
+        self.commit("T-020: change the spec")
+        self.write(PATH, "task = 1\n")
+        self.assertEqual(self.make("unit-check", *self.spec_args(), "UNIT=internal/a:Parse").returncode, 0)
+        self.assertEqual(self.make("next-unit", *self.spec_args()).returncode, 0)
+        sent = [json.loads(run["stdin"].partition("\n")[0]) for run in self.runs()]
+        self.assertEqual([r["units"] for r in sent], [ui.parse_spec(SPEC)["units"]] * 2)
+
     def test_a_failing_container_fails_the_target(self):
         self.env["FAKE_STATUS"] = "1"
         for args in (("next-unit",), ("unit-check", "UNIT=internal/a:Parse")):
-            self.assertNotEqual(self.make(*args, f"SPEC={self.spec}").returncode, 0, args)
+            self.assertNotEqual(self.make(*args, *self.spec_args()).returncode, 0, args)
         self.assertEqual(len(self.runs()), 2)
 
     def test_a_refused_request_fails_the_target(self):
-        self.spec.write_text("task = 1\n")
-        out = self.make("unit-check", f"SPEC={self.spec}", "UNIT=internal/a:Parse")
+        self.write(PATH, "task = 1\n")
+        bad = self.commit("a bad spec")
+        out = self.make("unit-check", *self.spec_args(bad), "UNIT=internal/a:Parse")
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("unit-input:", out.stderr)
         self.assertEqual(self.runs(), [])
         # next-unit pipes into the container, which gets nothing; it is the
         # container that then fails the target.
         self.env["FAKE_STATUS"] = "1"
-        out = self.make("next-unit", f"SPEC={self.spec}")
+        out = self.make("next-unit", *self.spec_args(bad))
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("unit-input:", out.stderr)
         self.assertEqual([c["stdin"] for c in self.runs()], [""])
 
     def test_missing_arguments_start_nothing(self):
-        for args in (("next-unit",), ("unit-check",), ("unit-check", f"SPEC={self.spec}")):
+        spec, commit = self.spec_args()
+        for args in (("next-unit",), ("unit-check",), ("unit-check", spec, commit),
+                     ("next-unit", spec), ("next-unit", commit),
+                     ("unit-check", spec, "UNIT=internal/a:Parse"),
+                     ("unit-check", commit, "UNIT=internal/a:Parse")):
             out = self.make(*args)
             self.assertNotEqual(out.returncode, 0, args)
             self.assertIn("usage:", out.stdout)
@@ -451,7 +553,7 @@ class MakeTargets(unittest.TestCase):
     def test_without_an_image_nothing_is_built_or_started(self):
         self.record.unlink()
         for args in (("next-unit",), ("unit-check", "UNIT=internal/a:Parse")):
-            out = self.make(*args, f"SPEC={self.spec}")
+            out = self.make(*args, *self.spec_args())
             self.assertNotEqual(out.returncode, 0)
             self.assertIn("run make dev-deps once", out.stdout)
         self.assertEqual(self.calls(), [])
@@ -459,7 +561,7 @@ class MakeTargets(unittest.TestCase):
     def test_the_bytes_the_container_runs_check_what_it_was_given(self):
         """The shell next-unit runs inside the container, run here on a pipe:
         it must fail on a stream that was cut short."""
-        self.assertEqual(self.make("next-unit", f"SPEC={self.spec}").returncode, 0)
+        self.assertEqual(self.make("next-unit", *self.spec_args()).returncode, 0)
         script = self.runs()[0]["argv"][-1]
         stream = self.runs()[0]["stdin"].encode("latin-1")
         for name, cut in (("empty", b""), ("request only", stream.partition(b"\n")[0] + b"\n"),
@@ -624,7 +726,7 @@ class BothSides(unittest.TestCase):
         inside = self.container("test_unit_check_judges_the_checkout")
         inside.setUp()
         self.addCleanup(inside.doCleanups)
-        out = host.make(target, f"SPEC={host.spec}", *args)
+        out = host.make(target, *host.spec_args(), *args)
         self.assertEqual(out.returncode, 0, out.stderr)
         run = host.runs()[0]
         script = run["argv"][-1]
