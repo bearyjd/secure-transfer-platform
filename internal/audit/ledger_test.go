@@ -421,12 +421,14 @@ func TestOpenWithoutAuthorizations(t *testing.T) {
 	}
 }
 
-// A batch of many receipts is read as it was written.
+// A batch of more receipts than a one-byte array length holds is read as it was
+// written. There are no more of them, so that the repeated run stays well inside
+// go test's time limit.
 func TestLargeBatch(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	dir := t.TempDir()
-	served := make([][]byte, 3000)
+	served := make([][]byte, 300)
 	for i := range served {
 		served[i] = w.signed(t, 1, receipts.High, func(r *receipts.Receipt) {
 			r.ReceivedAt += uint64(i) //nolint:gosec // A small index.
