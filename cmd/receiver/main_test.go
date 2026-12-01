@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -215,6 +216,20 @@ func TestUsage(t *testing.T) {
 	o, err := parseArguments([]string{"serve", "--now", "0"})
 	if err != nil || o.now == nil || *o.now != 0 {
 		t.Errorf("--now 0: %v, %v", o, err)
+	}
+}
+
+func TestStopped(t *testing.T) {
+	running := context.Background()
+	told, cancel := context.WithCancel(running)
+	cancel()
+	late := fmt.Errorf("shut down: %w", context.DeadlineExceeded)
+	broken := errors.New("the listener failed")
+	if err := stopped(told, late); err != nil {
+		t.Errorf("told to stop with a request outliving the grace period: %v", err)
+	}
+	if stopped(told, nil) != nil || stopped(told, broken) == nil || stopped(running, late) == nil {
+		t.Error("only the end of the grace period after a stop is not a fault")
 	}
 }
 

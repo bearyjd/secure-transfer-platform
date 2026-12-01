@@ -217,7 +217,17 @@ func (s setup) start(ctx context.Context, o options, env environment) error {
 	if err := printLine(env.stdout, ready); err != nil {
 		return errors.Join(err, listener.Close())
 	}
-	return s.server.Serve(ctx, listener, handler)
+	return stopped(ctx, s.server.Serve(ctx, listener, handler))
+}
+
+// stopped judges how serving ended. A receiver told to stop exits 0, also when
+// a request outlived the grace period and had its connection closed: nothing
+// was answered to it, and what is not committed is not claimed.
+func stopped(ctx context.Context, err error) error {
+	if ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded) {
+		return nil
+	}
+	return err
 }
 
 // setup is what step 1 makes of the files.
