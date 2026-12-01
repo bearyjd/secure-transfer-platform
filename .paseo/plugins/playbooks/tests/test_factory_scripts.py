@@ -293,6 +293,29 @@ class Integrate(Repo):
         self.judged(self.integrate([self.entry("T-021", self.pull_request("T-021"))]), "integrated")
         self.assertEqual(self.made(), [["verify"]])
 
+    def test_requires_the_ids_of_every_task_of_the_wave(self):
+        # Each task owns an id that the other does not.
+        self.plan_of(task("T-020", acceptance=["AT-01"]), task("T-021", acceptance=["AT-02"]))
+        self.on_main({"acceptance/matrix.toml": MATRIX.replace("T-030", "T-021")})
+        self.judged(self.integrate(self.both()), "integrated", "verify-acceptance for AT-01 AT-02 passed")
+        self.assertEqual(self.made(), [["verify"], ["verify-acceptance", "IDS=AT-01 AT-02"]])
+
+    def test_gives_no_judgement_when_the_required_ids_cannot_be_read(self):
+        # origin/main's plan.py, but for what it answers to "required" about one
+        # task. A failure that printed nothing is not "no ids".
+        for failing, printed, status in (
+                ("T-020", "", 1), ("T-021", "", 1), ("T-020", "AT-01", 1),
+                ("T-020", "plan: no ids", 0), ("T-021", "AT-01 AT-1", 0)):
+            with self.subTest(failing=failing, printed=printed, status=status):
+                self.setUp()
+                results = self.both()
+                stand_in = (f"import sys\nif sys.argv[1:] == ['required', {failing!r}]:\n"
+                            f"    print({printed!r})\n    sys.exit({status})\n")
+                self.on_main({"tools/plan.py": stand_in + PLAN_PY.read_text()}, "plan: changed")
+                self.refused(self.integrate(results), f"plan.py required {failing} gave no list of ids")
+                self.assertEqual(self.calls(), [])
+                self.assertEqual(list(self.temporary.iterdir()), [])
+
     def test_lets_a_task_add_its_request_and_its_unit_spec(self):
         commit = self.pull_request("T-021", {"docs/requests/T-021.md": "r\n", "docs/units/T-021.toml": "u\n"})
         self.judged(self.integrate([self.entry("T-021", commit)]), "integrated")
