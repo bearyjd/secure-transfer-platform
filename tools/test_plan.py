@@ -327,6 +327,51 @@ class Changes(PlanCase):
             "plan: go.mod.orig: outside the paths of T-002",
             "plan: go.sumx/a.go: outside the paths of T-002"])
 
+    def test_a_tasks_own_unit_spec_is_within_its_change(self):
+        # Added, changed, then removed, for every role.
+        for text in ('task = "T-002"\n', 'task = "T-002" # again\n', None):
+            with self.subTest(text):
+                for task in ("T-001", "T-002", "T-006", "T-007"):
+                    if text is None:
+                        (self.repo / f"docs/units/{task}.toml").unlink()
+                    else:
+                        self.write(f"docs/units/{task}.toml", text)
+                    self.commit()
+                    self.assert_accepted(task)
+                    self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def test_no_other_file_under_docs_units_is(self):
+        paths = ["docs/units/T-001.toml", "docs/units/T-002.toml.orig", "docs/units/T-002.json",
+                 "docs/units/T-002", "docs/units/t-002.toml", "docs/units/T-002/a.toml",
+                 "docs/units/sub/T-002.toml", "docs/T-002.toml", "units/T-002.toml",
+                 "x/docs/units/T-002.toml"]
+        for path in paths:
+            with self.subTest(path):
+                self.git("checkout", "-q", "-B", "task", "origin/main")
+                self.write(path, "x\n")
+                self.commit()
+                self.assert_rejected("T-002", f"plan: {path}: outside the paths of T-002")
+
+    def test_a_unit_spec_that_is_not_a_regular_file_is_rejected(self):
+        spec = self.repo / "docs/units/T-002.toml"
+        spec.parent.mkdir(parents=True)
+        spec.symlink_to("../../tasks/tasks.toml")
+        self.commit()
+        self.assert_rejected("T-002", "plan: docs/units/T-002.toml: the unit spec must be a regular file")
+        spec.unlink()
+        self.git("add", "-A")
+        head = self.git("rev-parse", "HEAD").strip()
+        # A submodule entry, which needs no submodule to be committed.
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},docs/units/T-002.toml")
+        self.git("commit", "-q", "-m", "a submodule")
+        self.assert_rejected("T-002", "plan: docs/units/T-002.toml: the unit spec must be a regular file")
+
+    def test_an_unreadable_head_does_not_pass_a_unit_spec(self):
+        self.write("docs/units/T-002.toml", "x\n")
+        self.commit()
+        self.assert_accepted("T-002")
+        self.assertNotEqual(self.plan("changes", "T-002", "origin/gone").returncode, 0)
+
     def test_a_rename_into_the_tasks_paths_shows_where_it_came_from(self):
         self.git("config", "diff.renames", "true")
         (self.repo / "internal/q").mkdir(parents=True)
