@@ -12,6 +12,8 @@
 //     where it names usages, and is byte for byte a configured certificate. A
 //     server's certificate is also valid for the host in the URL, and names the
 //     drop the client was made for (DropName).
+//   - A client sends a request only to a server that asked for its certificate,
+//     and a server answers one only to a client that showed a role certificate.
 //   - A server starts only with a certificate that names its own drop alone.
 //   - No session is resumed, and a resumed one is refused, so that every
 //     connection passes every check.
@@ -57,7 +59,8 @@ var (
 	// one, does not chain to the configured authority, is not valid for the
 	// URL's host, is not current, or does not name the client's drop alone.
 	// Nothing of the request was sent. A server that fails in any other way, one
-	// that offers only an older TLS among them, does not match it.
+	// that offers only an older TLS or asks for no client certificate among them,
+	// does not match it.
 	ErrPeerUntrusted = errors.New("peer certificate is not trusted")
 	// ErrRequest reports a request that a Client does not send, such as one
 	// for another server. No connection was opened for it.

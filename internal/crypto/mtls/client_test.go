@@ -346,6 +346,49 @@ func TestPinRefusesWhatWasNotVerified(t *testing.T) {
 	}
 }
 
+// mTLS is both ways: a server that asks for no certificate gets no request, on
+// each connection by itself. One that asks gets the configured certificate, also
+// when it names another authority.
+func TestClientNeedsToBeAskedForItsCertificate(t *testing.T) {
+	p := newPKI(t)
+	asking := rawConfig(p.server.tls)
+	asking.ClientCAs = pool(newCA(t).parsed)
+	silent := rawConfig(p.server.tls)
+	silent.ClientAuth = tls.NoClientCert
+	asks, asked := rawServer(asking, okReply)
+	asksNot, notAsked := rawServer(silent, okReply)
+	next := asks
+	c, _ := newTestClient(t, testURL, p.clientFiles(), func(ctx context.Context, network, address string) (net.Conn, error) {
+		return next(ctx, network, address)
+	})
+	for i, wants := range []bool{false, true, false, true} {
+		next = asksNot
+		if wants {
+			next = asks
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+			c.URL()+"/v1/ingest/direct", strings.NewReader("synthetic package"))
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		body, _, err := send(t, c, request)
+		if wants {
+			got := <-asked
+			if err != nil || body != "ok" || len(got.peer) != 1 ||
+				!bytes.Equal(got.peer[0], p.gateway.tls.Certificate[0]) {
+				t.Errorf("connection %d: %q, %v; the server saw %d certificates", i, body, err, len(got.peer))
+			}
+			continue
+		}
+		if err == nil || errors.Is(err, ErrPeerUntrusted) || errors.Is(err, ErrRequest) {
+			t.Errorf("connection %d: error %v, want one that is neither ErrPeerUntrusted nor ErrRequest", i, err)
+		}
+		if got := <-notAsked; len(got.request) != 0 {
+			t.Errorf("connection %d: a server that asked for no certificate received %q", i, got.request)
+		}
+	}
+}
+
 // A server certificate names its drop (the owner's answer 3). A client whose
 // URL and certificate files are all another drop's sends it nothing.
 func TestClientReachesItsOwnDropAlone(t *testing.T) {
