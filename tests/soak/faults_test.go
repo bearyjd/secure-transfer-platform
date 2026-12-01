@@ -137,7 +137,7 @@ func (w *world) pass(drop netkit.Client, request netkit.Request) error {
 		return fmt.Errorf("pass the request on: %w", err)
 	}
 	if response.Status != http.StatusOK {
-		return fmt.Errorf("the drop answered %s", response)
+		return fmt.Errorf("the drop answered %s", response.Describe())
 	}
 	return nil
 }
@@ -161,7 +161,7 @@ func (w *world) arrive(id string, arrived <-chan error) bool {
 // killDuring starts a program against an interceptor and kills it once its
 // request is there and unanswered.
 func (w *world) killDuring(id, program string, args []string, arrived <-chan error) {
-	process := w.programs[program].Start(w.t, args...)
+	process := w.programs[program].Spawn(w.t, args...)
 	w.arrive(id, arrived)
 	verdict := judge.Record(w.t, func(tb testing.TB) { process.Kill(tb, program+" during its request") })
 	if verdict.Failed {
@@ -294,7 +294,7 @@ func killFaults() []fault {
 				Address: w.address(route), Roots: w.authority, Server: w.servers[route], Identity: &identity,
 			}
 			half := client.Dial(w.t)
-			defer half.Close()
+			defer half.Disconnect()
 			err := half.Head(http.MethodPost, "/v1/ingest/direct", "application/octet-stream", int64(len(body)),
 				"Expect: 100-continue")
 			if err == nil {

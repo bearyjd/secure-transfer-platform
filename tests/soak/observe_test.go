@@ -59,7 +59,7 @@ func (w *world) served(route string, keys receipts.ReceiptKeys) ([]ledger.Receip
 	defer cancel()
 	response, err := client.Exchange(ctx, http.MethodGet, "/v1/receipts", "", nil)
 	if err != nil || response.Status != http.StatusOK {
-		w.found(unexplained, "", "%s-DROP did not give its receipts: %v %v", route, response, err)
+		w.found(unexplained, "", "%s-DROP did not give its receipts: %v %v", route, response.Describe(), err)
 		return nil, false
 	}
 	var body struct {

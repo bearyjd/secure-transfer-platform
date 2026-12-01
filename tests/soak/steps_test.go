@@ -328,7 +328,7 @@ func (w *world) startDrop(route string, o dropOptions) {
 	if o.limit != nil {
 		program, args = w.limited(program, *o.limit, args)
 	}
-	process := program.Start(w.t, args...)
+	process := program.Spawn(w.t, args...)
 	var line map[string]any
 	verdict := judge.Record(w.t, func(tb testing.TB) { line = process.Ready(tb, route+"-DROP") })
 	if verdict.Failed {
