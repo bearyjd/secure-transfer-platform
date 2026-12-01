@@ -49,7 +49,7 @@ func (b *dropBench) theManagement() asker {
 func (b *dropBench) thePromotion() asker {
 	return asker{"the promotion identity", &b.promoter, func(label string) {
 		b.t.Helper()
-		b.received(label+": a good bundle", b.bundleOf(b.freshLow(label)))
+		b.received(label+": a good bundle", b.bundleOf(b.unusedLow(label)))
 	}}
 }
 
@@ -62,14 +62,14 @@ func (b *dropBench) askers() []asker {
 	return out
 }
 
-// freshLow is a LOW package under a seed nothing else here uses.
-func (b *dropBench) freshLow(label string) pack {
+// unusedLow is a LOW package under a seed nothing else here uses.
+func (b *dropBench) unusedLow(label string) pack {
 	b.made++
 	return b.pack(b.name()+" "+label+" "+decimal(uint64(b.made)), low, 300) //nolint:gosec // A small count.
 }
 
-// fresh is a new package the drop would collect.
-func (b *dropBench) fresh(label string) pack {
+// unusedParcel is a new package the drop would collect.
+func (b *dropBench) unusedParcel(label string) pack {
 	b.made++
 	return b.parcel(label + " " + decimal(uint64(b.made))) //nolint:gosec // A small count.
 }
@@ -108,21 +108,21 @@ func (b *dropBench) forbids(label string, a asker, method, target, kind string, 
 // would be taken.
 func othersEndpoints(b *dropBench) {
 	b.t.Helper()
-	first := b.fresh("collected before the others ask")
+	first := b.unusedParcel("collected before the others ask")
 	b.collects(b.name()+": the accepted case", first)
 	one := receiptsPath + "/" + first.id()
 
 	gateway := b.theGateway()
 	b.forbids("the list of receipts", gateway, "GET", receiptsPath, "", nil)
 	b.forbids("one id's receipts", gateway, "GET", one, "", nil)
-	promoted := b.bundleOf(b.freshLow("a bundle the gateway sends"))
+	promoted := b.bundleOf(b.unusedLow("a bundle the gateway sends"))
 	b.forbids("a good bundle", gateway, "POST", promotionPath, cbor, promoted.all)
 
 	management := b.theManagement()
-	direct := b.fresh("a package management sends")
+	direct := b.unusedParcel("a package management sends")
 	b.forbids("a good package", management, "POST", directPath, octets, direct.bytes)
 	b.collects(b.name()+": then the gateway sends that package", direct)
-	managed := b.bundleOf(b.freshLow("a bundle management sends"))
+	managed := b.bundleOf(b.unusedLow("a bundle management sends"))
 	b.forbids("a good bundle", management, "POST", promotionPath, cbor, managed.all)
 
 	if !b.high {
@@ -130,7 +130,7 @@ func othersEndpoints(b *dropBench) {
 	}
 	b.received(b.name()+": the promotion identity sends the bundle the gateway was refused", promoted)
 	promotion := b.thePromotion()
-	other := b.fresh("a package the promotion identity sends")
+	other := b.unusedParcel("a package the promotion identity sends")
 	b.forbids("a good package", promotion, "POST", directPath, octets, other.bytes)
 	b.forbids("the list of receipts", promotion, "GET", receiptsPath, "", nil)
 	b.forbids("one id's receipts", promotion, "GET", one, "", nil)
@@ -166,7 +166,7 @@ func otherwise(method, path string) []written {
 // with a body that would be taken.
 func ownEndpointsOtherwise(b *dropBench) {
 	b.t.Helper()
-	asked := b.fresh("collected before its receipts are asked for")
+	asked := b.unusedParcel("collected before its receipts are asked for")
 	b.collects(b.name()+": a package whose receipts are asked for", asked)
 	upload := func(a asker, path, kind string, body func() []byte) {
 		b.t.Helper()
@@ -179,10 +179,10 @@ func ownEndpointsOtherwise(b *dropBench) {
 			b.forbids(w.label, a, w.method, w.target, contentType, content)
 		}
 	}
-	upload(b.theGateway(), directPath, octets, func() []byte { return b.fresh("written otherwise").bytes })
+	upload(b.theGateway(), directPath, octets, func() []byte { return b.unusedParcel("written otherwise").bytes })
 	if b.high {
 		upload(b.thePromotion(), promotionPath, cbor,
-			func() []byte { return b.bundleOf(b.freshLow("written otherwise")).all })
+			func() []byte { return b.bundleOf(b.unusedLow("written otherwise")).all })
 	}
 	management := b.theManagement()
 	id := asked.id()
@@ -203,7 +203,7 @@ func ownEndpointsOtherwise(b *dropBench) {
 // pathsOfNobody are paths no identity may ask, and OPTIONS *.
 func pathsOfNobody(b *dropBench) {
 	b.t.Helper()
-	p := b.fresh("collected before nobody's paths")
+	p := b.unusedParcel("collected before nobody's paths")
 	b.collects(b.name()+": a package no identity may read", p)
 	for _, a := range b.askers() {
 		for _, path := range []string{"/", "/v1", "/v1/ingest", "/v1/packages", "/v1/packages/" + p.id(), "/v1/health"} {
