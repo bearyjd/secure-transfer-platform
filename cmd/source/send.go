@@ -76,8 +76,8 @@ func send(a arguments, s setup, sys system, state *journal.Journal) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	// Step 14. The adapter looks again when it writes.
-	if err := flowThere(a.spool, record.Route); err != nil {
+	// Step 14.
+	if err := flowReady(a.spool, sys, record.Route); err != nil {
 		return nil, err
 	}
 	// Step 15.
@@ -137,14 +137,18 @@ func unused(spool string, state *journal.Journal, id authorization.TransferID) e
 	return nil
 }
 
-// flowThere refuses a route whose flow directory is not there or is not itself a
-// directory. Nothing is queued and no other flow is tried.
-func flowThere(spool string, route authorization.Route) error {
-	flow, err := routing.OpenFlow(spool, route)
-	if err != nil {
-		return err
+// flowReady is step 14 of send and step 12 of retry: the CDS adapter's own check
+// that the route's flow directory is there, is itself a directory and is apart
+// from the other route's. SOURCE makes it before it records a transfer or an
+// attempt, so that a refusal here uses no transfer id and counts no attempt. Its
+// success promises nothing about a later moment: the adapter checks again when it
+// writes. Nothing is queued and no other flow is tried.
+func flowReady(spool string, sys system, route authorization.Route) error {
+	if err := sys.checkFlow(spool, cds.Route(route)); err != nil {
+		// A refusal keeps the adapter's code; anything else is a fault.
+		return fmt.Errorf("the flow of route %s: %w", route, err)
 	}
-	return flow.Close()
+	return nil
 }
 
 // seal makes the package: the authorization, the content's digest and the
@@ -207,6 +211,12 @@ func seal(s setup, record authorization.Record, envelope, content []byte, to rou
 // the package into the flow of the recorded route, through the CDS adapter, the
 // note that it was written, and the line.
 //
+// Only a retry asks the adapter to write although the flow's sent/ holds the
+// transfer's name: the device has then taken an earlier copy. Nothing asks it to
+// write a transfer that rejected/ holds, and a retry that the adapter refuses for
+// that records the failure, as one that sees the rejection itself does
+// (provisional, docs/requests/T-050.md).
+//
 // A refusal or a fault from here on leaves the record, with the attempt counted.
 func write(a arguments, s setup, sys system, state *journal.Journal, entry journal.Record, path string, size int) (any, error) {
 	id := entry.TransferID.String()
@@ -224,8 +234,17 @@ func write(a arguments, s setup, sys system, state *journal.Journal, entry journ
 		Package:        path,
 		Size:           uint64(size), //nolint:gosec // A length.
 		MaxPackageSize: s.config.MaxPackageSize,
+		AllowSent:      a.command == commandRetry,
 	})
 	if err != nil {
+		var refusal *cds.Refusal
+		if a.command == commandRetry && errors.As(err, &refusal) && refusal.Code == cds.CodeAlreadyRejected {
+			entry.Failed = true
+			if saveErr := state.Save(entry); saveErr != nil {
+				// As text: what could not be recorded is a fault, not a refusal.
+				return nil, fmt.Errorf("submit %s: %s; and that could not be recorded: %w", id, err.Error(), saveErr)
+			}
+		}
 		// A refusal keeps the adapter's code; anything else is a fault.
 		return nil, fmt.Errorf("submit %s: %w", id, err)
 	}

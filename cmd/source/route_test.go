@@ -151,6 +151,10 @@ func breaks(b *bench, route, away authorization.Route, elsewhere string) map[str
 		"the spool closed":                        chmod(b.spool, 0),
 		"sent leading to the other flow":          share(filepath.Join(own, "sent"), b.flow(away)),
 		"rejected leading to the other flow":      share(filepath.Join(own, "rejected"), b.flow(away)),
+		"the other flow a link to this one":       share(b.flow(away), own),
+		"the other flow a link to this sent":      share(b.flow(away), filepath.Join(own, "sent")),
+		"the other flow a link to this rejected":  share(b.flow(away), filepath.Join(own, "rejected")),
+		"the other flow a link to nothing":        share(b.flow(away), own+".gone"),
 	}
 }
 

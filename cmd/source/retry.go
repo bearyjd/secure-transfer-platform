@@ -71,7 +71,11 @@ func retry(a arguments, s setup, sys system, state *journal.Journal) (any, error
 		return nil, wire.Refusef(attemptsExhausted, "%d attempt(s) made, the policy allows %d",
 			entry.Attempts, rule.MaxAttempts)
 	}
-	// Steps 12 and 13, and the second look for a rejection.
+	// Step 12.
+	if err := flowReady(a.spool, sys, entry.Route); err != nil {
+		return nil, err
+	}
+	// Step 13, and the second look for a rejection.
 	if err := free(a.spool, state, entry); err != nil {
 		return nil, err
 	}
@@ -156,10 +160,11 @@ func current(s setup, rule policy.Rule, entry journal.Record, pkg []byte) error 
 	return nil
 }
 
-// free is steps 12 and 13: the recorded route's flow directory is there and
-// holds nothing under the transfer's name. The device may move a pending package
-// to rejected/ at any moment, so rejected/ is looked at once more, after the
-// look for a pending one.
+// free is step 13: the recorded route's flow directory holds nothing under the
+// transfer's name. The device may move a pending package to rejected/ at any
+// moment, so rejected/ is looked at once more, after the look for a pending one.
+// One in sent/ does not stop a retry. A flow directory that is gone since step 12
+// is refused, and one that cannot be looked into is a fault.
 func free(spool string, state *journal.Journal, entry journal.Record) error {
 	flow, err := routing.OpenFlow(spool, entry.Route)
 	if err != nil {
