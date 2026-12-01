@@ -42,15 +42,27 @@ type Server struct {
 	role   func(tls.ConnectionState) (string, bool)
 }
 
-// NewServer returns a server with the given identity and roles. A file that is
-// not in its form, a client authority that is not a certificate authority's
-// certificate, no role at all, a role without a name, and two roles with one
-// key are ErrConfig. Whether a role certificate is trusted is judged at each
+// NewServer returns the server of a drop, with the given identity and roles.
+// drop is HighDropName or LowDropName: the drop that the program is, by a role
+// it has established on its own, never one read from these files. The server's
+// certificate names that drop alone (see DropName), so a program that was given
+// the other drop's identity does not start.
+//
+// Any other drop value, a certificate that does not name the drop alone, a file
+// that is not in its form, a client authority that is not a certificate
+// authority's certificate, no role at all, a role without a name, and two roles
+// with one key are ErrConfig. Whether a certificate is trusted is judged at each
 // connection, not here.
-func NewServer(files ServerFiles) (*Server, error) {
+func NewServer(drop DropName, files ServerFiles) (*Server, error) {
+	if _, ok := drop.other(); !ok {
+		return nil, fmt.Errorf("mtls: drop name: not the name of a drop: %w", ErrConfig)
+	}
 	identity, err := loadIdentity(files.Certificate, files.Key)
 	if err != nil {
 		return nil, fmt.Errorf("mtls: server identity: %w", err)
+	}
+	if !drop.namedBy(identity.Leaf) {
+		return nil, fmt.Errorf("mtls: server certificate does not name the drop %s alone: %w", drop, ErrConfig)
 	}
 	authority, err := loadAuthority(files.ClientCA)
 	if err != nil {

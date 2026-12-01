@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -90,19 +91,27 @@ func mustBeAnAuthority(t *testing.T, file []byte) {
 
 func FuzzNewServer(f *testing.F) {
 	p := newPKI(f)
-	f.Add(p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.management.cert)
-	f.Add(p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.gateway.cert)
-	f.Add(p.server.key, p.server.cert, p.ca.key, p.gateway.key, []byte(nil))
-	f.Add([]byte(nil), []byte(nil), []byte(nil), []byte(nil), []byte(nil))
+	add := func(drop DropName, cert, key, ca, first, second []byte) {
+		f.Add(string(drop), cert, key, ca, first, second)
+	}
+	add(HighDropName, p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.management.cert)
+	add(LowDropName, p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.management.cert)
+	add(HighDropName, p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.gateway.cert)
+	add("*.synthetic.invalid", p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.management.cert)
+	add(HighDropName, p.server.key, p.server.cert, p.ca.key, p.gateway.key, nil)
+	add("", nil, nil, nil, nil, nil)
 
-	f.Fuzz(func(t *testing.T, cert, key, ca, first, second []byte) {
-		s, err := NewServer(ServerFiles{Certificate: cert, Key: key, ClientCA: ca,
+	f.Fuzz(func(t *testing.T, drop string, cert, key, ca, first, second []byte) {
+		s, err := NewServer(DropName(drop), ServerFiles{Certificate: cert, Key: key, ClientCA: ca,
 			Roles: map[string][]byte{"first": first, "second": second}})
 		if err != nil {
 			if s != nil || !errors.Is(err, ErrConfig) {
 				t.Fatalf("server %t with error %v", s != nil, err)
 			}
 			return
+		}
+		if DropName(drop) != HighDropName && DropName(drop) != LowDropName {
+			t.Fatalf("accepted drop name %q", drop)
 		}
 		for _, certificate := range [][]byte{cert, ca, first, second} {
 			if !oneBlock(certificate, "CERTIFICATE") {
@@ -111,6 +120,10 @@ func FuzzNewServer(f *testing.F) {
 		}
 		if _, err := tls.X509KeyPair(cert, key); err != nil || !oneBlock(key, "PRIVATE KEY") {
 			t.Fatalf("accepted a key file that is not its certificate's: %v", err)
+		}
+		own, err := loadCertificate(cert)
+		if err != nil || !slices.Contains(own.DNSNames, drop) {
+			t.Fatalf("accepted a certificate that does not name %q (%v)", drop, err)
 		}
 		a, errA := loadCertificate(first)
 		b, errB := loadCertificate(second)

@@ -12,6 +12,7 @@
 //     where it names usages, and is byte for byte a configured certificate. A
 //     server's certificate is also valid for the host in the URL, and names the
 //     drop the client was made for (DropName).
+//   - A server starts only with a certificate that names its own drop alone.
 //   - No session is resumed, and a resumed one is refused, so that every
 //     connection passes every check.
 //
@@ -21,8 +22,9 @@
 //     which is open. There is no revocation here: a certificate stops being
 //     accepted when it is no longer configured.
 //   - A configured certificate's issuer, host and validity are not judged when
-//     it is loaded, only at each connection. That a configured authority is a
-//     certificate authority's certificate is judged when it is loaded.
+//     it is loaded, only at each connection. Judged when it is loaded are that a
+//     configured authority is a certificate authority's certificate, and that a
+//     server's own certificate names its drop.
 //   - What a role may ask, how large a request or an answer may be, and what
 //     an answer means belong to the programs. An answer says what an
 //     authenticated peer replied; it is no receipt.
