@@ -102,8 +102,9 @@ func (k SigningKey) KID() []byte { return KID(k.Public) }
 // Sign signs a message as it stands.
 func (k SigningKey) Sign(message []byte) []byte { return ed25519.Sign(k.private, message) }
 
-// NewRecipientKey returns the public half of a new X25519 key. Nothing in
-// these tests decrypts, so the private half is dropped.
+// NewRecipientKey returns the public half of a new X25519 key, for a case that
+// opens nothing: the private half is dropped. A test that opens packages makes
+// its keys with package ageopen.
 func NewRecipientKey(t testing.TB) []byte {
 	t.Helper()
 	private, err := ecdh.X25519().GenerateKey(rand.Reader)

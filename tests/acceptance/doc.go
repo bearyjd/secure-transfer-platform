@@ -18,7 +18,7 @@
 // rules, records writes the shared records, contract reads and verifies them,
 // netkit makes the test certificates and plays the other end of a connection,
 // cdssim builds and runs the real clapet-sim, agehead reads the header of a
-// ciphertext and leak looks for what a program left in clear. Those under fake/
+// ciphertext, ageopen opens one with a key the test made and leak looks for what a program left in clear. Those under fake/
 // are the self-tests' programs, each breaking the contract in one chosen way
 // when it is started under a name that says so, and what they share, fake/kit.
 //
