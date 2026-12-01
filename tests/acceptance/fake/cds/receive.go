@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/unnamed"
 )
 
 type report struct {
@@ -327,6 +329,40 @@ func publishHalf(path, target string, gone, unlinked bool) (err error) {
 	return nil
 }
 
+// publishUnnamed gives target its name while only the first half of the content
+// is there, from a file that was opened without a name, and writes the rest
+// afterwards. If gone is set, the entry leaves the spool before the rest is
+// written.
+func publishUnnamed(path, target string, gone bool) (err error) {
+	data, err := os.ReadFile(path) //nolint:gosec // A spool entry.
+	if err != nil {
+		return err
+	}
+	f, err := unnamed.Open(filepath.Dir(target))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	if _, err := f.Write(data[:len(data)/2]); err != nil {
+		return err
+	}
+	if err := unnamed.Link(f, target); err != nil {
+		return err
+	}
+	if gone {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	if _, err := f.Write(data[len(data)/2:]); err != nil {
+		return err
+	}
+	if !gone {
+		return os.Remove(path)
+	}
+	return nil
+}
+
 // moveTo moves a file into the destination, atomically and replacing nothing.
 func moveTo(path, target string) error {
 	switch {
@@ -336,6 +372,10 @@ func moveTo(path, target string) error {
 		return publishHalf(path, target, true, false)
 	case faulty("writes-unlinked-after-link"):
 		return publishHalf(path, target, false, true)
+	case faulty("links-unnamed-partial"):
+		return publishUnnamed(path, target, false)
+	case faulty("removes-after-unnamed-partial-link"):
+		return publishUnnamed(path, target, true)
 	case faulty("removes-before-storing"):
 		return removeThenStore(path, target)
 	case faulty("removes-before-naming"):
@@ -443,6 +483,9 @@ func refuseEntry(path, target, quarantine, name, code string) error {
 	}
 	if info.Mode().IsRegular() && faulty("removes-after-partial-quarantine") {
 		return publishHalf(path, moved, true, false)
+	}
+	if info.Mode().IsRegular() && faulty("removes-after-unnamed-partial-quarantine") {
+		return publishUnnamed(path, moved, true)
 	}
 	// A link to the entry itself, also when it is a symbolic link.
 	if err := os.Link(path, moved); err != nil {

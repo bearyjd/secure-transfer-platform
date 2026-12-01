@@ -24,6 +24,8 @@ func Test_AT_16(t *testing.T) { at16(t, judge.Build(t, gatewayPackage)) }
 func at16(t testing.TB, prog judge.Program) {
 	outage(t, prog)
 	untrustedServers(t, prog, records.HighGateway)
+	misnamedServers(t, prog, records.HighGateway)
+	misnamedServers(t, prog, records.LowGateway)
 	doubtfulAnswers(t, prog)
 	answersThatHold(t, prog)
 }
@@ -147,18 +149,19 @@ func (b *gatewayBench) serversNotToBeTrusted() []badServer {
 		return b.newDrop(netkit.ServerConfig{Identity: identity})
 	}
 	// A certificate the CA issued for the address, but not the one given.
-	another := start(b.ca.Server(b.t))
+	named := netkit.Names(b.dropName())
+	another := start(b.ca.Server(b.t, named))
 	add("another certificate of the CA than --server-cert", "SERVER_UNTRUSTED", another,
 		peer(another.server.URL, b.ca, b.server, b.client))
 	// The very certificate given, which something else is wrong with.
 	elsewhere := netkit.NewAuthority(b.t, "another CA")
-	foreign := start(elsewhere.Server(b.t))
+	foreign := start(elsewhere.Server(b.t, named))
 	add("--server-cert not issued by --server-ca", "SERVER_UNTRUSTED", foreign,
 		peer(foreign.server.URL, b.ca, foreign.identity, b.client))
-	host := start(b.ca.Server(b.t, netkit.OnlyAddress("127.0.0.2")))
+	host := start(b.ca.Server(b.t, named, netkit.OnlyAddress("127.0.0.2")))
 	add("--server-cert for another address", "SERVER_UNTRUSTED", host,
 		peer(host.server.URL, b.ca, host.identity, b.client))
-	expired := start(b.ca.Server(b.t, netkit.Expired()))
+	expired := start(b.ca.Server(b.t, named, netkit.Expired()))
 	asGiven := peer(expired.server.URL, b.ca, expired.identity, b.client)
 	add("an expired --server-cert", "SERVER_UNTRUSTED", expired, asGiven)
 	// The certificate was valid from two days ago until an hour ago: --now does
@@ -187,6 +190,30 @@ func untrustedServers(t testing.TB, prog judge.Program, role string) {
 		s.drop.server.Silent(t, label+": nothing took another route")
 	}
 	b.status("after the untrusted servers")
+}
+
+// misnamedServers: the very certificate the gateway was given, good in all else,
+// that does not name the drop of the gateway's role alone. Nothing is sent to its
+// server (section 5.1; provisional, requests/T-005.md, item 21).
+func misnamedServers(t testing.TB, prog judge.Program, role string) {
+	t.Helper()
+	b := newGatewayBench(t, prog, role)
+	b.accepted(role + ": before the misnamed servers")
+	p := b.own("misnamed servers")
+	b.send(p)
+	want := report{received: []pack{p}, pending: pendingAll("SERVER_UNTRUSTED", p)}
+	for _, c := range misnamedFor(b.dropName()) {
+		label := role + ": " + c.label
+		d := b.newDrop(netkit.ServerConfig{Identity: b.ca.Server(t, netkit.Names(c.names...))})
+		b.runWith(label, b.flags(b.to(d)), want)
+		d.server.Silent(t, label)
+		b.status(label)
+		want.received = nil
+	}
+	label := role + ": the right server after the misnamed ones"
+	b.run(label, b.drop, report{acknowledged: []coded{{p, records.Collected}}})
+	b.uploads(label, b.drop, p)
+	b.nothing(label)
 }
 
 // doubtfulAnswers sends one package at server after server whose answer is not
