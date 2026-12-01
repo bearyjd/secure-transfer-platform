@@ -239,10 +239,15 @@ type setup struct {
 	inspect func(envelope []byte) (storage.Receipt, error)
 }
 
+// serverMaker is mtls.NewServer, or what a test puts in its place.
+type serverMaker func(drop mtls.DropName, files mtls.ServerFiles) (*mtls.Server, error)
+
 // configure is step 1: the appliance file, the signing key, the certificate and
 // key files, the address, the flags the role requires and refuses, and the
 // distinct role keys.
-func configure(o options) (setup, error) {
+func configure(o options) (setup, error) { return configureWith(o, mtls.NewServer) }
+
+func configureWith(o options, newServer serverMaker) (setup, error) {
 	required := []string{"--appliance", "--signing-key", "--state", "--listen", "--tls-cert", "--tls-key",
 		"--client-ca", "--gateway-cert", "--management-cert"}
 	if err := o.require(required...); err != nil {
@@ -282,7 +287,7 @@ func configure(o options) (setup, error) {
 	if err := s.keys(o, collection, own); err != nil {
 		return setup{}, err
 	}
-	if s.server, err = tlsServer(o, s.appliance.Role == appliance.HighDrop); err != nil {
+	if s.server, err = tlsServer(o, s.appliance.Role == appliance.HighDrop, newServer); err != nil {
 		return setup{}, err
 	}
 	return s, nil
@@ -380,7 +385,7 @@ func (s *setup) keys(o options, collection, own string) error {
 
 // tlsServer reads the certificate and key files. Their issuer, host and
 // validity are judged at each connection, not here.
-func tlsServer(o options, high bool) (*mtls.Server, error) {
+func tlsServer(o options, high bool, newServer serverMaker) (*mtls.Server, error) {
 	read := func(name string) ([]byte, error) {
 		data, err := readFile(o.flags[name], maxPEM)
 		if err != nil {
@@ -408,7 +413,8 @@ func tlsServer(o options, high bool) (*mtls.Server, error) {
 			return nil, err
 		}
 	}
-	return mtls.NewServer(files)
+	var drop mtls.DropName // not yet chosen
+	return newServer(drop, files)
 }
 
 func (o options) require(names ...string) error {
