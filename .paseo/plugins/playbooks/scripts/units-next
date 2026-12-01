@@ -19,8 +19,11 @@ import sys
 # No compiled file is read or written: one planted beside a script is ignored.
 sys.dont_write_bytecode = True
 sys.pycache_prefix = os.devnull
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import units_lib as lib  # noqa: E402
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
 
 # What judges the loop: the playbooks and their scripts, make next-unit and all
 # it runs. A change to any of these after the tests author's commit stops it.
@@ -32,12 +35,30 @@ def stop(reason):
                reason=lib.one_line(reason))
 
 
+def compiled(root):
+    """The __pycache__ folders among what judges the loop. Python runs what it
+    finds there in place of a module's source, also for a script that writes no
+    such file, as scripts/unit-input.py does for the one it loads."""
+    found = []
+    for top in JUDGE:
+        for folder, folders, files in os.walk(root / top):
+            found += [os.path.relpath(os.path.join(folder, n), root)
+                      for n in (*folders, *files) if n == "__pycache__"]
+    return sorted(found)
+
+
 def tampered(root, task, spec_commit):
     """Why the loop can no longer be trusted to judge, or None."""
     now = lib.head(root)
     if lib.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", spec_commit, now],
                root).returncode != 0:
         return f"the tests author's commit {spec_commit} is not in the history of HEAD"
+    shadow = lib.shadowing(root)
+    if shadow:
+        return shadow
+    caches = compiled(root)
+    if caches:
+        return f"compiled Python files among what judges the loop, to be deleted: {', '.join(caches)}"
     request = lib.REQUEST.format(task)
     authored = [p for _, p in lib.changed(root, lib.fork_point(root, spec_commit), spec_commit) if p != request]
     if lib.UNIT_SPEC.format(task) not in authored:
@@ -47,8 +68,8 @@ def tampered(root, task, spec_commit):
                                   spec_commit, now, "--", *guarded))
     if different:
         return f"changed since the tests author's commit: {' '.join(different)}"
-    # Ignored files too: go builds them. Python's caches are not the loop's.
-    dirty = [e for e in lib.uncommitted(root, guarded) if "__pycache__/" not in e]
+    # Ignored files too: go builds them.
+    dirty = lib.uncommitted(root, guarded)
     if dirty:
         return f"uncommitted changes to files the loop depends on: {', '.join(dirty)}"
     return None
@@ -96,7 +117,7 @@ def step():
     if spec["task"] != task:
         return stop(f"the unit spec is for {spec['task']}, not {task}")
     units = {f"{u['package']}:{u['function']}": u for u in spec["units"]}
-    out = lib.run(["make", "-s", "--no-print-directory", "next-unit", f"SPEC={path}",
+    out = lib.run([*lib.MAKE, "-s", "--no-print-directory", "next-unit", f"SPEC={path}",
                    f"SPEC_COMMIT={spec_commit}"], root)
     # Shown in the step's log, indented so that no line of it reads as a report.
     for line in (out.stdout + out.stderr).decode("utf-8", errors="replace").splitlines():

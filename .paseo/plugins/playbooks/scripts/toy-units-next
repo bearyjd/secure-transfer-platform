@@ -3,6 +3,7 @@
 outcomes and outputs of units-next and the same count of attempts (D-30). Input
 units is a list such as "parse:1,verify:3": each function and the number of the
 attempt that finishes it. It builds nothing and judges nothing."""
+import importlib.util
 import os
 import pathlib
 import re
@@ -11,8 +12,11 @@ import sys
 # No compiled file is read or written: one planted beside a script is ignored.
 sys.dont_write_bytecode = True
 sys.pycache_prefix = os.devnull
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import units_lib as lib  # noqa: E402
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
 
 UNITS = re.compile(r"(?:[a-z][a-z0-9_]{0,30}:[0-9]{1,2})(?:,[a-z][a-z0-9_]{0,30}:[0-9]{1,2}){0,19}")
 
