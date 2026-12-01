@@ -21,10 +21,11 @@ check.
 ## 2. Tests exist before the code, and are written by someone else
 
 For every acceptance id there is a test named `Test_AT_NN` under
-`tests/acceptance/`, written by a tests task before any implementing task
-starts. The implementer's job is to make existing failing tests pass. It
-cannot edit them. This covers L2 and L3: the first tests task writes no L4
-test (section 10), and L6 is done by people.
+`tests/acceptance/`, written by a tests task before the task that owns the id
+starts. It need not exist before every implementing task: one that owns none of
+the ids does not wait for it. The owner's job is to make existing failing tests
+pass. It cannot edit them. This covers L2 and L3: the first tests task writes no
+L4 test (section 10), and L6 is done by people.
 
 Why: an agent that writes both the code and its test will, some fraction of
 the time, write a test that passes for the wrong reason. Separating the
@@ -35,6 +36,38 @@ implementation. The gate compiles `tests/acceptance/` on every change but
 does not run its `Test_AT_NN` functions with the other tests: it runs the
 ids it requires (section 5). Anything else in those packages, `TestMain` and
 `init` included, does run and must pass.
+
+### Judged from outside
+
+Acceptance tests judge the code from outside. A lead writes down what a test
+may call, in [ACCEPTANCE.md](ACCEPTANCE.md), before the tests are written;
+that file is the contract and states these rules exactly.
+
+- Tests link only the Go standard library and code under `tests/acceptance/`.
+  They build the code under test with `go build`, run it as a separate
+  program, and check its answers, files and network calls.
+- Each task's program lies inside the paths the task already has.
+- A program answers by its exit status: 0 for accepted or done, 3 with one
+  JSON line holding a code for refused. A panic, a timeout, a race report or
+  any other status fails the test; it is never a refusal.
+- A program has a run-once mode and, if it also serves, a readiness line, so
+  that no test sleeps. A clock the test injects is refused when the
+  environment is `production`. Tests generate the keys.
+- Every `Test_AT_NN` is in one package, so that package is compiled before any
+  program under test runs.
+- Every rejection test first shows an accepted case, and a refusal names its
+  exact code.
+- After every refusal or injected fault, the test restores the destination,
+  restarts the program, adds a good case, and asserts that nothing refused was
+  sent, nothing took another route, and what the contract queues arrives once.
+- Run-once uses the same processing path as service mode. Review checks this.
+- Self-tests show that each test passes a correct fake program and fails wrong
+  ones, including, where something must not be sent, one that refuses now and
+  sends on the next run.
+
+This closes one way for a change to fake a result: being linked into the test.
+It is not a sandbox. Programs under test run as the same user as the judge,
+and how the gate learns a test's result is still open (D-32).
 
 ## 3. One task, one owner, one small change
 
@@ -60,7 +93,10 @@ task.
 4. the acceptance ratchet (section 5): every required id must pass, once and
    then twenty times over with the race detector;
 5. changed packages' tests twenty times over, again leaving the
-   `Test_AT_NN` functions under `tests/acceptance/` to step 4.
+   `Test_AT_NN` functions under `tests/acceptance/` to step 4. When a Go file
+   there changes, the other tests of all packages under it, the self-tests, run
+   and together have a time budget ([ACCEPTANCE.md](ACCEPTANCE.md) section
+   2.8).
 
 The authoritative run is in CI, using the gate files from the base branch,
 not the ones in the agent's branch. An agent running the gate locally is a
@@ -110,7 +146,17 @@ review and then fails in the field. Over a thousand runs it is certain to.
 ## 7. Everything is hermetic
 
 - Builds and tests run in one container image pinned by digest.
-- Tests use no network, a fixed random seed and an injected clock.
+- Tests use no network, a fixed random seed and an injected clock. Tests under
+  `tests/acceptance/` may use loopback networking. A test of a `production`
+  configuration, which refuses an injected clock, uses input whose result does
+  not change with the date.
+- The fixed seed covers every pseudo-random choice that decides what a test
+  does: which cases, sizes, positions or order. Development keys are the
+  exception **(provisional, [requests/T-004.md](requests/T-004.md))**: keys
+  made fresh in each run from the system's random source (AGENTS.md rule 6)
+  satisfy this rule without a seed, as long as no test's result depends on a
+  key's value. The published keys of the golden vectors serve to check bytes
+  and are never configured into a program under test (PROTOCOL.md).
 - Every signed or hashed record has golden vectors, so two independent
   implementations can be checked against the same bytes.
 - The CDS in tests is the real `clapet-sim`, pinned by commit.
