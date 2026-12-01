@@ -50,7 +50,8 @@ definition.PORT = PORT
 
 # The configuration directories each host keeps. No directory is on two hosts.
 ROLES = {
-    "bench": ("control", "source", "gateway-high", "gateway-low", "management-low"),
+    "bench": ("control", "control-issue", "control-sync", "source", "source-send", "source-retry",
+              "gateway-high", "gateway-low", "management-low"),
     "high-drop": ("drop-high",),
     "low-drop": ("drop-low", "promotion"),
 }

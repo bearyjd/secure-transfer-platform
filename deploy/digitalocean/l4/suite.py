@@ -74,14 +74,15 @@ class Identity:
 # Every credential held on the LOW side, none at all, and the one HIGH
 # management credential that shows the endpoint answers.
 IDENTITIES = {
-    "no-certificate": Identity("bench", "control"),
+    "no-certificate": Identity("bench", "control-sync"),
     "gateway-low": Identity("bench", "gateway-high", "gateway-low/client.pem", "gateway-low/client.key"),
-    "management-low": Identity("bench", "control", "management-low/client.pem", "management-low/client.key"),
+    "management-low": Identity("bench", "control-sync", "management-low/client.pem",
+                               "management-low/client.key"),
     "drop-low-server": Identity("low-drop", "promotion", "drop-low/tls.pem", "drop-low/tls.key"),
     "promotion": Identity("low-drop", "promotion", "promotion/client.pem", "promotion/client.key",
                           refused=False),
-    "management-high": Identity("bench", "control", "control/client.pem", "control/client.key",
-                                refused=False),
+    "management-high": Identity("bench", "control-sync", "control-sync/client.pem",
+                                "control-sync/client.key", refused=False),
 }
 LOW_UNKNOWN = ("no-certificate", "gateway-low", "management-low", "drop-low-server")
 
