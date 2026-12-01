@@ -30,7 +30,7 @@ func duplicates(t testing.TB, prog judge.Program, isHigh bool) {
 	t.Helper()
 	b := startDrop(t, prog, isHigh)
 	n := b.name()
-	p := b.parcel("sent again")
+	p := b.routePackage("sent again")
 	b.collects(n+": the accepted case", p)
 	b.duplicate(n+": the same package again", p)
 	b.duplicate(n+": the same package a third time", p)
@@ -39,7 +39,7 @@ func duplicates(t testing.TB, prog judge.Program, isHigh bool) {
 	b.duplicate(n+": the same package after a restart", p)
 
 	// Killed after the answer: what the answer reported is stored.
-	k := b.parcel("collected before a kill")
+	k := b.routePackage("collected before a kill")
 	b.killedAfter(n+": collected before a kill", signed{p: k, outcome: records.Collected})
 	b.duplicate(n+": sent again after the kill", k)
 	b.duplicate(n+": an earlier package after the kill", p)
@@ -51,7 +51,7 @@ func duplicates(t testing.TB, prog judge.Program, isHigh bool) {
 
 	for i := range rounds {
 		label := n + ": twice at once, round " + decimal(uint64(i+1))
-		twice := b.parcel("sent twice at once " + decimal(uint64(i)))
+		twice := b.routePackage("sent twice at once " + decimal(uint64(i)))
 		collected, duplicate := b.together(label, twice, twice)
 		if resultOf(collected.Body) != records.Collected {
 			collected, duplicate = duplicate, collected

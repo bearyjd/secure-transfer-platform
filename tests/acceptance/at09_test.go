@@ -25,7 +25,7 @@ func wrongGateway(t testing.TB, prog judge.Program, role string) {
 	first := b.accepted(role + ": the accepted case")
 
 	// A package of the other route, in this gateway's spool.
-	other := b.parcel("of the other route", b.other())
+	other := b.routeParcel("of the other route", b.other())
 	b.quarantines(role+": a "+b.other()+" package", other.name(), other.bytes, "WRONG_ROUTE")
 	// It plays no part afterwards: a package of this route under the same id is
 	// accepted.
@@ -57,11 +57,11 @@ func wrongGateway(t testing.TB, prog judge.Program, role string) {
 	b.quarantines(role+": an acknowledged package under another name", borrowed.name(), first.bytes, "ID_MISMATCH")
 
 	// Of the two faults, the id is checked first.
-	both, name := b.parcel("renamed and of the other route", b.other()), b.own("the name of both faults")
+	both, name := b.routeParcel("renamed and of the other route", b.other()), b.own("the name of both faults")
 	b.quarantines(role+": another route's package under another name", name.name(), both.bytes, "ID_MISMATCH")
 
 	// The wrong ones among good ones, in one run.
-	good, wrong, renamed := b.own("among wrong ones"), b.parcel("among good ones", b.other()),
+	good, wrong, renamed := b.own("among wrong ones"), b.routeParcel("among good ones", b.other()),
 		b.own("renamed among good ones")
 	alias := b.own("alias among good ones")
 	b.send(good)
@@ -74,6 +74,6 @@ func wrongGateway(t testing.TB, prog judge.Program, role string) {
 	})
 	b.uploads(role+": wrong packages beside a good one", b.drop, good)
 	b.nothing(role + ": the run after wrong packages beside a good one")
-	b.status(role + ": at the end")
+	b.holdsModel(role + ": at the end")
 	b.accepted(role + ": at the end")
 }
