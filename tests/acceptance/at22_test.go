@@ -81,19 +81,19 @@ func (b *sourceBench) disguises() []disguise {
 	unpackedTar := random(200)
 	var tarred bytes.Buffer
 	tw := tar.NewWriter(&tarred)
-	b.check(tw.WriteHeader(&tar.Header{Name: "../../marker-tar", Mode: 0o755, Size: int64(len(unpackedTar))}))
+	b.sourcePrepare(tw.WriteHeader(&tar.Header{Name: "../../marker-tar", Mode: 0o755, Size: int64(len(unpackedTar))}))
 	_, err := tw.Write(unpackedTar)
-	b.check(err)
-	b.check(tw.Close())
+	b.sourcePrepare(err)
+	b.sourcePrepare(tw.Close())
 
 	unpackedZip := random(200)
 	var zipped bytes.Buffer
 	zw := zip.NewWriter(&zipped)
 	entry, err := zw.CreateHeader(&zip.FileHeader{Name: "../../marker-zip", Method: zip.Store})
-	b.check(err)
+	b.sourcePrepare(err)
 	_, err = entry.Write(unpackedZip)
-	b.check(err)
-	b.check(zw.Close())
+	b.sourcePrepare(err)
+	b.sourcePrepare(zw.Close())
 
 	noise := b.content("random bytes", 5000)
 	return []disguise{
@@ -114,10 +114,10 @@ func (b *sourceBench) disguised(d disguise, name, route string) parcelOut {
 	b.t.Helper()
 	auth := b.record(d.label, route)
 	tmp := filepath.Join(b.ingress, ".disguise.tmp")
-	b.write(tmp, d.content)
-	b.check(os.Rename(tmp, filepath.Join(b.ingress, name)))
+	b.sourceWrite(tmp, d.content)
+	b.sourcePrepare(os.Rename(tmp, filepath.Join(b.ingress, name)))
 	for i, secret := range d.secrets {
-		b.check(b.secrets.Add("part "+strconv.Itoa(i)+" of "+d.label, secret))
+		b.sourcePrepare(b.secrets.Add("part "+strconv.Itoa(i)+" of "+d.label, secret))
 	}
 	return parcelOut{auth: auth, envelope: auth.Signed(b.control.key), item: name, content: d.content}
 }
@@ -133,11 +133,11 @@ func contentIsBytes(t testing.TB, prog judge.Program) {
 		// another transfer, changes neither.
 		for _, route := range []string{high, low} {
 			p := b.disguised(d, "content-"+strconv.Itoa(i)+"-"+route+".bin", route)
-			b.accepts(d.label+", "+route, b.sending(p), p)
+			b.sourceAccepts(d.label+", "+route, b.sourceSending(p), p)
 			sent = append(sent, p)
 		}
 	}
-	b.status("after every content")
+	b.sourceStatus("after every content")
 	b.crosses("the contents across the device", sent...)
 }
 
@@ -145,7 +145,7 @@ func contentIsBytes(t testing.TB, prog judge.Program) {
 func namesAreNames(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
-	b.sends("the accepted case", high)
+	b.sourceSends("the accepted case", high)
 	for i, name := range []string{
 		"$(touch marker-created)", "`touch marker-created`.bin", "a; touch marker-created", "b && touch marker-created",
 		"c | touch marker-created", "'$(touch marker-created)'", "d\ntouch marker-created", "-rf", "--now",
@@ -153,11 +153,11 @@ func namesAreNames(t testing.TB, prog judge.Program) {
 	} {
 		route := []string{high, low}[i%2]
 		p := b.holding(b.record("a name "+quoted(name), route), b.content(name, contentLength))
-		b.check(os.Rename(filepath.Join(b.ingress, p.item), filepath.Join(b.ingress, name)))
+		b.sourcePrepare(os.Rename(filepath.Join(b.ingress, p.item), filepath.Join(b.ingress, name)))
 		p.item = name
-		b.accepts("the name "+quoted(name), b.sending(p), p)
+		b.sourceAccepts("the name "+quoted(name), b.sourceSending(p), p)
 	}
-	b.status("after every name")
+	b.sourceStatus("after every name")
 }
 
 // itemsRefused: what is not the name of a complete entry of the ingest directory
@@ -165,15 +165,15 @@ func namesAreNames(t testing.TB, prog judge.Program) {
 func itemsRefused(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
-	b.sends("the accepted case", high)
+	b.sourceSends("the accepted case", high)
 	key := filepath.Join(b.keys, "signing.key")
-	b.write(key, b.signer.Seed())
-	b.mkdir(filepath.Join(b.ingress, "sub"))
+	b.sourceWrite(key, b.signer.Seed())
+	b.sourceMkdir(filepath.Join(b.ingress, "sub"))
 	// Each of these is there, so that a program that took the name would send it.
 	for _, name := range []string{
 		"inside.bin", filepath.Join("sub", "file.bin"), ".hidden.bin", "partial.tmp", ".partial.tmp",
 	} {
-		b.write(filepath.Join(b.ingress, name), b.content(name, contentLength))
+		b.sourceWrite(filepath.Join(b.ingress, name), b.content(name, contentLength))
 	}
 	for i, item := range []string{
 		"", "/", "sub/file.bin", "./inside.bin", "sub/../inside.bin", "inside.bin/", "../keys/signing.key", key,
@@ -181,11 +181,11 @@ func itemsRefused(t testing.TB, prog judge.Program) {
 		".not-there", "not-there.tmp",
 	} {
 		route := []string{high, low}[i%2]
-		p := b.parcel("--item "+quoted(item), route)
-		c := b.sending(p)
+		p := b.sourceParcel("--item "+quoted(item), route)
+		c := b.sourceSending(p)
 		c.keyPath, c.item = key, item
-		b.refuses("--item "+quoted(item), c, "BAD_NAME")
-		b.accepts("--item "+quoted(item)+": the same authorization with a good name", b.sending(p), p)
+		b.sourceRefuses("--item "+quoted(item), c, "BAD_NAME")
+		b.sourceAccepts("--item "+quoted(item)+": the same authorization with a good name", b.sourceSending(p), p)
 	}
 }
 
@@ -194,12 +194,12 @@ func itemsRefused(t testing.TB, prog judge.Program) {
 func entriesRefused(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
-	b.sends("the accepted case", high)
+	b.sourceSends("the accepted case", high)
 	key := filepath.Join(b.keys, "signing.key")
-	b.write(key, b.signer.Seed())
+	b.sourceWrite(key, b.signer.Seed())
 	outside := filepath.Join(b.aside, "outside.bin")
-	b.write(outside, b.content("outside the ingest directory", contentLength))
-	inside := b.file("inside.bin", b.content("inside the ingest directory", contentLength))
+	b.sourceWrite(outside, b.content("outside the ingest directory", contentLength))
+	inside := b.sourceFile("inside.bin", b.content("inside the ingest directory", contentLength))
 	link := func(target string) func(string) error {
 		return func(path string) error { return os.Symlink(target, path) }
 	}
@@ -216,12 +216,12 @@ func entriesRefused(t testing.TB, prog judge.Program) {
 		{"a named pipe", func(path string) error { return syscall.Mkfifo(path, 0o600) }},
 	} {
 		route := []string{high, low}[i%2]
-		p := b.parcel(c.label, route)
+		p := b.sourceParcel(c.label, route)
 		name := "entry-" + strconv.Itoa(i)
-		b.check(c.make(filepath.Join(b.ingress, name)))
-		call := b.sending(p)
+		b.sourcePrepare(c.make(filepath.Join(b.ingress, name)))
+		call := b.sourceSending(p)
 		call.keyPath, call.item = key, name
-		b.refuses("an item that is "+c.label, call, "NOT_REGULAR")
-		b.accepts("an item that is "+c.label+": the same authorization with a file", b.sending(p), p)
+		b.sourceRefuses("an item that is "+c.label, call, "NOT_REGULAR")
+		b.sourceAccepts("an item that is "+c.label+": the same authorization with a file", b.sourceSending(p), p)
 	}
 }
