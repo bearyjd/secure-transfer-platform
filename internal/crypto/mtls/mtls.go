@@ -12,9 +12,10 @@
 //     of its side (server or client authentication; a certificate that names no
 //     usage, or any purpose alone, does not), and is byte for byte a configured
 //     certificate. A server's certificate is also valid for the host in the URL,
-//     and names the drop the client was made for (DropName). No usage is asked
-//     of the authority, though the library applies the usages that it names to
-//     what it issued.
+//     and names the drop the client was made for (DropName).
+//   - An authority need not state a usage. One that has an extended key usage
+//     extension, an empty one included, must list in it the usage of the peer's
+//     side or any purpose: a chain through authorities that all do is required.
 //   - A certificate may be both the authority and the peer's only where it
 //     signed itself.
 //   - A client sends a request only to a server that asked for its certificate,
@@ -63,9 +64,10 @@ var (
 	// file or a set of roles that is not in its form.
 	ErrConfig = errors.New("invalid TLS configuration")
 	// ErrPeerUntrusted reports a server whose certificate is not the pinned
-	// one, does not chain to the configured authority, is not valid for the
-	// URL's host, is not current, does not state the server authentication
-	// usage, or does not name the client's drop alone.
+	// one, does not chain to the configured authority through authorities that
+	// allow server authentication, is not valid for the URL's host, is not
+	// current, does not state the server authentication usage, or does not name
+	// the client's drop alone.
 	// Nothing of the request was sent. A server that fails in any other way, one
 	// that offers only an older TLS or asks for no client certificate among them,
 	// does not match it.
@@ -124,9 +126,19 @@ func loadCertificate(data []byte) (*x509.Certificate, error) {
 	return certificate, nil
 }
 
-// keyUsageExtension identifies the key usage extension (RFC 5280, section
-// 4.2.1.3).
-var keyUsageExtension = asn1.ObjectIdentifier{2, 5, 29, 15}
+// The key usage extension (RFC 5280, section 4.2.1.3) and the extended key
+// usage extension (section 4.2.1.12).
+var (
+	keyUsageExtension         = asn1.ObjectIdentifier{2, 5, 29, 15}
+	extendedKeyUsageExtension = asn1.ObjectIdentifier{2, 5, 29, 37}
+)
+
+// has reports whether a certificate has an extension, whatever it holds.
+func has(certificate *x509.Certificate, extension asn1.ObjectIdentifier) bool {
+	return slices.ContainsFunc(certificate.Extensions, func(e pkix.Extension) bool {
+		return e.Id.Equal(extension)
+	})
+}
 
 // loadAuthority reads the certificate file of an authority. The certificate
 // says by its basic constraints that it is a certificate authority's, and a key
@@ -141,9 +153,7 @@ func loadAuthority(data []byte) (*x509.Certificate, error) {
 	}
 	// The library gives the same usages, none, for an extension that names no
 	// usage and for no extension, and restricts neither.
-	hasKeyUsage := slices.ContainsFunc(certificate.Extensions, func(e pkix.Extension) bool {
-		return e.Id.Equal(keyUsageExtension)
-	})
+	hasKeyUsage := has(certificate, keyUsageExtension)
 	switch {
 	case !certificate.BasicConstraintsValid || !certificate.IsCA:
 		return nil, fmt.Errorf("not the certificate of a certificate authority: %w", ErrConfig)
@@ -211,12 +221,29 @@ func pool(authority *x509.Certificate) *x509.CertPool {
 }
 
 // checked reports whether a connection is one on which this handshake verified
-// the peer's certificate: TLS 1.3, not resumed, and chained to the authority by
-// chains that all show an issuer's signature.
-func checked(state tls.ConnectionState) bool {
+// the peer's certificate for usage, that of the peer's side: TLS 1.3, not
+// resumed, and chained to the authority by chains that all show an issuer's
+// signature, at least one of them through authorities that all allow the usage.
+func checked(state tls.ConnectionState, usage x509.ExtKeyUsage) bool {
 	return state.Version == tls.VersionTLS13 && !state.DidResume &&
-		len(state.PeerCertificates) > 0 && len(state.VerifiedChains) > 0 &&
-		!slices.ContainsFunc(state.VerifiedChains, unsigned)
+		len(state.PeerCertificates) > 0 &&
+		!slices.ContainsFunc(state.VerifiedChains, unsigned) &&
+		slices.ContainsFunc(state.VerifiedChains, func(chain []*x509.Certificate) bool {
+			return allows(chain, usage)
+		})
+}
+
+// allows reports whether every authority of a chain, which is each certificate
+// after the first, allows a usage: it has no extended key usage extension, or
+// one that lists the usage or any purpose. The library gives the same usages,
+// none, for an extension that lists nothing and for no extension, and restricts
+// neither. In a chain of one certificate, that certificate is the peer's own,
+// which has to state the usage (see states).
+func allows(chain []*x509.Certificate, usage x509.ExtKeyUsage) bool {
+	return len(chain) > 0 && !slices.ContainsFunc(chain[1:], func(authority *x509.Certificate) bool {
+		return has(authority, extendedKeyUsageExtension) &&
+			!states(authority, usage) && !states(authority, x509.ExtKeyUsageAny)
+	})
 }
 
 // unsigned reports whether a chain shows no issuer's signature. For a
@@ -236,10 +263,12 @@ func unsigned(chain []*x509.Certificate) bool {
 	}
 }
 
-// states reports whether a certificate that a peer showed states the extended
-// key usage of the peer's side. The library also accepts one that names no usage
-// at all, and one for any purpose; here neither counts, nor does any purpose
-// beside the other side's. A certificate may state further usages.
+// states reports whether a certificate's extended key usage extension lists a
+// usage. It is asked of the certificate that a peer shows as its own, for the
+// usage of the peer's side. The library also accepts one that names no usage at
+// all, and one for any purpose; of a peer's own certificate neither counts, nor
+// does any purpose beside the other side's. A certificate may state further
+// usages.
 func states(certificate *x509.Certificate, usage x509.ExtKeyUsage) bool {
 	return slices.Contains(certificate.ExtKeyUsage, usage)
 }
