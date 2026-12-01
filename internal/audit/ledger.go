@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -80,7 +79,13 @@ func Open(state string, keys receipts.ReceiptKeys, issued func() (Issued, error)
 	return l, nil
 }
 
-func (l *Ledger) dir() string { return l.state + string(os.PathSeparator) + ledgerDir }
+func (l *Ledger) dir() string { return within(l.state, ledgerDir) }
+
+// within is the path of a name in a directory, the directory as it is written:
+// nothing is tidied away, since "link/.." need not be where the link stands.
+// Every path the ledger uses is made with it, so that all of them lead to one
+// directory.
+func within(dir, name string) string { return dir + string(os.PathSeparator) + name }
 
 func (l *Ledger) load(issued func() (Issued, error)) error {
 	entries, there, err := l.list()
@@ -135,7 +140,7 @@ func (l *Ledger) loadBatch(name string, kind fs.FileMode) error {
 	if !ok || !kind.IsRegular() {
 		return fmt.Errorf("not a batch of receipts: %w", ErrInvalid)
 	}
-	data, err := readBatch(filepath.Join(l.dir(), name))
+	data, err := readBatch(within(l.dir(), name))
 	if err != nil {
 		return err
 	}
@@ -299,7 +304,7 @@ func (l *Ledger) write(batch []any) (err error) {
 	if err != nil {
 		return err
 	}
-	name := filepath.Join(l.dir(), hex.EncodeToString(digest[:])+batchSuffix)
+	name := within(l.dir(), hex.EncodeToString(digest[:])+batchSuffix)
 	// A link, unlike a rename, fails where the name is taken.
 	if err := os.Link(temp.Name(), name); err != nil {
 		if !errors.Is(err, fs.ErrExist) {
