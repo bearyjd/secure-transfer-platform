@@ -46,6 +46,9 @@ IMAGE=
 AFTER_DOWN=
 REGION=nyc3
 RUN_ID=
+# Set once this process has made the run's directory. Only then may its exit
+# destroy the run: a directory it found there is another's.
+OWNS_RUN=0
 # Set to put the container engine in a session of its own, out of reach of the
 # terminal's signals: while creating and while destroying.
 DETACH=()
@@ -239,7 +242,8 @@ account_check() { # ARGS...
 prepare_run() {
 	local dir=$RUNS/$RUN_ID node expires
 	mkdir -p -- "$RUNS"
-	mkdir -- "$dir"
+	mkdir -- "$dir" || die "run $RUN_ID is there already; nothing was done to it. Run the command again"
+	OWNS_RUN=1
 	RUN_LOG=$RUNS/$RUN_ID.log
 	mkdir -- "$dir/tofu"
 	cp -- "$INFRA"/opentofu/*.tf "$INFRA/opentofu/.terraform.lock.hcl" "$dir/tofu/"
@@ -391,6 +395,15 @@ destroy_run() { # DIR
 	tofu_logged "$dir/tofu" destroy -input=false -auto-approve
 }
 
+# The command that looks for what else of a destroyed run is listed.
+say_leftovers_command() { # RUN_ID
+	local dir=$RUNS/$1 environment expires
+	environment=$(sed -n 's/^environment=//p' "$dir/meta")
+	expires=$(sed -n 's/^expires_at=//p' "$dir/meta")
+	log "run $1: only its droplets were checked. To look for the rest, and remove its unused tags:"
+	log "python3 -I deploy/digitalocean/leftovers.py --environment $environment --run $1 --expires-at $expires --account-vpc $(cat -- "$dir/account-vpc") --apply"
+}
+
 # Returns non-zero, keeping the run directory, if anything may be left.
 do_down() { # RUN_ID
 	local dir=$RUNS/$1
@@ -412,6 +425,11 @@ do_down() { # RUN_ID
 		log "run $1: destroyed"
 	else
 		log "run $1: apply never started, so nothing was created"
+	fi
+	# Without a look that follows by itself, say how to make one while the run
+	# directory still holds what it needs.
+	if [ -e "$dir/apply-started" ] && [ -z "$AFTER_DOWN" ]; then
+		say_leftovers_command "$1"
 	fi
 	rm -rf -- "$dir" || return 1
 	log "run $1: local files removed"
@@ -465,7 +483,7 @@ finish_run() {
 	if [ "$status" -eq 0 ] && [ "$KEEP_ON_SUCCESS" = keep-on-success ]; then
 		exit 0
 	fi
-	if [ -d "$RUNS/$RUN_ID" ]; then
+	if [ "$OWNS_RUN" -eq 1 ] && [ -d "$RUNS/$RUN_ID" ]; then
 		local applied=0 vpc='' expires=''
 		# Read now: the destroy removes the run's directory.
 		if [ -e "$RUNS/$RUN_ID/apply-started" ]; then

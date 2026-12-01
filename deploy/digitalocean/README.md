@@ -188,9 +188,8 @@ from a closed one.
 | 129, 130, 143 | Stopped by a signal, after the teardown |
 
 A failure of a creation or destroy step exits with that step's own status.
-`down.sh` does not look for leftovers. After using it for a run of `l4.sh`, run
-the `leftovers.py` command that the failed run printed, or look in the control
-panel.
+`down.sh` does not look for leftovers. It prints the `leftovers.py` command for
+the run it destroyed: run that after using it, or look in the control panel.
 
 ## Runs, keys and host keys
 

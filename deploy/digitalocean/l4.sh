@@ -35,6 +35,7 @@ for node in high-drop low-drop; do
 done
 log "deploying and probing"
 status=0
-python3 -I -B "$L4_SUITE" "$RUNS/$RUN_ID" "$REPO" 2>&1 | keep || status=${PIPESTATUS[0]}
+# The suite reaches the hosts by SSH alone: it is not given the cloud token.
+env -u DIGITALOCEAN_TOKEN python3 -I -B "$L4_SUITE" "$RUNS/$RUN_ID" "$REPO" 2>&1 | keep || status=${PIPESTATUS[0]}
 [ "$status" -eq 0 ] || err "the L4 run FAILED (exit $status)"
 exit "$status"

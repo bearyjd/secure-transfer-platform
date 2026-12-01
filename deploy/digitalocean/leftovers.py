@@ -49,8 +49,10 @@ def _named(item):
 
 
 def _tag(item):
-    name, count = item["name"], item["resources"].get("count", 0)
-    if not isinstance(name, str) or type(count) is not int or count < 0:
+    # A missing count is kept as None: it does not show that nothing carries
+    # the tag.
+    name, count = item["name"], item["resources"].get("count")
+    if not isinstance(name, str) or not (count is None or type(count) is int and count >= 0):
         raise TypeError("not a tag")
     return name, count
 
@@ -81,7 +83,9 @@ def sweep(api, environment, run_id, expires_at, apply, say):
         if node:
             left.append(f"tag {name}")
         elif name in (run_tag, expiry_tag):
-            if count:
+            if count is None:
+                left.append(f"tag {name}: the listing does not say what carries it")
+            elif count:
                 # The expiry tag may be another run's too; the run tag may not.
                 if name == run_tag:
                     left.append(f"tag {name}, on {count} resources")
