@@ -540,6 +540,16 @@ func (p *program) recipientKeys(route string, keys []string) ([][]byte, error) {
 	}
 	var err error
 	switch {
+	case kit.Faulty("zero-recipient"):
+		// A faulty program that takes the all-zero key writes a package all the
+		// same; nothing encrypts to that key, so another stands in for it.
+		for i := range out {
+			if bytes.Equal(out[i], make([]byte, len(out[i]))) {
+				if out[i], err = other(); err != nil {
+					return nil, err
+				}
+			}
+		}
 	case kit.Faulty("other-keys"):
 		for i := range out {
 			if out[i], err = other(); err != nil {

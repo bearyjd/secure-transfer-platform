@@ -117,8 +117,8 @@ func (b *bundleBench) rejects(label string, bun bundle, code string) {
 	b.received(label+": then a good bundle under that id", b.forge(good, forgery{}))
 }
 
-// lowPack is a LOW package for both recipient sets.
-func (b *bundleBench) lowPack(seed string, change ...func(*records.Manifest)) pack {
+// eligiblePack is a LOW package for both recipient sets.
+func (b *bundleBench) eligiblePack(seed string, change ...func(*records.Manifest)) pack {
 	return b.pack("bundle: "+seed, low, 300, change...)
 }
 
@@ -137,7 +137,7 @@ func (b *bundleBench) rejectsEach(step string, cases []bundleCase) {
 		if c.pack != nil {
 			p = c.pack(label)
 		} else {
-			p = b.lowPack(label)
+			p = b.eligiblePack(label)
 		}
 		b.rejects(label, b.forge(p, c.f), c.code)
 	}
@@ -145,8 +145,8 @@ func (b *bundleBench) rejectsEach(step string, cases []bundleCase) {
 
 func eligibleBundles(b *bundleBench) {
 	b.t.Helper()
-	b.received("the accepted case", b.forge(b.lowPack("accepted"), forgery{}))
-	b.received("a bundle whose LOW receipt says DUPLICATE", b.forge(b.lowPack("duplicate at LOW"), forgery{
+	b.received("the accepted case", b.forge(b.eligiblePack("accepted"), forgery{}))
+	b.received("a bundle whose LOW receipt says DUPLICATE", b.forge(b.eligiblePack("duplicate at LOW"), forgery{
 		receipt: func(r *records.Receipt) { r.Outcome = records.Duplicate },
 	}))
 }
@@ -158,16 +158,16 @@ func signatureChanged(envelope []byte) []byte { return changed(envelope, -1) }
 func (b *bundleBench) highPack(seed string) pack { return b.pack("bundle: "+seed, high, 300) }
 
 // forgedPack, tamperedPack and the others are packages that fail step P1.
-func (b *bundleBench) forgedPack(seed string) pack { return b.lowPack(seed).forged() }
+func (b *bundleBench) forgedPack(seed string) pack { return b.eligiblePack(seed).forged() }
 
-func (b *bundleBench) tamperedPack(seed string) pack { return b.lowPack(seed).corrupted(7) }
+func (b *bundleBench) tamperedPack(seed string) pack { return b.eligiblePack(seed).corrupted(7) }
 
 func (b *bundleBench) strangersPack(seed string) pack {
 	return signedPack(records.NewSigningKey(b.t), "bundle: "+seed, low, 300)
 }
 
 func (b *bundleBench) shortPack(seed string) pack {
-	p := b.lowPack(seed)
+	p := b.eligiblePack(seed)
 	p.bytes = p.bytes[:len(p.bytes)-1]
 	return p
 }
@@ -257,7 +257,7 @@ func quarantinedReceipt(r *records.Receipt) { r.Outcome, r.Reason = records.Quar
 // lowOnly leaves a package without a HIGH recipient.
 func lowOnly(m *records.Manifest) { m.Recipients = []string{low} }
 
-func (b *bundleBench) lowOnlyPack(seed string) pack { return b.lowPack(seed, lowOnly) }
+func (b *bundleBench) lowOnlyPack(seed string) pack { return b.eligiblePack(seed, lowOnly) }
 
 func bundlesNotEligible(b *bundleBench) {
 	b.t.Helper()
