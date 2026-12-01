@@ -125,7 +125,11 @@ func runOnce(f map[string]string) int {
 		}
 		now = &n
 	}
-	peer, ok := kit.NewPeer(f, "--receiver", now)
+	drop := kit.HighDropName
+	if a.Role == records.LowGateway {
+		drop = kit.LowDropName
+	}
+	peer, ok := kit.NewPeer(f, "--receiver", drop, now)
 	if !ok {
 		return kit.Refuse("CONFIG_INVALID")
 	}
