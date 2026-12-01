@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"maps"
 	"net"
 	"net/http"
@@ -29,7 +31,8 @@ type ServerFiles struct {
 	Key         []byte // --tls-key: the key of Certificate
 	ClientCA    []byte // --client-ca: the authority that issued the role certificates
 	// Roles holds, under a name of the caller's choosing for each role, the
-	// one client certificate that has it. No two may have the same key.
+	// one client certificate that has it. No two may have the same key, and none
+	// the server's key.
 	Roles map[string][]byte
 }
 
@@ -42,16 +45,29 @@ type Server struct {
 	role   func(tls.ConnectionState) (string, bool)
 }
 
-// NewServer returns a server with the given identity and roles. A file that is
-// not in its form, no role at all, a role without a name, and two roles with
-// one key are ErrConfig. Whether a role certificate is trusted is judged at
-// each connection, not here.
-func NewServer(files ServerFiles) (*Server, error) {
+// NewServer returns the server of a drop, with the given identity and roles.
+// drop is HighDropName or LowDropName: the drop that the program is, by a role
+// it has established on its own, never one read from these files. The server's
+// certificate names that drop alone (see DropName), so a program that was given
+// the other drop's identity does not start.
+//
+// Any other drop value, a certificate that does not name the drop alone, a file
+// that is not in its form, a client authority that is not a certificate
+// authority's certificate, no role at all, a role without a name, a role with
+// the server's key, and two roles with one key are ErrConfig. Whether a
+// certificate is trusted is judged at each connection, not here.
+func NewServer(drop DropName, files ServerFiles) (*Server, error) {
+	if _, ok := drop.other(); !ok {
+		return nil, fmt.Errorf("mtls: drop name: not the name of a drop: %w", ErrConfig)
+	}
 	identity, err := loadIdentity(files.Certificate, files.Key)
 	if err != nil {
 		return nil, fmt.Errorf("mtls: server identity: %w", err)
 	}
-	authority, err := loadCertificate(files.ClientCA)
+	if !drop.namedBy(identity.Leaf) {
+		return nil, fmt.Errorf("mtls: server certificate does not name the drop %s alone: %w", drop, ErrConfig)
+	}
+	authority, err := loadAuthority(files.ClientCA)
 	if err != nil {
 		return nil, fmt.Errorf("mtls: client authority: %w", err)
 	}
@@ -68,9 +84,12 @@ func NewServer(files ServerFiles) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("mtls: certificate of role %q: %w", name, err)
 		}
+		// The holder of the server's key could be this role.
+		if sameKey(certificate, identity.Leaf) {
+			return nil, fmt.Errorf("mtls: role %q has the server's key: %w", name, ErrConfig)
+		}
 		for _, other := range seen {
-			if samePublicKey(certificate.PublicKey, other.PublicKey) ||
-				string(certificate.RawSubjectPublicKeyInfo) == string(other.RawSubjectPublicKeyInfo) {
+			if sameKey(certificate, other) {
 				return nil, fmt.Errorf("mtls: role %q has the key of role %q: %w",
 					name, roles[string(other.Raw)], ErrConfig)
 			}
@@ -80,9 +99,11 @@ func NewServer(files ServerFiles) (*Server, error) {
 	}
 
 	// role names the holder of a verified connection, from which certificate it
-	// showed and from nothing written in it.
+	// showed and from nothing written in it. The certificate states the client
+	// authentication usage, which the authorities of a verified chain allow.
 	role := func(state tls.ConnectionState) (string, bool) {
-		if !checked(state) {
+		if !checked(state, x509.ExtKeyUsageClientAuth) ||
+			!states(state.PeerCertificates[0], x509.ExtKeyUsageClientAuth) {
 			return "", false
 		}
 		name, ok := roles[string(state.PeerCertificates[0].Raw)]
@@ -92,15 +113,16 @@ func NewServer(files ServerFiles) (*Server, error) {
 		MinVersion:   tls.VersionTLS13,
 		MaxVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{identity},
-		// A certificate is required, and the library verifies its chain, its
-		// time and its usage before the check below.
+		// A certificate is required, and the library verifies its chain and its
+		// time before the check below.
 		ClientAuth:             tls.RequireAndVerifyClientCert,
 		ClientCAs:              pool(authority),
 		NextProtos:             []string{"http/1.1"},
 		SessionTicketsDisabled: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if _, ok := role(state); !ok {
-				return fmt.Errorf("client certificate is no role certificate: %w", ErrPeerUntrusted)
+				return fmt.Errorf("client certificate is no verified role certificate for client authentication: %w",
+					ErrPeerUntrusted)
 			}
 			return nil
 		},
@@ -122,6 +144,10 @@ func NewServer(files ServerFiles) (*Server, error) {
 // check of the certificate. "OPTIONS *" reaches handler like any other
 // request. No time limit is set on a request's body or on the answer; handler
 // sets one with http.ResponseController where it needs it.
+//
+// Serve logs nothing. What net/http would report, failed handshakes and a
+// handler's panic among them, is dropped: a program that wants to know of a
+// panic in its handler recovers it there.
 func (s *Server) Serve(ctx context.Context, inner net.Listener, handler http.Handler) error {
 	if s == nil || s.config == nil || s.role == nil {
 		return fmt.Errorf("mtls: server was not constructed: %w", ErrConfig)
@@ -135,6 +161,9 @@ func (s *Server) Serve(ctx context.Context, inner net.Listener, handler http.Han
 		MaxHeaderBytes:               maxHeaderBytes,
 		DisableGeneralOptionsHandler: true,
 		Protocols:                    http1Only(),
+		// Left unset, net/http writes to the global default logger, lines that
+		// hold what a peer sent among them.
+		ErrorLog: log.New(io.Discard, "", 0),
 	}
 	server.SetKeepAlivesEnabled(false)
 

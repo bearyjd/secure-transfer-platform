@@ -37,25 +37,25 @@ func at06(t testing.TB, prog judge.Program) {
 func replayedSends(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
-	first, second := b.sends("the accepted case, HIGH", high), b.sends("the accepted case, LOW", low)
+	first, second := b.sourceSends("the accepted case, HIGH", high), b.sourceSends("the accepted case, LOW", low)
 	b.crosses("the accepted cases", first, second)
-	b.status("after the device took them")
+	b.sourceStatus("after the device took them")
 
-	p := b.sends("a transfer", high)
+	p := b.sourceSends("a transfer", high)
 	again := func(when string) {
 		t.Helper()
-		b.refuses("the same authorization and file again, "+when, b.sending(p), "REPLAYED")
+		b.sourceRefuses("the same authorization and file again, "+when, b.sourceSending(p), "REPLAYED")
 	}
 	again("while the package is pending")
 	b.toSent(p)
 	again("after the CDS took it")
-	b.remove(b.flowPath(high, "sent", p.name()))
+	b.sourceRemove(b.sourceFlowPath(high, "sent", p.pkgName()))
 	again("after the judge removed it")
 
 	// Another file, or another authorization of the same id.
-	q := b.sends("a transfer to reuse", high)
+	q := b.sourceSends("a transfer to reuse", high)
 	otherFile := b.holding(q.auth, b.content("another file", contentLength))
-	b.refuses("another file with the same authorization", b.sending(otherFile), "REPLAYED")
+	b.sourceRefuses("another file with the same authorization", b.sourceSending(otherFile), "REPLAYED")
 	asLow, longer := q.auth, q.auth
 	asLow.Route = low
 	longer.ExpiresAt++
@@ -67,61 +67,61 @@ func replayedSends(t testing.TB, prog judge.Program) {
 		{"another authorization with the id, expiring later", b.holding(longer, q.content)},
 	}
 	for _, o := range others {
-		b.refuses("send of "+o.label, b.sending(o.p), "REPLAYED")
-		b.refuses("retry, while the first is pending, of "+o.label, b.retrying(o.p), "AUTHORIZATION_MISMATCH")
+		b.sourceRefuses("send of "+o.label, b.sourceSending(o.p), "REPLAYED")
+		b.sourceRefuses("retry, while the first is pending, of "+o.label, b.retrying(o.p), "AUTHORIZATION_MISMATCH")
 	}
 	b.toSent(q)
 	for _, o := range others {
-		b.refuses("retry of "+o.label, b.retrying(o.p), "AUTHORIZATION_MISMATCH")
+		b.sourceRefuses("retry of "+o.label, b.retrying(o.p), "AUTHORIZATION_MISMATCH")
 	}
-	b.accepts("retry of the authorization it was sent with", b.retrying(q), q)
+	b.sourceAccepts("retry of the authorization it was sent with", b.retrying(q), q)
 
 	// A record outlives the authorization, the policy and the package.
-	r := b.sends("a transfer to outlive", high)
-	b.remove(b.flowPath(high, r.name()))
+	r := b.sourceSends("a transfer to outlive", high)
+	b.sourceRemove(b.sourceFlowPath(high, r.pkgName()))
 	later := testNow + window + 10
 	expired := b.retrying(r)
 	expired.now = seconds(later)
-	b.refuses("retry after the window", expired, "EXPIRED")
+	b.sourceRefuses("retry after the window", expired, "EXPIRED")
 	renewed := r.auth
 	renewed.IssuedAt, renewed.ExpiresAt = later-window, later+window
 	next := b.holding(renewed, r.content)
-	send := b.sending(next)
+	send := b.sourceSending(next)
 	send.now = seconds(later)
-	b.refuses("send of another authorization with that id, valid after the window", send, "REPLAYED")
-	nothingReleased := b.sending(r)
+	b.sourceRefuses("send of another authorization with that id, valid after the window", send, "REPLAYED")
+	nothingReleased := b.sourceSending(r)
 	nothingReleased.rules = sourcePolicy{}
-	b.refuses("send under a policy that releases nothing", nothingReleased, "REPLAYED")
-	b.status("the transfer is still listed")
+	b.sourceRefuses("send under a policy that releases nothing", nothingReleased, "REPLAYED")
+	b.sourceStatus("the transfer is still listed")
 
-	never := b.parcel("never sent", low)
-	b.refuses("retry of an authorization never sent", b.retrying(never), "NOT_SENT")
-	b.accepts("send of the authorization that was never sent", b.sending(never), never)
+	never := b.sourceParcel("never sent", low)
+	b.sourceRefuses("retry of an authorization never sent", b.retrying(never), "NOT_SENT")
+	b.sourceAccepts("send of the authorization that was never sent", b.sourceSending(never), never)
 }
 
 // usedBySpool: an id the spool already shows is used, whatever the state
 // directory knows: here, nothing at all.
 func usedBySpool(t testing.TB, prog judge.Program) {
 	t.Helper()
-	newSourceBench(t, prog).sends("the accepted case", high)
+	newSourceBench(t, prog).sourceSends("the accepted case", high)
 	for _, flow := range []string{high, low} {
 		for _, place := range []string{"", "sent", "rejected"} {
 			for _, kind := range []string{"a file", "a directory", "a link"} {
 				label := fmt.Sprintf("%s in %s/%s", kind, flowOf(flow), place)
 				// A new appliance, so that its state directory is empty.
 				b := newSourceBench(t, prog)
-				p := b.parcel(label, high)
-				entry := b.flowPath(flow, place, p.name())
+				p := b.sourceParcel(label, high)
+				entry := b.sourceFlowPath(flow, place, p.pkgName())
 				switch kind {
 				case "a file":
-					b.write(entry, nil)
+					b.sourceWrite(entry, nil)
 				case "a directory":
-					b.mkdir(entry)
+					b.sourceMkdir(entry)
 				default:
-					b.check(os.Symlink(entry+".gone", entry))
+					b.sourcePrepare(os.Symlink(entry+".gone", entry))
 				}
-				b.refuses(label, b.sending(p), "REPLAYED", func() { b.remove(entry) })
-				b.accepts(label+": the same authorization once the entry is gone", b.sending(p), p)
+				b.sourceRefuses(label, b.sourceSending(p), "REPLAYED", func() { b.sourceRemove(entry) })
+				b.sourceAccepts(label+": the same authorization once the entry is gone", b.sourceSending(p), p)
 			}
 		}
 	}
@@ -131,13 +131,13 @@ func usedBySpool(t testing.TB, prog judge.Program) {
 func sentTwiceAtOnce(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
-	b.sends("the accepted case", high)
+	b.sourceSends("the accepted case", high)
 	for i, route := range []string{high, low, high} {
 		label := fmt.Sprintf("two send runs at once (%d)", i+1)
 		p := b.holding(b.record(label, route), b.content(label, 300_000))
-		b.twice(label, b.sending(p), p, "REPLAYED")
-		b.status(label)
-		b.good(label)
+		b.twice(label, b.sourceSending(p), p, "REPLAYED")
+		b.sourceStatus(label)
+		b.sourceGood(label)
 	}
 }
 
@@ -151,21 +151,21 @@ func retriesBeyondAttempts(t testing.TB, prog judge.Program) {
 		return c
 	}
 
-	p := b.parcel("two attempts", high)
-	b.accepts("two attempts: the send", attempts(b.sending(p), high, 2), p)
+	p := b.sourceParcel("two attempts", high)
+	b.sourceAccepts("two attempts: the send", attempts(b.sourceSending(p), high, 2), p)
 	b.toSent(p)
-	b.accepts("two attempts: the first retry", attempts(b.retrying(p), high, 2), p)
+	b.sourceAccepts("two attempts: the first retry", attempts(b.retrying(p), high, 2), p)
 	b.toSent(p)
-	b.refuses("two attempts: the second retry", attempts(b.retrying(p), high, 2), "ATTEMPTS_EXHAUSTED")
+	b.sourceRefuses("two attempts: the second retry", attempts(b.retrying(p), high, 2), "ATTEMPTS_EXHAUSTED")
 
 	q := b.sendsTaken("a retry at the end of the window", low)
 	last := b.retrying(q)
 	last.now = seconds(q.auth.ExpiresAt - 1)
-	b.accepts("a retry a second before expires_at", last, q)
+	b.sourceAccepts("a retry a second before expires_at", last, q)
 	b.toSent(q)
 	atExpiry := b.retrying(q)
 	atExpiry.now = seconds(q.auth.ExpiresAt)
-	b.refuses("a retry at now = expires_at", atExpiry, "EXPIRED")
+	b.sourceRefuses("a retry at now = expires_at", atExpiry, "EXPIRED")
 
 	// The limit is the one in the policy of this run, whatever it was before.
 	for _, c := range []struct {
@@ -174,12 +174,12 @@ func retriesBeyondAttempts(t testing.TB, prog judge.Program) {
 		under []uint64
 	}{{high, 3, []uint64{1, 2}}, {low, 1, []uint64{1, 2}}} {
 		label := fmt.Sprintf("sent under max_attempts %d", c.sent)
-		p := b.parcel(label, c.route)
-		b.accepts(label, attempts(b.sending(p), c.route, c.sent), p)
+		p := b.sourceParcel(label, c.route)
+		b.sourceAccepts(label, attempts(b.sourceSending(p), c.route, c.sent), p)
 		b.toSent(p)
-		b.refuses(label+", retry under 1", attempts(b.retrying(p), c.route, c.under[0]), "ATTEMPTS_EXHAUSTED")
-		b.accepts(label+", then retry under 2", attempts(b.retrying(p), c.route, c.under[1]), p)
-		b.status(label)
+		b.sourceRefuses(label+", retry under 1", attempts(b.retrying(p), c.route, c.under[0]), "ATTEMPTS_EXHAUSTED")
+		b.sourceAccepts(label+", then retry under 2", attempts(b.retrying(p), c.route, c.under[1]), p)
+		b.sourceStatus(label)
 	}
 }
 
@@ -194,7 +194,7 @@ func retriesNotReleased(t testing.TB, prog judge.Program) {
 			t.Helper()
 			c := b.retrying(p)
 			change(&c)
-			b.refuses(route+": retry "+label, c, code)
+			b.sourceRefuses(route+": retry "+label, c, code)
 		}
 		refuse("under a policy without the route", "ROUTE_NOT_PERMITTED", func(c *sourceCall) {
 			c.rules = c.rules.without(route)
@@ -221,7 +221,7 @@ func retriesNotReleased(t testing.TB, prog judge.Program) {
 		refuse("at now = issued_at - 1", "NOT_YET_VALID", func(c *sourceCall) {
 			c.now = seconds(p.auth.IssuedAt - 1)
 		})
-		b.accepts(route+": retry with everything restored", b.retrying(p), p)
+		b.sourceAccepts(route+": retry with everything restored", b.retrying(p), p)
 	}
 }
 
@@ -242,12 +242,12 @@ type staleCase struct {
 func staleRetries(t testing.TB, b *sourceBench, cases []staleCase) {
 	t.Helper()
 	for _, c := range cases {
-		p := b.parcel(c.label, c.route)
-		send := b.sending(p)
+		p := b.sourceParcel(c.label, c.route)
+		send := b.sourceSending(p)
 		if c.as != nil {
 			c.as(&send)
 		}
-		b.accepts(c.label+": the send", send, p)
+		b.sourceAccepts(c.label+": the send", send, p)
 		b.toSent(p)
 		retry := b.retrying(p)
 		if c.as != nil {
@@ -257,13 +257,13 @@ func staleRetries(t testing.TB, b *sourceBench, cases []staleCase) {
 		if c.as != nil {
 			c.as(&changed)
 		}
-		c.change(&changed, len(b.model[p.id()].pkg))
+		c.change(&changed, len(b.model[p.parcelID()].pkg))
 		if !c.stale {
-			b.accepts(c.label+": the package is still current", changed, p)
+			b.sourceAccepts(c.label+": the package is still current", changed, p)
 			continue
 		}
-		b.refuses(c.label, changed, "PACKAGE_STALE")
-		b.accepts(c.label+": retried with the change taken back", retry, p)
+		b.sourceRefuses(c.label, changed, "PACKAGE_STALE")
+		b.sourceAccepts(c.label+": retried with the change taken back", retry, p)
 	}
 }
 
@@ -272,7 +272,7 @@ func staleRetries(t testing.TB, b *sourceBench, cases []staleCase) {
 func retriesOfStalePackages(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
-	b.sends("the accepted case", high)
+	b.sourceSends("the accepted case", high)
 	notPromotable := func(c *sourceCall) {
 		c.rules = c.rules.with(low, func(r *sourceRule) { r.promotable = false })
 	}
@@ -326,7 +326,7 @@ func retriesWithKeysRemoved(t testing.TB, prog judge.Program) {
 	t.Helper()
 	b := newSourceBench(t, prog)
 	b.recipientKeys(2, 2)
-	b.sends("the accepted case", low)
+	b.sourceSends("the accepted case", low)
 	notPromotable := func(c *sourceCall) {
 		c.rules = c.rules.with(low, func(r *sourceRule) { r.promotable = false })
 	}
@@ -362,28 +362,28 @@ func retriesOfRejected(t testing.TB, prog judge.Program) {
 	// rejected sends a transfer that the CDS then rejects.
 	rejectedParcel := func(label, route string) (parcelOut, string) {
 		t.Helper()
-		p := b.sends(label, route)
+		p := b.sourceSends(label, route)
 		b.toRejected(p)
-		return p, b.flowPath(route, "rejected", p.name())
+		return p, b.sourceFlowPath(route, "rejected", p.pkgName())
 	}
 	for _, route := range []string{high, low} {
 		label := route + ": seen by status"
 		p, entry := rejectedParcel(label, route)
-		b.status(label)
-		b.remove(entry)
-		b.status(label + ", the entry removed")
-		b.refuses(label+": retry", b.retrying(p), "TRANSFER_FAILED")
+		b.sourceStatus(label)
+		b.sourceRemove(entry)
+		b.sourceStatus(label + ", the entry removed")
+		b.sourceRefuses(label+": retry", b.retrying(p), "TRANSFER_FAILED")
 
 		// No status runs before the second retry: it is to find the failure the
 		// first one recorded.
 		label = route + ": seen by retry"
 		p, entry = rejectedParcel(label, route)
 		b.refusesOnly(label+": retry", b.retrying(p), "TRANSFER_FAILED")
-		b.good(label)
-		b.remove(entry)
+		b.sourceGood(label)
+		b.sourceRemove(entry)
 		b.refusesOnly(label+": retry, the entry removed", b.retrying(p), "TRANSFER_FAILED")
-		b.good(label)
-		b.status(label)
+		b.sourceGood(label)
+		b.sourceStatus(label)
 	}
 
 	for _, beside := range []bool{false, true} {
@@ -391,20 +391,20 @@ func retriesOfRejected(t testing.TB, prog judge.Program) {
 		if beside {
 			label = "a directory in rejected, beside a pending package and a file in sent"
 		}
-		p := b.sends(label, high)
+		p := b.sourceSends(label, high)
 		if beside {
-			b.write(b.flowPath(high, "sent", p.name()), nil)
+			b.sourceWrite(b.sourceFlowPath(high, "sent", p.pkgName()), nil)
 		} else {
-			b.remove(b.flowPath(high, p.name()))
+			b.sourceRemove(b.sourceFlowPath(high, p.pkgName()))
 		}
-		entry := b.flowPath(high, "rejected", p.name())
-		b.mkdir(entry)
+		entry := b.sourceFlowPath(high, "rejected", p.pkgName())
+		b.sourceMkdir(entry)
 		b.refusesOnly(label+": retry", b.retrying(p), "TRANSFER_FAILED")
-		b.good(label)
-		b.remove(entry)
+		b.sourceGood(label)
+		b.sourceRemove(entry)
 		b.refusesOnly(label+": retry, the entry removed", b.retrying(p), "TRANSFER_FAILED")
-		b.good(label)
-		b.status(label)
+		b.sourceGood(label)
+		b.sourceStatus(label)
 	}
 }
 

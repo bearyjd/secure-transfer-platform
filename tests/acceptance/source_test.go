@@ -132,7 +132,7 @@ func (p sourcePolicy) object() map[string]any {
 	return map[string]any{"policy_version": 1, "purpose": "synthetic-test", "routes": routes}
 }
 
-func (p sourcePolicy) bytes(t testing.TB) []byte { return policyJSON(t, p.object()) }
+func (p sourcePolicy) policyBytes(t testing.TB) []byte { return policyJSON(t, p.object()) }
 
 // policyJSON writes a policy object as a file's content.
 func policyJSON(t testing.TB, object any) []byte {
@@ -153,9 +153,9 @@ type parcelOut struct {
 	content  []byte
 }
 
-func (p parcelOut) id() string    { return p.auth.TransferID.String() }
-func (p parcelOut) route() string { return p.auth.Route }
-func (p parcelOut) name() string  { return p.id() + ".pkg" }
+func (p parcelOut) parcelID() string { return p.auth.TransferID.String() }
+func (p parcelOut) route() string    { return p.auth.Route }
+func (p parcelOut) pkgName() string  { return p.parcelID() + ".pkg" }
 
 // sourceRecord is what the state directory must hold of one transfer.
 type sourceRecord struct {
@@ -209,9 +209,9 @@ func newSourceBench(t testing.TB, prog judge.Program) *sourceBench {
 		secrets: leak.New(), model: map[string]*sourceRecord{},
 	}
 	b.recipientKeys(1, 2)
-	b.mkdir(b.ingress, b.state, b.spool, b.high, b.low, b.inputs, b.aside, b.keys)
+	b.sourceMkdir(b.ingress, b.state, b.spool, b.high, b.low, b.inputs, b.aside, b.keys)
 	for _, route := range []string{high, low} {
-		b.mkdir(b.flowPath(route), b.flowPath(route, "sent"), b.flowPath(route, "rejected"))
+		b.sourceMkdir(b.sourceFlowPath(route), b.sourceFlowPath(route, "sent"), b.sourceFlowPath(route, "rejected"))
 	}
 	return b
 }
@@ -228,29 +228,29 @@ func (b *sourceBench) recipientKeys(highKeys, lowKeys int) {
 	}
 }
 
-func (b *sourceBench) check(err error) {
+func (b *sourceBench) sourcePrepare(err error) {
 	b.t.Helper()
 	if err != nil {
 		b.t.Fatalf("preparing the test: %v", err)
 	}
 }
 
-func (b *sourceBench) mkdir(dirs ...string) {
+func (b *sourceBench) sourceMkdir(dirs ...string) {
 	b.t.Helper()
 	for _, dir := range dirs {
-		b.check(os.MkdirAll(dir, 0o700))
+		b.sourcePrepare(os.MkdirAll(dir, 0o700))
 	}
 }
 
-func (b *sourceBench) write(path string, content []byte) {
+func (b *sourceBench) sourceWrite(path string, content []byte) {
 	b.t.Helper()
-	b.check(os.WriteFile(path, content, 0o600))
+	b.sourcePrepare(os.WriteFile(path, content, 0o600))
 }
 
-// appliance returns the ordinary configuration: a SOURCE in the environment
+// sourceAppliance returns the ordinary configuration: a SOURCE in the environment
 // test that signs with one key, trusts both issuers and holds the recipient
 // keys. Each call returns its own copy.
-func (b *sourceBench) appliance() records.Appliance {
+func (b *sourceBench) sourceAppliance() records.Appliance {
 	config := records.Appliance{
 		ID: sourceID, Role: records.Source, Environment: records.Test, MaxPackageSize: b.limit,
 		Keys: []records.KeyEntry{records.OwnKey(records.ManifestSigning, b.signer.Public)},
@@ -275,7 +275,7 @@ func (b *sourceBench) appliance() records.Appliance {
 func (b *sourceBench) provenanceText(what string) string {
 	b.t.Helper()
 	text := what + "-" + hex.EncodeToString(b.content("provenance "+what, 16))
-	b.check(b.secrets.Add("the provenance text "+what, []byte(text)))
+	b.sourcePrepare(b.secrets.Add("the provenance text "+what, []byte(text)))
 	return text
 }
 
@@ -305,16 +305,16 @@ func indexOf(t testing.TB, envelope []byte, text string) int {
 	return i
 }
 
-// file puts content in the ingest directory, written under a temporary name and
+// sourceFile puts content in the ingest directory, written under a temporary name and
 // renamed, and returns its name. The judge looks for it in every file the
 // program leaves.
-func (b *sourceBench) file(name string, content []byte) string {
+func (b *sourceBench) sourceFile(name string, content []byte) string {
 	b.t.Helper()
 	tmp := filepath.Join(b.ingress, "."+name+".tmp")
-	b.write(tmp, content)
-	b.check(os.Rename(tmp, filepath.Join(b.ingress, name)))
+	b.sourceWrite(tmp, content)
+	b.sourcePrepare(os.Rename(tmp, filepath.Join(b.ingress, name)))
 	if len(content) >= leak.Sample {
-		b.check(b.secrets.Add("the content of "+name, content))
+		b.sourcePrepare(b.secrets.Add("the content of "+name, content))
 	}
 	return name
 }
@@ -326,7 +326,7 @@ func (b *sourceBench) holding(auth records.Authorization, content []byte) parcel
 	b.made++
 	return parcelOut{
 		auth: auth, envelope: auth.Signed(b.control.key),
-		item: b.file("item-"+strconv.Itoa(b.made)+".bin", content), content: content,
+		item: b.sourceFile("item-"+strconv.Itoa(b.made)+".bin", content), content: content,
 	}
 }
 
@@ -336,8 +336,8 @@ func (b *sourceBench) content(label string, n int) []byte {
 	return records.Content(label+" "+strconv.Itoa(b.made), n)
 }
 
-// parcel is a new transfer for the route.
-func (b *sourceBench) parcel(label, route string) parcelOut {
+// sourceParcel is a new transfer for the route.
+func (b *sourceBench) sourceParcel(label, route string) parcelOut {
 	b.t.Helper()
 	return b.holding(b.record(label, route), b.content(label, contentLength))
 }
@@ -370,13 +370,13 @@ type sourceCall struct {
 
 func (b *sourceBench) call(command string) sourceCall {
 	return sourceCall{
-		command: command, config: b.appliance(), signer: b.signer, rules: ordinaryPolicy(),
+		command: command, config: b.sourceAppliance(), signer: b.signer, rules: ordinaryPolicy(),
 		ingest: b.ingress, state: b.state, spool: b.spool, now: seconds(testNow),
 	}
 }
 
-// sending is the ordinary send of a parcel.
-func (b *sourceBench) sending(p parcelOut) sourceCall {
+// sourceSending is the ordinary send of a parcel.
+func (b *sourceBench) sourceSending(p parcelOut) sourceCall {
 	c := b.call("send")
 	c.authorization, c.item = p.envelope, p.item
 	return c
@@ -391,23 +391,23 @@ func (b *sourceBench) retrying(p parcelOut) sourceCall {
 
 func (b *sourceBench) asking() sourceCall { return b.call("status") }
 
-// arguments writes the files of a run, each under a new name, and returns the
+// sourceArguments writes the files of a run, each under a new name, and returns the
 // arguments. Flags may come in any order, so the order differs from run to run.
-func (b *sourceBench) arguments(c sourceCall) []string {
+func (b *sourceBench) sourceArguments(c sourceCall) []string {
 	t := b.t
 	t.Helper()
 	b.runs++
 	earlier, err := os.ReadDir(b.inputs)
-	b.check(err)
+	b.sourcePrepare(err)
 	for _, entry := range earlier {
-		b.check(os.RemoveAll(filepath.Join(b.inputs, entry.Name())))
+		b.sourcePrepare(os.RemoveAll(filepath.Join(b.inputs, entry.Name())))
 	}
 	input := func(path, name string, content []byte) string {
 		if path != "" {
 			return path
 		}
 		path = filepath.Join(b.inputs, name+"-"+strconv.Itoa(b.runs))
-		b.write(path, content)
+		b.sourceWrite(path, content)
 		return path
 	}
 	appliance := c.appliance
@@ -419,7 +419,7 @@ func (b *sourceBench) arguments(c sourceCall) []string {
 	if c.command != "status" {
 		policy := c.policy
 		if policy == nil {
-			policy = c.rules.bytes(t)
+			policy = c.rules.policyBytes(t)
 		}
 		flags = append(flags,
 			[2]string{"--policy", input(c.policyPath, "policy", policy)},
@@ -463,14 +463,14 @@ func (b *sourceBench) program() judge.Program {
 // stateName reports whether an entry of the bench's root is a state directory.
 func stateName(name string) bool { return name == "state" || strings.HasPrefix(name, "state-") }
 
-// directories returns every directory of the bench but the state directories and
+// sourceDirs returns every directory of the bench but the state directories and
 // what is under them, links not followed.
-func (b *sourceBench) directories() []string {
+func (b *sourceBench) sourceDirs() []string {
 	b.t.Helper()
 	dirs := []string{b.root}
 	for i := 0; i < len(dirs); i++ {
 		list, err := os.ReadDir(dirs[i])
-		b.check(err)
+		b.sourcePrepare(err)
 		for _, entry := range list {
 			if entry.IsDir() && (i != 0 || !stateName(entry.Name())) {
 				dirs = append(dirs, filepath.Join(dirs[i], entry.Name()))
@@ -505,7 +505,7 @@ func (b *sourceBench) spoolChanges(label string, events []judge.Event) []judge.E
 func (b *sourceBench) clear(label string) {
 	b.t.Helper()
 	list, err := os.ReadDir(b.root)
-	b.check(err)
+	b.sourcePrepare(err)
 	roots := []string{b.spool}
 	for _, entry := range list {
 		if stateName(entry.Name()) {
@@ -517,13 +517,13 @@ func (b *sourceBench) clear(label string) {
 	}
 }
 
-// run runs the program once and returns its answer and what it changed in the
+// sourceRun runs the program once and returns its answer and what it changed in the
 // spool.
-func (b *sourceBench) run(label string, c sourceCall) (judge.Result, []judge.Event) {
+func (b *sourceBench) sourceRun(label string, c sourceCall) (judge.Result, []judge.Event) {
 	t := b.t
 	t.Helper()
-	args := b.arguments(c)
-	watch := judge.Watch(t, b.directories()...)
+	args := b.sourceArguments(c)
+	watch := judge.Watch(t, b.sourceDirs()...)
 	result, err := b.program().Invoke(t.Context(), args...)
 	if err != nil {
 		t.Fatalf("%s: %v", label, err)
@@ -534,7 +534,7 @@ func (b *sourceBench) run(label string, c sourceCall) (judge.Result, []judge.Eve
 	return result, b.spoolChanges(label, events)
 }
 
-func (b *sourceBench) flowPath(route string, elements ...string) string {
+func (b *sourceBench) sourceFlowPath(route string, elements ...string) string {
 	return filepath.Join(append([]string{b.spool, flowOf(route)}, elements...)...)
 }
 
@@ -552,7 +552,7 @@ func (b *sourceBench) unmoved(label string, events []judge.Event) {
 // spool.
 func (b *sourceBench) arrived(label, route, id string, events []judge.Event) {
 	b.t.Helper()
-	flow := b.flowPath(route)
+	flow := b.sourceFlowPath(route)
 	final := id + ".pkg"
 	renamedFrom := map[uint32]bool{}
 	there := map[string]bool{}
@@ -667,7 +667,7 @@ func (b *sourceBench) checkPackage(label string, c sourceCall, p parcelOut, pkg 
 	names, stanzas := sealedFor(c, p.route())
 	switch {
 	case m.TransferID != p.auth.TransferID:
-		t.Fatalf("%s: the manifest's transfer id is %s, want %s", label, m.TransferID, p.id())
+		t.Fatalf("%s: the manifest's transfer id is %s, want %s", label, m.TransferID, p.parcelID())
 	case m.Route != p.route():
 		t.Fatalf("%s: the manifest's route is %s, want %s", label, m.Route, p.route())
 	case !bytes.Equal(m.AuthorizationDigest, records.Digest(p.envelope)):
@@ -703,14 +703,14 @@ func (b *sourceBench) packageAt(label, path string) []byte {
 		b.t.Fatalf("%s: no package at %s: %v %v", label, path, info, err)
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // The test's own spool.
-	b.check(err)
+	b.sourcePrepare(err)
 	return data
 }
 
 // line is the answer that accepts a parcel with this attempt and package.
 func sourceLine(p parcelOut, attempt int, pkg []byte) map[string]any {
 	return map[string]any{
-		"status": pending, "transfer_id": p.id(), "route": p.route(), "flow": flowOf(p.route()),
+		"status": pending, "transfer_id": p.parcelID(), "route": p.route(), "flow": flowOf(p.route()),
 		"attempt": attempt, "size": len(pkg), "package_digest": hex.EncodeToString(records.Digest(pkg)),
 		"authorization_digest": hex.EncodeToString(records.Digest(p.envelope)),
 	}
@@ -723,7 +723,7 @@ func (b *sourceBench) attemptNow(label string, c sourceCall, p parcelOut) int {
 	if c.command == "send" {
 		return 1
 	}
-	entry := b.model[p.id()]
+	entry := b.model[p.parcelID()]
 	if entry == nil {
 		b.t.Fatalf("preparing the test: %s retries a transfer the bench never sent", label)
 	}
@@ -738,10 +738,10 @@ func (b *sourceBench) written(label string, c sourceCall, p parcelOut, pkg []byt
 	attempt := b.attemptNow(label, c, p)
 	if c.command == "send" {
 		stamp := b.checkPackage(label, c, p, pkg, when)
-		b.model[p.id()] = &sourceRecord{route: p.route(), attempts: attempt, processedAt: stamp, pkg: pkg}
+		b.model[p.parcelID()] = &sourceRecord{route: p.route(), attempts: attempt, processedAt: stamp, pkg: pkg}
 		return
 	}
-	entry := b.model[p.id()]
+	entry := b.model[p.parcelID()]
 	switch {
 	case entry.pkg == nil:
 		// The run that recorded it was killed before it wrote it: the package is
@@ -755,46 +755,46 @@ func (b *sourceBench) written(label string, c sourceCall, p parcelOut, pkg []byt
 	entry.attempts = attempt
 }
 
-// accepts expects a send or a retry accepted: the line, the one new file in the
+// sourceAccepts expects a send or a retry accepted: the line, the one new file in the
 // spool, and the package.
-func (b *sourceBench) accepts(label string, c sourceCall, p parcelOut) {
+func (b *sourceBench) sourceAccepts(label string, c sourceCall, p parcelOut) {
 	b.t.Helper()
 	attempt := b.attemptNow(label, c, p)
 	before := time.Now()
-	result, events := b.run(label, c)
+	result, events := b.sourceRun(label, c)
 	if result.Status != judge.Accepted {
 		b.t.Fatalf("%s: exit status %d with line %v, want the %s accepted", label, result.Status, result.Line, c.command)
 	}
-	b.arrived(label, p.route(), p.id(), events)
-	pkg := b.packageAt(label, b.flowPath(p.route(), p.name()))
+	b.arrived(label, p.route(), p.parcelID(), events)
+	pkg := b.packageAt(label, b.sourceFlowPath(p.route(), p.pkgName()))
 	if err := result.Accepts(sourceLine(p, attempt, pkg)); err != nil {
 		b.t.Fatalf("%s: %v", label, err)
 	}
 	b.written(label, c, p, pkg, at(c.now, before))
 }
 
-// sends sends a new parcel the ordinary way and returns it.
-func (b *sourceBench) sends(label, route string) parcelOut {
+// sourceSends sends a new parcel the ordinary way and returns it.
+func (b *sourceBench) sourceSends(label, route string) parcelOut {
 	b.t.Helper()
-	p := b.parcel(label, route)
-	b.accepts(label, b.sending(p), p)
+	p := b.sourceParcel(label, route)
+	b.sourceAccepts(label, b.sourceSending(p), p)
 	return p
 }
 
-// good is the good case that follows a refusal: a new transfer, under the
+// sourceGood is the good case that follows a refusal: a new transfer, under the
 // ordinary configuration and policy, is accepted and is the only thing written.
 // The routes take turns.
-func (b *sourceBench) good(label string) {
+func (b *sourceBench) sourceGood(label string) {
 	b.t.Helper()
 	route := []string{high, low}[b.runs%2]
-	b.sends(label+": the good case after the refusal", route)
+	b.sourceSends(label+": the good case after the refusal", route)
 }
 
 // refusesOnly expects the run refused with the code and nothing created, changed
 // or removed in the spool. A retry refused as failed records the failure.
 func (b *sourceBench) refusesOnly(label string, c sourceCall, code string) {
 	b.t.Helper()
-	result, events := b.run(label, c)
+	result, events := b.sourceRun(label, c)
 	if err := result.RefusesWith(code); err != nil {
 		b.t.Fatalf("%s: %v", label, err)
 	}
@@ -812,7 +812,7 @@ func (b *sourceBench) noteFailure(c sourceCall) {
 		Appliance: b.control.id, Purpose: records.AuthorizationSigning,
 		KID: b.control.key.KID(), Public: b.control.key.Public,
 	}})
-	b.check(err)
+	b.sourcePrepare(err)
 	entry := b.model[verified.TransferID.String()]
 	if entry == nil {
 		b.t.Fatalf("preparing the test: the bench never sent %s", verified.TransferID)
@@ -820,17 +820,17 @@ func (b *sourceBench) noteFailure(c sourceCall) {
 	entry.failed = true
 }
 
-// refuses is refusesOnly followed by what section 2.7 asks after every refusal:
+// sourceRefuses is refusesOnly followed by what section 2.7 asks after every refusal:
 // what the test broke is restored, status lists nothing more than before, and a
 // good case succeeds and is the only thing written.
-func (b *sourceBench) refuses(label string, c sourceCall, code string, restore ...func()) {
+func (b *sourceBench) sourceRefuses(label string, c sourceCall, code string, restore ...func()) {
 	b.t.Helper()
 	b.refusesOnly(label, c, code)
 	for _, f := range restore {
 		f()
 	}
-	b.status(label + ": after the refusal")
-	b.good(label)
+	b.sourceStatus(label + ": after the refusal")
+	b.sourceGood(label)
 }
 
 // exists reports whether there is an entry at path, of any type.
@@ -840,7 +840,7 @@ func (b *sourceBench) exists(path string) (fs.FileInfo, bool) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false
 	}
-	b.check(err)
+	b.sourcePrepare(err)
 	return info, true
 }
 
@@ -853,10 +853,10 @@ func (b *sourceBench) expectedStatus() map[string]any {
 		entry := b.model[id]
 		name := id + ".pkg"
 		var isPending, seenSent, seenRejected bool
-		if flow, ok := b.exists(b.flowPath(entry.route)); ok && flow.IsDir() {
-			_, isPending = b.exists(b.flowPath(entry.route, name))
-			_, seenRejected = b.exists(b.flowPath(entry.route, "rejected", name))
-			sent, ok := b.exists(b.flowPath(entry.route, "sent", name))
+		if flow, ok := b.exists(b.sourceFlowPath(entry.route)); ok && flow.IsDir() {
+			_, isPending = b.exists(b.sourceFlowPath(entry.route, name))
+			_, seenRejected = b.exists(b.sourceFlowPath(entry.route, "rejected", name))
+			sent, ok := b.exists(b.sourceFlowPath(entry.route, "sent", name))
 			seenSent = ok && sent.Mode().IsRegular()
 		}
 		entry.failed = entry.failed || seenRejected
@@ -877,11 +877,11 @@ func (b *sourceBench) expectedStatus() map[string]any {
 	return map[string]any{"transfers": transfers}
 }
 
-// status expects status to list exactly what the bench has sent, each in the
+// sourceStatus expects status to list exactly what the bench has sent, each in the
 // state section 10.8 gives, and to change nothing in the spool.
-func (b *sourceBench) status(label string) {
+func (b *sourceBench) sourceStatus(label string) {
 	b.t.Helper()
-	result, events := b.run(label+": status", b.asking())
+	result, events := b.sourceRun(label+": status", b.asking())
 	if err := result.Accepts(b.expectedStatus()); err != nil {
 		b.t.Fatalf("%s: status: %v", label, err)
 	}
@@ -892,26 +892,26 @@ func (b *sourceBench) status(label string) {
 // operator would between two runs.
 func (b *sourceBench) move(from, to string) {
 	b.t.Helper()
-	b.check(os.Rename(from, to))
+	b.sourcePrepare(os.Rename(from, to))
 }
 
 // toSent moves a pending package to sent/, as the CDS does when it has taken it.
 func (b *sourceBench) toSent(p parcelOut) {
 	b.t.Helper()
-	b.move(b.flowPath(p.route(), p.name()), b.flowPath(p.route(), "sent", p.name()))
+	b.move(b.sourceFlowPath(p.route(), p.pkgName()), b.sourceFlowPath(p.route(), "sent", p.pkgName()))
 }
 
 // toRejected moves a pending package to rejected/, as the CDS does.
 func (b *sourceBench) toRejected(p parcelOut) {
 	b.t.Helper()
-	b.move(b.flowPath(p.route(), p.name()), b.flowPath(p.route(), "rejected", p.name()))
+	b.move(b.sourceFlowPath(p.route(), p.pkgName()), b.sourceFlowPath(p.route(), "rejected", p.pkgName()))
 }
 
-// remove takes entries away.
-func (b *sourceBench) remove(paths ...string) {
+// sourceRemove takes entries away.
+func (b *sourceBench) sourceRemove(paths ...string) {
 	b.t.Helper()
 	for _, path := range paths {
-		b.check(os.RemoveAll(path))
+		b.sourcePrepare(os.RemoveAll(path))
 	}
 }
 
@@ -919,7 +919,7 @@ func (b *sourceBench) remove(paths ...string) {
 // next.
 func (b *sourceBench) sendsTaken(label, route string) parcelOut {
 	b.t.Helper()
-	p := b.sends(label, route)
+	p := b.sourceSends(label, route)
 	b.toSent(p)
 	return p
 }
@@ -931,8 +931,8 @@ func (b *sourceBench) crashes(label string, c sourceCall, p parcelOut, point str
 	t.Helper()
 	c.crashAt = point
 	attempt := b.attemptNow(label, c, p)
-	args := b.arguments(c)
-	watch := judge.Watch(t, b.directories()...)
+	args := b.sourceArguments(c)
+	watch := judge.Watch(t, b.sourceDirs()...)
 	b.program().Crashed(t, label, args...)
 	events := watch.Events(t)
 	watch.Close(t)
@@ -942,14 +942,14 @@ func (b *sourceBench) crashes(label string, c sourceCall, p parcelOut, point str
 	if point == crashRecorded {
 		b.unmoved(label+": nothing is created in the spool before the record", events)
 		if c.command == "send" {
-			b.model[p.id()] = &sourceRecord{route: p.route(), attempts: attempt, processedAt: when.from}
+			b.model[p.parcelID()] = &sourceRecord{route: p.route(), attempts: attempt, processedAt: when.from}
 		} else {
-			b.model[p.id()].attempts = attempt
+			b.model[p.parcelID()].attempts = attempt
 		}
 		return
 	}
-	b.arrived(label, p.route(), p.id(), events)
-	b.written(label, c, p, b.packageAt(label, b.flowPath(p.route(), p.name())), when)
+	b.arrived(label, p.route(), p.parcelID(), events)
+	b.written(label, c, p, b.packageAt(label, b.sourceFlowPath(p.route(), p.pkgName())), when)
 }
 
 // twice runs the same call twice at once and expects one accepted and the other
@@ -958,9 +958,9 @@ func (b *sourceBench) twice(label string, c sourceCall, p parcelOut, code string
 	t := b.t
 	t.Helper()
 	attempt := b.attemptNow(label, c, p)
-	args := b.arguments(c)
+	args := b.sourceArguments(c)
 	prog := b.program()
-	watch := judge.Watch(t, b.directories()...)
+	watch := judge.Watch(t, b.sourceDirs()...)
 	type answer struct {
 		result judge.Result
 		err    error
@@ -998,8 +998,8 @@ func (b *sourceBench) twice(label string, c sourceCall, p parcelOut, code string
 	if err := refused[0].RefusesWith(code); err != nil {
 		t.Fatalf("%s: the run that lost: %v", label, err)
 	}
-	b.arrived(label, p.route(), p.id(), b.spoolChanges(label, events))
-	pkg := b.packageAt(label, b.flowPath(p.route(), p.name()))
+	b.arrived(label, p.route(), p.parcelID(), b.spoolChanges(label, events))
+	pkg := b.packageAt(label, b.sourceFlowPath(p.route(), p.pkgName()))
 	if err := accepted[0].Accepts(sourceLine(p, attempt, pkg)); err != nil {
 		t.Fatalf("%s: the run that was accepted: %v", label, err)
 	}
@@ -1032,9 +1032,9 @@ func otherRoute(route string) string {
 func (b *sourceBench) releases(label string, p parcelOut) {
 	t := b.t
 	t.Helper()
-	entry := b.model[p.id()]
-	sent := b.flowPath(p.route(), "sent", p.name())
-	released := filepath.Join(b.egress(p.route()), p.name())
+	entry := b.model[p.parcelID()]
+	sent := b.sourceFlowPath(p.route(), "sent", p.pkgName())
+	released := filepath.Join(b.egress(p.route()), p.pkgName())
 	judge.WaitFor(t, sent, label+": the package in sent/")
 	judge.WaitFor(t, released, label+": the package at the "+p.route()+" egress side")
 	for _, path := range []string{sent, released} {
@@ -1044,9 +1044,9 @@ func (b *sourceBench) releases(label string, p parcelOut) {
 	}
 	other := otherRoute(p.route())
 	for _, path := range []string{
-		b.flowPath(other, p.name()), b.flowPath(other, "sent", p.name()),
-		b.flowPath(other, "rejected", p.name()), filepath.Join(b.egress(other), p.name()),
-		b.flowPath(p.route(), "rejected", p.name()),
+		b.sourceFlowPath(other, p.pkgName()), b.sourceFlowPath(other, "sent", p.pkgName()),
+		b.sourceFlowPath(other, "rejected", p.pkgName()), filepath.Join(b.egress(other), p.pkgName()),
+		b.sourceFlowPath(p.route(), "rejected", p.pkgName()),
 	} {
 		if _, there := b.exists(path); there {
 			t.Fatalf("%s: %s is there: the %s transfer may only cross on its own route", label, path, p.route())
@@ -1074,8 +1074,8 @@ func (b *sourceBench) runsThrough(label string, c sourceCall, p parcelOut) {
 	sim := b.device()
 	attempt := b.attemptNow(label, c, p)
 	route, away := p.route(), otherRoute(p.route())
-	other := judge.Watch(t, b.flowPath(away), b.flowPath(away, "sent"), b.flowPath(away, "rejected"), b.egress(away))
-	args := b.arguments(c)
+	other := judge.Watch(t, b.sourceFlowPath(away), b.sourceFlowPath(away, "sent"), b.sourceFlowPath(away, "rejected"), b.egress(away))
+	args := b.sourceArguments(c)
 	// While the device works in the spool the judge cannot watch it, but what
 	// the program is given stays as it was.
 	given := judge.Unchanged(t, b.ingress, b.inputs, b.keys)
@@ -1088,7 +1088,7 @@ func (b *sourceBench) runsThrough(label string, c sourceCall, p parcelOut) {
 	if result.Status != judge.Accepted {
 		t.Fatalf("%s: exit status %d with line %v, want the %s accepted", label, result.Status, result.Line, c.command)
 	}
-	sent := b.flowPath(route, "sent", p.name())
+	sent := b.sourceFlowPath(route, "sent", p.pkgName())
 	judge.WaitFor(t, sent, label+": the package in sent/")
 	b.clear(label)
 	pkg := b.packageAt(label, sent)
@@ -1099,7 +1099,7 @@ func (b *sourceBench) runsThrough(label string, c sourceCall, p parcelOut) {
 	b.releases(label, p)
 	sim.Stop(t)
 	for _, e := range other.Events(t) {
-		if strings.Contains(e.Name, p.id()) {
+		if strings.Contains(e.Name, p.parcelID()) {
 			t.Fatalf("%s: a %s transfer may only cross on its own route, but %s", label, route, e)
 		}
 	}
@@ -1109,7 +1109,7 @@ func (b *sourceBench) runsThrough(label string, c sourceCall, p parcelOut) {
 // sendsThrough sends a new parcel while the device runs.
 func (b *sourceBench) sendsThrough(label, route string) parcelOut {
 	b.t.Helper()
-	p := b.parcel(label, route)
-	b.runsThrough(label, b.sending(p), p)
+	p := b.sourceParcel(label, route)
+	b.runsThrough(label, b.sourceSending(p), p)
 	return p
 }
