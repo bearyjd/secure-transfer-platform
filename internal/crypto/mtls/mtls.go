@@ -178,6 +178,13 @@ func samePublicKey(a, b crypto.PublicKey) bool {
 	return ok && key.Equal(b)
 }
 
+// sameKey reports whether two certificates are for one public key, as read or as
+// encoded.
+func sameKey(a, b *x509.Certificate) bool {
+	return samePublicKey(a.PublicKey, b.PublicKey) ||
+		bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo)
+}
+
 // pool returns a pool of the one given authority. The system's roots are never
 // used.
 func pool(authority *x509.Certificate) *x509.CertPool {

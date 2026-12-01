@@ -308,6 +308,35 @@ func TestServerRoles(t *testing.T) {
 	}
 }
 
+// No role has the server's own key. Whoever holds that key could show the
+// role's certificate, which is public, and be that role.
+func TestNoRoleHasTheServersKey(t *testing.T) {
+	p := newPKI(t)
+	own := p.server.tls.PrivateKey.(*ecdsa.PrivateKey)
+	tmpl := template(t, "test client")
+	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	sameKey := p.ca.issueFor(t, own, tmpl)
+	otherAuthority := newCA(t).issueFor(t, own, tmpl)
+	for name, certificate := range map[string][]byte{
+		"another certificate on the key":      sameKey.cert,
+		"one of another authority on the key": otherAuthority.cert,
+		"the server's certificate itself":     p.server.cert,
+	} {
+		for role := range p.serverFiles().Roles {
+			files := p.serverFiles()
+			files.Roles[role] = certificate
+			if s, err := NewServer(HighDropName, files); s != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("%s as %s: server %t, error %v; want ErrConfig", name, role, s != nil, err)
+			}
+		}
+		files := p.serverFiles()
+		files.Roles = map[string][]byte{"management": certificate}
+		if s, err := NewServer(HighDropName, files); s != nil || !errors.Is(err, ErrConfig) {
+			t.Errorf("%s as the one role: server %t, error %v; want ErrConfig", name, s != nil, err)
+		}
+	}
+}
+
 func TestServerURL(t *testing.T) {
 	files := newPKI(t).clientFiles()
 	for url, want := range map[string]string{
