@@ -3,8 +3,9 @@
 The units start containers through
 [../podman/appliance.py](../podman/README.md), the same command the
 demonstration runs. They are written for the user manager of the account that
-owns the appliance, with rootless podman. They have been checked with
-`systemd-analyze --user verify` only: they have not been started under systemd.
+owns the appliance, with rootless podman. Some have been started by hand under
+the user manager of one host; enabling them, boot and lingering have not been
+tried ([../../docs/requests/T-120.md](../../docs/requests/T-120.md), section 6).
 
 ```sh
 A="python3 -I -B deploy/podman/appliance.py"
@@ -30,6 +31,11 @@ one appliance.
 | `stp-gateway-{high,low}.service` | one run, started by its `.path` unit on a change of the spool and by its `.timer` every minute |
 | `stp-promotion.service` | likewise, for LOW-DROP's outbox |
 | `stp-control-sync.service` | one receipt sync; a person starts it |
+
+The three services a `.path` unit starts have no start limit. With systemd's
+default of 5 starts in 10 s, a few changes in a row failed the path unit, and it
+stayed failed until a person reset it. A change made while a run is under way may
+start no further run; the timer takes what is left.
 
 A gateway or promotion run that quarantines, holds or refuses something exits 3
 and leaves its unit failed, to be read with `journalctl --user -u <unit>`. Later
