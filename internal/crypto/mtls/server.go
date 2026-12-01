@@ -97,9 +97,10 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 	}
 
 	// role names the holder of a verified connection, from which certificate it
-	// showed and from nothing written in it.
+	// showed and from nothing written in it. The certificate states the client
+	// authentication usage.
 	role := func(state tls.ConnectionState) (string, bool) {
-		if !checked(state) {
+		if !checked(state) || !states(state.PeerCertificates[0], x509.ExtKeyUsageClientAuth) {
 			return "", false
 		}
 		name, ok := roles[string(state.PeerCertificates[0].Raw)]
@@ -109,15 +110,16 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 		MinVersion:   tls.VersionTLS13,
 		MaxVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{identity},
-		// A certificate is required, and the library verifies its chain, its
-		// time and its usage before the check below.
+		// A certificate is required, and the library verifies its chain and its
+		// time before the check below.
 		ClientAuth:             tls.RequireAndVerifyClientCert,
 		ClientCAs:              pool(authority),
 		NextProtos:             []string{"http/1.1"},
 		SessionTicketsDisabled: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if _, ok := role(state); !ok {
-				return fmt.Errorf("client certificate is no role certificate: %w", ErrPeerUntrusted)
+				return fmt.Errorf("client certificate is no role certificate for client authentication: %w",
+					ErrPeerUntrusted)
 			}
 			return nil
 		},
