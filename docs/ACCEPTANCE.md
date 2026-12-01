@@ -21,8 +21,8 @@ It covers the common rules and these programs:
 | --- | --- | --- | --- | --- |
 | Authorization check | `./internal/authorization/check` | T-020 | AT-01 to AT-05 | 3 |
 | CDS adapter check | `./integration/cds/check` | T-030 | AT-12, AT-15 | 4 |
-| Gateway | `./cmd/gateway` | T-070 | AT-09, AT-11, AT-16, AT-17 | 6 |
-| Receiver | `./cmd/receiver` | T-080 | AT-13, AT-14, AT-27 | 7 |
+| Gateway | `./cmd/gateway` | T-070 | AT-09, AT-11, AT-16, AT-17, AT-28 | 6 |
+| Receiver | `./cmd/receiver` | T-080 | AT-13, AT-14, AT-27, AT-29, AT-30 | 7 |
 | Promotion | `./cmd/promotion` | T-090 | AT-19 | 8 |
 | CONTROL | `./cmd/control` | T-060, T-100 | AT-18, AT-25 | 9 |
 
@@ -204,7 +204,7 @@ uses input whose result does not change with the date.
    wrong ones, including, wherever something must not be sent, one that refuses
    now and sends on the next run. A self-test builds no program under test. It
    builds and runs only fakes, which live under `tests/acceptance/`, and, for
-   AT-09, AT-11, AT-12 and AT-15 to AT-17, the real `clapet-sim` of section
+   AT-09, AT-11, AT-12, AT-15 to AT-17 and AT-28, the real `clapet-sim` of section
    4.5: the same test body builds and starts it, and no fake replaces it. A
    self-test needs no implementation and passes on a base without one.
 
@@ -349,7 +349,7 @@ can show that they do, and the plan covers it only in part:
 | Whose limit | Where the plan judges an oversized package |
 | --- | --- |
 | SOURCE | AT-26 (T-050). The program is not fixed yet (T-006) |
-| A gateway | Nowhere. **No acceptance id covers a gateway's size limit today:** T-070 owns AT-09, AT-11, AT-16 and AT-17, none about size, so none of them has to catch a gateway that passes another number (requests/T-004.md, item 2). Section 6.2 fixes what it must do all the same |
+| A gateway | AT-28 (T-070), section 6.6 |
 | A receiver, which applies the limit itself (PROTOCOL.md) | AT-27 (T-080), section 7 |
 
 An oversize case shows that the limit comes from record 10 only if that
@@ -667,7 +667,7 @@ published golden-vector keys are never among them (section 2.6).
 
 ## 6. Gateway
 
-`./cmd/gateway`, task T-070, AT-09, AT-11, AT-16, AT-17. It takes packages from
+`./cmd/gateway`, task T-070, AT-09, AT-11, AT-16, AT-17, AT-28. It takes packages from
 its CDS spool, verifies them, queues them and uploads them to one receiver.
 
 ```
@@ -686,7 +686,7 @@ gateway status   --appliance <file> --state <dir>
 Tests pass a spool and a state directory on one file system, neither inside the
 other. Service mode is not part of this interface.
 
-AT-09, AT-11, AT-16 and AT-17 are level L3 (PROCESS.md section 10): in their
+AT-09, AT-11, AT-16, AT-17 and AT-28 are level L3 (PROCESS.md section 10): in their
 cases a package reaches the spool through the real `clapet-sim` of section 4.5,
 from a flow directory the judge writes. Only what `clapet-sim` would not release
 is put in the spool directly.
@@ -855,10 +855,15 @@ the idempotency key, is what stores it once.
 | AT-16 | Status 409 with another `package_digest` or `transfer_id`, the `code` `"WRONG_ROUTE"`, or a body that is not JSON | pending, `NOT_ACKNOWLEDGED`; sent again |
 | AT-16 | An exact 409 answer, once with `CONFLICT` and once with `INCONSISTENT` | held with that code; exit status 3; no later run sends it |
 | AT-17 | Each kill of section 6.5 | the table there |
+| AT-28 | At a HIGH and at a LOW gateway, `max_package_size` below the parser ceiling: a package of the gateway's route exactly at the limit | queued and acknowledged |
+| AT-28 | At each: a package one byte over the limit, and one twenty times the limit, released by a `clapet-sim` whose own `max_size` allows them | `PACKAGE_OVER_LIMIT`, exit status 3; no request, in this run or the next; `status` lists it in `quarantined`; released into the spool again it is quarantined again; a package within the limit under that id is then queued and sent |
+| AT-28 | At each, over the limit and also: a manifest with a changed signature; a package of the other route; a name with another transfer id; bytes that are no package | `PACKAGE_OVER_LIMIT`; no request |
+| AT-28 | A package over the limit taken in while the receiver is away | `PACKAGE_OVER_LIMIT`; only the package within the limit is sent when the receiver is back |
+| AT-28 | A gateway with a larger `max_package_size`: a package one byte over the smaller limit, one exactly at its own and one a byte over its own | acknowledged, acknowledged, `PACKAGE_OVER_LIMIT` |
 
 ## 7. Receiver
 
-`./cmd/receiver`, task T-080, AT-13, AT-14, AT-27. It is HIGH-DROP or LOW-DROP,
+`./cmd/receiver`, task T-080, AT-13, AT-14, AT-27, AT-29, AT-30. It is HIGH-DROP or LOW-DROP,
 by its appliance file. It is a server and connects to nothing.
 
 ```
@@ -926,7 +931,7 @@ and accepts the whole package afterwards.
 Every other request from an accepted certificate is answered 403,
 `{"code":"FORBIDDEN"}`, before any other check: another method, another path, a
 query, a trailing slash, a path that only becomes one of these when cleaned, an
-id not in its 36-character form, and `OPTIONS *` (which Go's server answers by
+id not in its 36-character form (section 4: lowercase), and `OPTIONS *` (which Go's server answers by
 itself unless told not to). Nothing is stored, changed or disclosed, and nothing
 is redirected. For `HEAD`, only the status is judged. **No identity here can
 read a package.** Package retrieval, the event stream and a health endpoint are
@@ -1061,21 +1066,48 @@ check or promotion policy beyond the table is fixed here (D-13 is open).
 | AT-27 | A bundle body that stops before its declared length | `INCOMPLETE`; no HIGH receipt |
 | AT-27 | A truncated bundle sent whole as it is | `BAD_BUNDLE`; no HIGH receipt |
 | AT-27 | A good bundle whose package is over HIGH-DROP's `max_package_size` | `PACKAGE_OVER_LIMIT`; no HIGH receipt |
+| AT-29 | At each drop, with the gateway certificate: `GET /v1/receipts`, `GET /v1/receipts/<id>` of a collected id, and `POST /v1/ingest/promotion` with a bundle HIGH-DROP would take | 403 `FORBIDDEN` |
+| AT-29 | At each drop, with the management certificate: `POST /v1/ingest/direct` with a package the drop would collect, and `POST /v1/ingest/promotion` with such a bundle | 403; the gateway then has that package collected |
+| AT-29 | At HIGH-DROP, with the promotion certificate: `POST /v1/ingest/direct` with a package the drop would collect, `GET /v1/receipts` and `GET /v1/receipts/<id>` | 403; the promotion identity reaches only its endpoint, where the bundle is then `RECEIVED` |
+| AT-29 | Each identity, its own request with a body that would be taken, written otherwise: another method (`HEAD` too); a query, also an empty one; a trailing slash; a path that only becomes the endpoint when cleaned (a doubled slash, a `.` or a `..` segment). For one id's receipts also the id in capitals, without hyphens, and 36 characters that are no id | 403 |
+| AT-29 | Each identity: `/`, `/v1`, `/v1/ingest`, `/v1/packages`, `/v1/packages/<id>`, `/v1/health` and `OPTIONS *` | 403 |
+| AT-29 | The gateway at the promotion endpoint, and management at the direct one: no declared length (a chunked body), another content type, and a declared length over the ceiling with no body sent | 403, not 411, 415 or 413, answered without waiting for a body |
+| AT-30 | At HIGH-DROP, a bundle of a `LOW` package for `HIGH` and `LOW`, once with a `COLLECTED` and once with a `DUPLICATE` LOW receipt | 200 `RECEIVED`, with its HIGH receipt |
+| AT-30 | P1: a manifest with a changed signature; a changed ciphertext; a manifest signed by a key that is not trusted; a package cut short | 422 `BAD_SIGNATURE`, `INCONSISTENT`, `UNTRUSTED_KEY`, `MALFORMED` |
+| AT-30 | P2, the LOW receipt: a changed signature; signed by a key that is not trusted; signed by the trusted promotion key; naming another appliance as `receiver`; a `HIGH` collection signed with HIGH-DROP's own receipt key | `BAD_SIGNATURE`, `UNTRUSTED_KEY`, `UNTRUSTED_KEY`, `ISSUER_MISMATCH`, `UNTRUSTED_KEY` |
+| AT-30 | P3, the promotion: a changed signature; signed by a key that is not trusted; signed by the trusted LOW receipt key; naming another appliance as `promoter`; `mode` `MANUAL` with no `approver` | `BAD_SIGNATURE`, `UNTRUSTED_KEY`, `UNTRUSTED_KEY`, `ISSUER_MISMATCH`, `INCONSISTENT` |
+| AT-30 | P4: a `HIGH` package with a LOW receipt and a promotion that match it | `BUNDLE_MISMATCH` |
+| AT-30 | P6: a promotion addressed to another appliance | `BUNDLE_MISMATCH` |
+| AT-30 | P7: a receipt, and then a promotion, of another transfer id; a receipt of a second trusted LOW-DROP under the first one's promotion | `BUNDLE_MISMATCH` |
+| AT-30 | P8, each link changed alone: the receipt's and the promotion's `manifest_digest`, their `authorization_digest`, the receipt's `ciphertext_digest`, the promotion's `low_receipt_digest` | `BUNDLE_MISMATCH` |
+| AT-30 | P9: a LOW receipt that says `QUARANTINED` | `NOT_ELIGIBLE` |
+| AT-30 | A good bundle of a `LOW` package whose `recipients` are `["LOW"]` | `NOT_ELIGIBLE` |
+| AT-30 | Two faults: P1 and P2; P2 and P3; P3 and P4; P8 and P9; `recipients` `["LOW"]` addressed to another appliance; `recipients` `["LOW"]` over `max_package_size` | the earlier step's code; `BUNDLE_MISMATCH` for the fifth, `NOT_ELIGIBLE` for the sixth |
 
 In every row of this table, each receipt the test reads passes PROTOCOL.md's
 verification for record 7 with the receiver's receipt key and holds what section
 7.5 says for the package that was sent. A collected package has its `COLLECTED`
 receipt, and one answered `DUPLICATE` has a `DUPLICATE` receipt.
 
-No id is about who may connect, or about a receiver refusing a package for its
-manifest or its route. The last two AT-14 rows are placed there so that section
+No id is about who may connect, or about a receiver refusing a directly
+uploaded package for its manifest or its route. The last two AT-14 rows are placed there so that section
 5.1 is judged at the receiver at all **(provisional**, requests/T-005.md, item
 17**)**. The AT-14 rows that expect 422, and the paragraph above, are there so
 that steps 5 and 6 of section 7.4 and the receipts of section 7.5 are judged
 **(provisional**, requests/T-005.md, item 20**)**.
 
-The 403 rules of section 7.3 and the bundle refusals of steps 6 and 7 of
-section 7.7 belong to no L2 or L3 id (section 10).
+**After every refusal of an AT-29 row** the receipts and the outbox are as
+before, and the refused identity's own request is then accepted: a new package
+collected for the gateway, the list of receipts for management, a new bundle
+`RECEIVED` for promotion. A refusal carries no redirect (`Location` header); for
+`HEAD` only the status is judged.
+
+**After every refusal of an AT-30 row** HIGH-DROP has signed no receipt, and a
+good bundle under the refused bundle's transfer id, with other package bytes, is
+then `RECEIVED` and collected: nothing refused was stored or claims the id.
+
+What AT-28 to AT-30 assert beyond sections 6.2, 7.3 and 7.7 is **provisional**
+(requests/T-005.md, item 22).
 
 ## 8. Promotion
 
@@ -1336,11 +1368,16 @@ reach it only as something HIGH-DROP serves.
   synced to storage, and nothing here shows what a failing or full disk does.
 - A crash point is the program's own word that it stopped there. The judge
   checks what it can see afterwards; review checks the hooks.
-- No L2 or L3 id judges the receiver's 403 rules (section 7.3), HIGH-DROP's
-  bundle refusals (section 7.7, steps 6 and 7), or a gateway's size limit
-  (requests/T-005.md, "Gaps in the plan"). A HIGH-DROP that verifies no
-  signature in a bundle can pass every row listed. AT-20 and AT-21 are L4 and
-  unproven.
+- AT-29 tries the requests its rows name. It does not try every method or
+  path, a path spelled with percent escapes, or a UUID of another version as an
+  id. AT-20 and AT-21 are L4 and unproven.
+- AT-30 cannot reach step P5 of PROTOCOL.md section 8a at a receiver: a
+  HIGH-DROP record may not trust a `receipt-signing-high` key (record 10), so
+  every receipt that is not a LOW collection fails P2 first. Steps 1 to 5 of
+  section 7.7 are judged only as far as AT-27 and AT-29 ask.
+- AT-28 judges the gateway's limit by what it quarantines and sends. No row
+  sets the limit at the parser ceiling, or shows which number the gateway hands
+  the CDS adapter.
 - No row of sections 6.6, 7.8, 8.6 or 9.4 asks for the following either, so a
   program that breaks one of them can pass every row. This list comes from
   reading the checks against the rows and is not proven complete.
