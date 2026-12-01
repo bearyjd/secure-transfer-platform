@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
@@ -277,10 +278,86 @@ class Probes(Case):
 
     def test_each_unanswered_port_has_an_answering_one_on_the_same_host(self):
         for reach in suite.REACHES:
-            if reach.expect == "no-answer" and reach.port == 443:
-                self.assertTrue([r for r in suite.REACHES if r.expect == "connected"
-                                 and (r.target, r.port) == (reach.target, reach.port)])
-        # Port 22 answers the operator, or nothing of the run would work.
+            if reach.expect == "no-answer":
+                connected = [r for r in suite.REACHES if r.expect == "connected" and r.target == reach.target]
+                self.assertTrue(connected, reach)
+                if reach.port == 443:
+                    self.assertIn(reach.port, [r.port for r in connected])
+
+
+class Firewalls(unittest.TestCase):
+    """A probe says something about the target's inbound rules only on a port
+    that the source's own outbound rules let it send to."""
+
+    MAIN = (L4.parents[2] / "infrastructure/opentofu/main.tf").read_text()
+
+    def block(self, start):
+        return self.MAIN[self.MAIN.index(start):].split("\n}\n")[0]
+
+    def egress(self):
+        listed = self.MAIN[self.MAIN.index("provisioning_egress = {"):self.MAIN.index("anywhere = ")]
+        return {int(port) for port in re.findall(r'protocol = "tcp", port = "([0-9]+)"', listed)}
+
+    def test_every_outbound_rule_is_the_provisioning_list(self):
+        for node in suite.NODES:
+            body = self.block(f'resource "digitalocean_firewall" "{node.replace("-", "_")}"')
+            self.assertEqual(body.count("outbound_rule {"), 0, node)
+            self.assertEqual(body.count('dynamic "outbound_rule"'), 1, node)
+            self.assertIn("for_each = local.provisioning_egress", body)
+
+    def test_every_probed_port_can_leave_its_source(self):
+        self.assertEqual(self.egress(), {53, 80, 443})
+        for reach in suite.REACHES:
+            with self.subTest(reach):
+                self.assertIn(reach.port, self.egress())
+
+
+class Tables(unittest.TestCase):
+    """What is probed and expected, written out: the other tests take their
+    expectations from these tables, so a row removed would pass them."""
+
+    def test_identities(self):
+        self.assertEqual(
+            {name: (i.host, i.server, i.cert, i.key, i.refused) for name, i in suite.IDENTITIES.items()},
+            {"no-certificate": ("bench", "control", "", "", True),
+             "gateway-low": ("bench", "gateway-high", "gateway-low/client.pem", "gateway-low/client.key",
+                             True),
+             "management-low": ("bench", "control", "management-low/client.pem",
+                                "management-low/client.key", True),
+             "drop-low-server": ("low-drop", "promotion", "drop-low/tls.pem", "drop-low/tls.key", True),
+             "promotion": ("low-drop", "promotion", "promotion/client.pem", "promotion/client.key", False),
+             "management-high": ("bench", "control", "control/client.pem", "control/client.key", False)})
+        self.assertEqual(suite.LOW_UNKNOWN,
+                         ("no-certificate", "gateway-low", "management-low", "drop-low-server"))
+        self.assertEqual((suite.PORT, suite.HIGH_NAME), (443, "high-drop.synthetic.invalid"))
+
+    READS = (("GET", "/v1/receipts"), ("HEAD", "/v1/receipts"), ("GET", "/v1/receipts/{high}"),
+             ("GET", "/v1/receipts/{promoted}"), ("GET", "/v1/ingest/direct"),
+             ("GET", "/v1/ingest/promotion"), ("GET", "/v1/packages/{high}"))
+    CHANGES = (("POST", "/v1/ingest/direct"), ("POST", "/v1/receipts"), ("PUT", "/v1/receipts/{high}"),
+               ("PATCH", "/v1/receipts/{high}"), ("DELETE", "/v1/receipts/{high}"),
+               ("PUT", "/v1/ingest/promotion"), ("DELETE", "/v1/ingest/promotion"),
+               ("POST", "/v1/ingest/promotion/"), ("POST", "/v1/ingest/promotion?list=1"), ("OPTIONS", "*"))
+    ADD = (("POST", "/v1/ingest/promotion"),)
+
+    def test_requests_and_probes(self):
+        self.assertEqual((suite.READS, suite.CHANGES, suite.ADD), (self.READS, self.CHANGES, self.ADD))
+        low = ("no-certificate", "gateway-low", "management-low", "drop-low-server")
+        self.assertEqual(
+            [(p.group, p.identity, p.requests, p.expect) for p in suite.PROBES],
+            [*(("AT-20", name, self.READS, "refused") for name in low),
+             ("AT-20", "promotion", self.READS, "forbidden"),
+             *(("AT-21", name, self.CHANGES + self.ADD, "refused") for name in low),
+             ("AT-21", "promotion", self.CHANGES, "forbidden")])
+        self.assertEqual(suite.CONTROL_READS, (("GET", "/v1/receipts"), ("GET", "/v1/receipts/{high}"),
+                                               ("GET", "/v1/receipts/{promoted}")))
+        self.assertEqual(suite.LEAST_RECEIPTS, (2, 1, 1))
+
+    def test_connections(self):
+        self.assertEqual(
+            [(r.source, r.target, r.port, r.expect) for r in suite.REACHES],
+            [("low-drop", "high-drop", 443, "connected"), ("low-drop", "high-drop", 80, "no-answer"),
+             ("bench", "low-drop", 443, "connected"), ("high-drop", "low-drop", 443, "no-answer")])
 
 
 class Main(unittest.TestCase):

@@ -160,10 +160,19 @@ has not been decided, is in
 | AT-21 | Writes, deletes and other requests with the first four | Refused in the TLS handshake |
 | AT-21 | Writes, deletes and other requests with the promotion certificate, its one permitted request aside | 403 `FORBIDDEN` |
 | AT-21 | The management identity's receipt lists before and after | Unchanged |
-| firewall | LOW-DROP to HIGH-DROP:22, HIGH-DROP to LOW-DROP:443 | No answer, while LOW-DROP to HIGH-DROP:443 and bench to LOW-DROP:443 connect |
+| firewall | LOW-DROP to HIGH-DROP:80, HIGH-DROP to LOW-DROP:443 | No answer, while LOW-DROP to HIGH-DROP:443 and bench to LOW-DROP:443 connect |
 
-Anything else, an unclear answer included, fails the run. Before probing, the
-HIGH management identity must be served receipts for both transfers.
+"Refused in the TLS handshake" means an alert about the client certificate from
+a server that first passed the probe's own checks; TLS 1.3 sends it after the
+client's side of the handshake has ended. Anything else, an unclear answer
+included, fails the run. Before probing, the HIGH management identity must be
+served receipts for both transfers.
+
+The firewall rows try two inbound rules and no more. A blocked port shows
+something about its target only if the source may send to it, and the three
+hosts may send to TCP 53, 80 and 443 alone. **Who may reach port 22 of a host is
+therefore not observed**: no probe from these hosts can tell an open rule there
+from a closed one.
 
 7. Destroys the run, whatever happened, then runs `leftovers.py`: it fails if a
    droplet, VPC, firewall, SSH key or node tag of the run is still listed, and

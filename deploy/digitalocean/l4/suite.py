@@ -136,12 +136,15 @@ class Reach:
     expect: str
 
 
-# What the cloud firewalls are asked to do between the hosts. Each "no-answer"
-# is paired with a "connected" to the same host, so that a host that is down
-# does not pass for a rule.
+# Some of what the cloud firewalls are asked to do between the hosts. Each
+# "no-answer" is paired with a "connected" to the same host, so that a host that
+# is down does not pass for a rule. It is on a port that the source's outbound
+# rules allow (local.provisioning_egress in infrastructure/opentofu/main.tf):
+# any other is dropped at the source, whatever the target accepts. No host here
+# may send to port 22, so no probe shows who may reach it.
 REACHES = (
     Reach("low-drop", "high-drop", 443, "connected"),
-    Reach("low-drop", "high-drop", 22, "no-answer"),
+    Reach("low-drop", "high-drop", 80, "no-answer"),
     Reach("bench", "low-drop", 443, "connected"),
     Reach("high-drop", "low-drop", 443, "no-answer"),
 )

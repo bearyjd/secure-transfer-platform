@@ -20,9 +20,11 @@ the request only if nothing is said in that time.
 One line of JSON is printed. Outcomes of `http`:
 
     answered          an HTTP answer arrived
-    tls-refused       the server sent a TLS alert about the client certificate
+    tls-refused       after passing the checks above, the server sent a TLS alert
+                      about the client certificate
     server-untrusted  the server failed a check above; nothing was sent
-    error             anything else; it shows nothing either way
+    error             anything else, an alert during the handshake included; it
+                      shows nothing either way
 
 Outcomes of `tcp`: connected, no-answer (nothing came back in time), refused (the
 host answered that nothing listens), error.
@@ -140,7 +142,9 @@ def ask(args, tls, pinned, method, target):
         except ssl.SSLCertVerificationError as exc:
             return observation(method, target, "server-untrusted", str(exc))
         except OSError as exc:
-            return observation(method, target, *failure(exc))
+            # Never a refusal: no check of the server has passed yet, and TLS 1.3
+            # refuses a client certificate only after this handshake has ended.
+            return observation(method, target, "error", f"handshake: {failure(exc)[1]}")
         with connection:
             problem = untrusted(connection, pinned, args.drop_name)
             if problem:
