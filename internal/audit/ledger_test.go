@@ -121,6 +121,83 @@ func TestRecord(t *testing.T) {
 	}
 }
 
+// The state directory is the one the path leads to, as it is written: in
+// "link/../state" the ".." is that of the directory the link leads to, so
+// tidying the path by its text would name another directory.
+func TestStatePathIsNotTidied(t *testing.T) {
+	t.Parallel()
+	for name, decoyThere := range map[string]bool{
+		"nothing at the tidied path":  false,
+		"a ledger at the tidied path": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			dir := t.TempDir()
+			// Written without filepath.Join, which would tidy them.
+			state := dir + "/link/../state"
+			physical, tidied := dir+"/real/state", dir+"/state"
+			for _, path := range []string{dir + "/real/sub", physical} {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(dir+"/real/sub", dir+"/link"); err != nil {
+				t.Fatal(err)
+			}
+			if decoyThere {
+				if err := os.MkdirAll(tidied+"/receipts", 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			high := w.signed(t, 1, receipts.High)
+			if got := record(t, w.open(t, state), high); !got[0].New {
+				t.Fatalf("%+v", got[0])
+			}
+			for _, path := range []string{state, physical} {
+				l := w.open(t, path)
+				wantState(t, l, 1, Reconciled)
+				if got := record(t, l, high); got[0].New {
+					t.Errorf("%s does not hold what was recorded", path)
+				}
+			}
+			entries, err := os.ReadDir(tidied + "/receipts")
+			if decoyThere && (err != nil || len(entries) != 0) {
+				t.Errorf("the other directory: %v, %v", entries, err)
+			}
+			if !decoyThere {
+				if _, err := os.Lstat(tidied); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("something was made at the tidied path: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// A batch that another run linked first is read again where the path leads.
+func TestSameBatchThroughALink(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	dir := t.TempDir()
+	for _, path := range []string{dir + "/real/sub", dir + "/real/state"} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(dir+"/real/sub", dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	state := dir + "/link/../state"
+	high := w.signed(t, 1, receipts.High)
+	first, second := w.open(t, state), w.open(t, state)
+	record(t, first, high)
+	record(t, second, high)
+	wantState(t, w.open(t, state), 1, Reconciled)
+	if names := files(t, dir+"/real/state"); len(names) != 1 {
+		t.Errorf("batches %v", names)
+	}
+}
+
 // Two receipts that disagree, recorded by one run, are one file: no run can
 // leave the one without the other.
 func TestOneBatchIsOneFile(t *testing.T) {

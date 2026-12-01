@@ -458,6 +458,24 @@ func TestStateInvalid(t *testing.T) {
 		},
 		"a record under another id": func(b *bench, x, y transferred) { b.overwrite(b.recordOf(x), y.envelope) },
 		"an empty record":           func(b *bench, x, _ transferred) { b.overwrite(b.recordOf(x), nil) },
+		// The ledger says nothing of a transfer that has no recorded receipt:
+		// only the checks of the records stand between these and a transfer
+		// left out of status, or listed though it was never issued.
+		"a record changed, of a transfer with no receipt": func(b *bench, _, y transferred) {
+			changed := bytes.Clone(y.envelope)
+			changed[len(changed)-1] ^= 1
+			b.overwrite(b.recordOf(y), changed)
+		},
+		"an empty record of a transfer with no receipt": func(b *bench, _, y transferred) {
+			b.overwrite(b.recordOf(y), nil)
+		},
+		"a record under the id of a transfer with no receipt": func(b *bench, x, y transferred) {
+			b.overwrite(b.recordOf(y), x.envelope)
+		},
+		"a record under an id never issued": func(b *bench, _, y transferred) {
+			never := transferred{id: receipts.ID{0: 1, 6: 0x70, 8: 0x80}}
+			b.write("state/issued/"+never.id.String()+".authorization", y.envelope)
+		},
 		"a record removed, its receipt kept": func(b *bench, x, _ transferred) {
 			if err := os.Remove(b.recordOf(x)); err != nil {
 				b.t.Fatal(err)
@@ -522,6 +540,34 @@ func (b *bench) overwrite(path string, data []byte) {
 	b.t.Helper()
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		b.t.Fatal(err)
+	}
+}
+
+// What sync records is in the state it was given, and in no other, where the
+// path to that state goes through "link/..": here the path tidied by its text
+// is another state directory.
+func TestSyncStateThroughALink(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	other := b.state
+	for _, path := range []string{b.path("real/sub"), b.path("real/state"), other + "/receipts"} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(b.path("real/sub"), b.path("link")); err != nil {
+		t.Fatal(err)
+	}
+	// Written without filepath.Join, which would tidy it.
+	b.state = b.dir + "/link/../state"
+	x := b.transfer("HIGH")
+	answered(t, b.sync(serves(b.receipt(x, receipts.High)), b.syncArguments(nil)), exitDone,
+		`{"accepted":[`+acceptedElement(0, x, "HIGH", "COLLECTED")+`],"refused":[]}`)
+	b.wantState(x, audit.Reconciled)
+	for path, want := range map[string]int{b.path("real/state/receipts"): 1, other + "/receipts": 0} {
+		if entries, err := os.ReadDir(path); err != nil || len(entries) != want {
+			t.Errorf("%s: %v, %v; want %d batches", path, entries, err, want)
+		}
 	}
 }
 
