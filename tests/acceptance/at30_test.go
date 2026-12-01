@@ -54,7 +54,7 @@ func startBundles(t testing.TB, prog judge.Program) *bundleBench {
 	appliance.Trusted = append(appliance.Trusted,
 		records.Trusted(otherDropID, records.ReceiptSigningLow, b.otherReceiptKey.Public))
 	b.appliance = b.file("appliance-two-low-drops", appliance.Bytes())
-	b.start("the start")
+	b.startServing("the start")
 	return b
 }
 

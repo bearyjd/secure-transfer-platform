@@ -48,8 +48,8 @@ func oversized(b *dropBench) {
 	for _, over := range []uint64{dropLimit + 1, 20 * dropLimit} {
 		label := n + ": a package of " + decimal(over) + " bytes over the limit of " + decimal(dropLimit)
 		p := b.ofLength("over by "+decimal(over), over)
-		b.refuses(label, p.bytes, 413, "PACKAGE_OVER_LIMIT")
-		b.refuses(label+", again", p.bytes, 413, "PACKAGE_OVER_LIMIT")
+		b.refusesBody(label, p.bytes, 413, "PACKAGE_OVER_LIMIT")
+		b.refusesBody(label+", again", p.bytes, 413, "PACKAGE_OVER_LIMIT")
 		b.goodUnder(label, p, 300)
 	}
 	// A length over the parser ceiling is refused without waiting for the body.
@@ -60,7 +60,7 @@ func oversized(b *dropBench) {
 			b.t.Fatalf("%s: sending the head: %v", label, err)
 		}
 		response, err := conn.Response()
-		conn.Close()
+		conn.Disconnect()
 		answerIs(b.t, label+", answered before any body", response, err, 413, map[string]any{"code": "TOO_LARGE"})
 		b.unchanged(label)
 		b.good(label)
@@ -81,8 +81,8 @@ func cutShort(b *dropBench) {
 		{"that is empty", func(int) int { return 0 }},
 	} {
 		label := n + ": a package " + c.label + ", sent whole as it is"
-		p := b.parcel("cut " + c.label)
-		b.refuses(label, p.bytes[:c.keep(len(p.bytes))], 422, "MALFORMED")
+		p := b.routePackage("cut " + c.label)
+		b.refusesBody(label, p.bytes[:c.keep(len(p.bytes))], 422, "MALFORMED")
 		b.goodUnder(label, p, 300)
 	}
 }
@@ -92,7 +92,7 @@ func cutShort(b *dropBench) {
 func (b *dropBench) stopped(label string, identity *netkit.Identity, path, kind string, body []byte, sent int) {
 	b.t.Helper()
 	conn := b.client(identity).Dial(b.t)
-	defer conn.Close()
+	defer conn.Disconnect()
 	err := conn.Head("POST", path, kind, int64(len(body)))
 	if err == nil && sent > 0 {
 		err = conn.Write(body[:sent])
@@ -120,13 +120,13 @@ func stoppedBodies(b *dropBench) {
 		{"one byte early", func(l int) int { return l - 1 }},
 	} {
 		label := n + ": a body that stops " + c.label
-		p := b.parcel("stops " + c.label)
+		p := b.routePackage("stops " + c.label)
 		b.stopped(label, &b.gateway, directPath, octets, p.bytes, c.sent(len(p.bytes)))
 		b.collects(label+": then the whole package", p)
 	}
 	// A body that declares more than the whole package it holds is not complete.
 	label := n + ": a whole package declared longer than it is"
-	p := b.parcel("declared longer")
+	p := b.routePackage("declared longer")
 	conn := b.client(&b.gateway).Dial(b.t)
 	err := conn.Head("POST", directPath, octets, int64(len(p.bytes))+1)
 	if err == nil {
@@ -139,7 +139,7 @@ func stoppedBodies(b *dropBench) {
 		b.t.Fatalf("%s: sending: %v", label, err)
 	}
 	response, err := conn.Response()
-	conn.Close()
+	conn.Disconnect()
 	answerIs(b.t, label, response, err, 400, map[string]any{"code": "INCOMPLETE"})
 	b.unchanged(label)
 	b.collects(label+": then the package", p)
@@ -172,9 +172,9 @@ func killedWhileArriving(b *dropBench) {
 			b.t.Fatalf("%s: sending part of a body: %v", label, err)
 		}
 		b.kill(label)
-		conn.Close()
+		conn.Disconnect()
 		b.now += 100
-		b.start(label + ": started again")
+		b.startServing(label + ": started again")
 		b.unchangedAfterKill(label + ": no receipt")
 		b.collects(label+": then the whole package", p)
 	}
@@ -196,7 +196,7 @@ func killedWithALargeBody(t testing.TB, prog judge.Program, isHigh bool) {
 		role = records.HighDrop
 	}
 	b.appliance = b.file("appliance-large", w.appliance(role, largeLimit).Bytes())
-	b.start("the start with a larger limit")
+	b.startServing("the start with a larger limit")
 	n := b.name()
 	b.good(n + ": the accepted case with a larger limit")
 	label := n + ": killed with most of a large body taken"
@@ -216,9 +216,9 @@ func killedWithALargeBody(t testing.TB, prog judge.Program, isHigh bool) {
 		t.Fatalf("%s: sending part of a body: %v", label, err)
 	}
 	b.kill(label)
-	conn.Close()
+	conn.Disconnect()
 	b.now += 100
-	b.start(label + ": started again")
+	b.startServing(label + ": started again")
 	b.unchangedAfterKill(label + ": no receipt")
 	b.collects(label+": then the whole package", p)
 	b.stop(label)
@@ -227,7 +227,7 @@ func killedWithALargeBody(t testing.TB, prog judge.Program, isHigh bool) {
 func ciphertextMismatch(b *dropBench) {
 	b.t.Helper()
 	n := b.name()
-	p := b.parcel("mismatched")
+	p := b.routePackage("mismatched")
 	label := n + ": a ciphertext that does not match its signed manifest"
 	b.quarantines(label, p.corrupted(0), "INCONSISTENT")
 	b.quarantines(label+", again", p.corrupted(0), "INCONSISTENT")
