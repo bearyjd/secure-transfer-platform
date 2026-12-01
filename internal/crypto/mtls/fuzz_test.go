@@ -97,6 +97,7 @@ func FuzzNewServer(f *testing.F) {
 	add(HighDropName, p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.management.cert)
 	add(LowDropName, p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.management.cert)
 	add(HighDropName, p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.gateway.cert)
+	add(HighDropName, p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.server.cert)
 	add("*.synthetic.invalid", p.server.cert, p.server.key, p.ca.cert, p.gateway.cert, p.management.cert)
 	add(HighDropName, p.server.key, p.server.cert, p.ca.key, p.gateway.key, nil)
 	add("", nil, nil, nil, nil, nil)
@@ -129,6 +130,11 @@ func FuzzNewServer(f *testing.F) {
 		b, errB := loadCertificate(second)
 		if errA != nil || errB != nil || bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo) {
 			t.Fatalf("accepted two roles with one key (%v, %v)", errA, errB)
+		}
+		for _, role := range []*x509.Certificate{a, b} {
+			if bytes.Equal(role.RawSubjectPublicKeyInfo, own.RawSubjectPublicKeyInfo) {
+				t.Fatalf("accepted a role with the server's key")
+			}
 		}
 		mustBeAnAuthority(t, ca)
 	})

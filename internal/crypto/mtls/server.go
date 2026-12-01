@@ -29,7 +29,8 @@ type ServerFiles struct {
 	Key         []byte // --tls-key: the key of Certificate
 	ClientCA    []byte // --client-ca: the authority that issued the role certificates
 	// Roles holds, under a name of the caller's choosing for each role, the
-	// one client certificate that has it. No two may have the same key.
+	// one client certificate that has it. No two may have the same key, and none
+	// the server's key.
 	Roles map[string][]byte
 }
 
@@ -50,9 +51,9 @@ type Server struct {
 //
 // Any other drop value, a certificate that does not name the drop alone, a file
 // that is not in its form, a client authority that is not a certificate
-// authority's certificate, no role at all, a role without a name, and two roles
-// with one key are ErrConfig. Whether a certificate is trusted is judged at each
-// connection, not here.
+// authority's certificate, no role at all, a role without a name, a role with
+// the server's key, and two roles with one key are ErrConfig. Whether a
+// certificate is trusted is judged at each connection, not here.
 func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 	if _, ok := drop.other(); !ok {
 		return nil, fmt.Errorf("mtls: drop name: not the name of a drop: %w", ErrConfig)
@@ -81,9 +82,12 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("mtls: certificate of role %q: %w", name, err)
 		}
+		// The holder of the server's key could be this role.
+		if sameKey(certificate, identity.Leaf) {
+			return nil, fmt.Errorf("mtls: role %q has the server's key: %w", name, ErrConfig)
+		}
 		for _, other := range seen {
-			if samePublicKey(certificate.PublicKey, other.PublicKey) ||
-				string(certificate.RawSubjectPublicKeyInfo) == string(other.RawSubjectPublicKeyInfo) {
+			if sameKey(certificate, other) {
 				return nil, fmt.Errorf("mtls: role %q has the key of role %q: %w",
 					name, roles[string(other.Raw)], ErrConfig)
 			}
