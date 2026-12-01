@@ -147,20 +147,20 @@ func (e outboxPack) name() string { return e.p.id() + ".promote" }
 func (b *promotionBench) put(name string, pkg, receipt []byte) {
 	b.t.Helper()
 	tmp := filepath.Join(b.outbox, "."+name)
-	b.check(os.Mkdir(tmp, 0o700))
-	b.check(os.WriteFile(filepath.Join(tmp, "package.pkg"), pkg, 0o600))
-	b.check(os.WriteFile(filepath.Join(tmp, "receipt.cose"), receipt, 0o600))
-	b.check(os.Rename(tmp, filepath.Join(b.outbox, name)))
+	b.mustPrepare(os.Mkdir(tmp, 0o700))
+	b.mustPrepare(os.WriteFile(filepath.Join(tmp, "package.pkg"), pkg, 0o600))
+	b.mustPrepare(os.WriteFile(filepath.Join(tmp, "receipt.cose"), receipt, 0o600))
+	b.mustPrepare(os.Rename(tmp, filepath.Join(b.outbox, name)))
 }
 
 func (b *promotionBench) add(e outboxPack) { b.put(e.name(), e.p.bytes, e.receipt) }
 
-func (b *promotionBench) remove(name string) {
+func (b *promotionBench) takeFromOutbox(name string) {
 	b.t.Helper()
-	b.check(os.RemoveAll(filepath.Join(b.outbox, name)))
+	b.mustPrepare(os.RemoveAll(filepath.Join(b.outbox, name)))
 }
 
-func (b *promotionBench) flags(d peerFlags) [][2]string {
+func (b *promotionBench) promotionFlags(d peerFlags) [][2]string {
 	b.t.Helper()
 	flags := [][2]string{
 		{"--appliance", b.appliance}, {"--signing-key", b.signingKey}, {"--outbox", b.outbox},
@@ -188,19 +188,19 @@ type pendingEntry struct {
 	code string
 }
 
-func (p promoted) line() map[string]any {
-	var acknowledged, pending, ineligible []element
+func (p promoted) answerLine() map[string]any {
+	var acknowledged, stillPending, ineligible []element
 	for _, e := range p.acknowledged {
 		acknowledged = append(acknowledged, named(e.p))
 	}
 	for _, e := range p.pending {
-		pending = append(pending, named(e.e.p, "code", e.code))
+		stillPending = append(stillPending, named(e.e.p, "code", e.code))
 	}
 	for _, e := range p.ineligible {
 		ineligible = append(ineligible, element{"name": e.name(), "code": "NOT_ELIGIBLE"})
 	}
 	return map[string]any{
-		"acknowledged": array("transfer_id", acknowledged), "pending": array("transfer_id", pending),
+		"acknowledged": array("transfer_id", acknowledged), "pending": array("transfer_id", stillPending),
 		"ineligible": array("name", ineligible), "refused": array("name", quarantineElements(p.refused)),
 	}
 }
@@ -212,12 +212,12 @@ func (b *promotionBench) runWith(label string, peer peerFlags, want promoted) {
 	b.t.Helper()
 	b.now += 10
 	outbox := judge.Unchanged(b.t, b.outbox)
-	result := b.invoke(label, "run-once", b.flags(peer))
+	result := b.invokeOnce(label, "run-once", b.promotionFlags(peer))
 	status := judge.Accepted
 	if len(want.refused) > 0 {
 		status = judge.Refused
 	}
-	if err := result.Expect(status, want.line()); err != nil {
+	if err := result.Expect(status, want.answerLine()); err != nil {
 		b.t.Fatalf("%s: %v", label, err)
 	}
 	outbox(label + ": promotion only reads the outbox")
@@ -318,11 +318,11 @@ func (b *promotionBench) judgeBundle(label string, body []byte, e outboxPack) {
 // nothing runs promotion with nothing new to do.
 func (b *promotionBench) nothing(label string, want ...promoted) {
 	b.t.Helper()
-	var expected promoted
+	var wantRun promoted
 	if len(want) > 0 {
-		expected = want[0]
+		wantRun = want[0]
 	}
-	b.run(label, b.high, expected)
+	b.run(label, b.high, wantRun)
 	b.sends(label, b.high)
 }
 
