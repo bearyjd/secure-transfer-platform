@@ -534,6 +534,18 @@ TLS and certificate rules are cryptographic choices that need a person
 - **HTTP/1.1.** A client program works against a server that offers only
   `http/1.1` in ALPN. The judge's clients offer no other protocol. Every request
   with a body carries `Content-Length`.
+- **The form of a request.** A client program sends no request but in this form
+  **(provisional**: the points requests/T-005.md, item 23, marks so**)**:
+  - Its target is in origin-form (RFC 9112, section 3.2.1): it begins with `/`,
+    holds visible ASCII characters alone and no `#`, and each `%` in it is
+    followed by two hexadecimal digits. It is never an absolute URI, a host and
+    port, or `*`.
+  - `Host`, `Content-Length`, `Transfer-Encoding` and `Trailer` fields are
+    written by the program's HTTP transport alone, whatever their capitals: there
+    is one `Host` field, naming the URL's host and port, no second spelling of
+    any of these, no `Transfer-Encoding` and no `Trailer`.
+  - It asks for no other protocol and no tunnel: no `Upgrade` field, no
+    `upgrade` option in a `Connection` field, and its method is not `CONNECT`.
 - **A client authenticates the server before it sends any HTTP byte**: the
   server's certificate chains to the certificate in `--server-ca`, is valid for
   the URL's host, is byte for byte the certificate in `--server-cert`, states the
@@ -546,13 +558,26 @@ TLS and certificate rules are cryptographic choices that need a person
   certificates the server was given. Otherwise the handshake fails and no HTTP
   request is answered. The role is the one whose flag held that certificate;
   nothing is read from a name in it.
+- **A chain shows an issuer's signature.** A certificate that is both the
+  configured authority and the one a peer presents, so that the chain is that
+  certificate alone, is accepted only if it signed itself: its issuer is its
+  subject, byte for byte, and its signature verifies under its own key.
+  Otherwise it does not chain to the authority: at a client that is
+  `SERVER_UNTRUSTED`, and a server's handshake fails
+  **(provisional**, cryptographic: what shows that it signed itself;
+  requests/T-005.md, item 23**)**.
 - **A certificate states a usage** when its extended key usage extension lists
   it. One without that extension does not state it, and neither does one that
   lists any purpose (`anyExtendedKeyUsage`) without it. This is judged at the
-  handshake, on the certificate that the peer presents as its own; nothing is
-  asked of a certificate authority's certificate. Further usages beside the one
-  required are allowed, the other side's among them **(provisional**,
-  cryptographic; requests/T-005.md, item 23**)**.
+  handshake, on the certificate that the peer presents as its own. Further
+  usages beside the one required are allowed, the other side's among them
+  **(provisional**, cryptographic; requests/T-005.md, item 23**)**.
+- **An authority's usages.** No usage need be stated by a certificate
+  authority's certificate. The Go library nevertheless applies the usages that
+  an authority names to what it issued: a chain in which an authority has an
+  extended key usage extension that lists neither the required usage nor any
+  purpose is refused. So an authority limited to client authentication issues no
+  server certificate that is accepted, and the reverse.
 - **A client sends no HTTP byte to a server that does not ask for its
   certificate** in the handshake. That server fails none of the five checks
   above, so it is `SERVER_UNAVAILABLE` and not `SERVER_UNTRUSTED`
@@ -654,10 +679,12 @@ requests/T-005.md, item 2**)**. Three things are judged when the files are read,
 and a file that fails one is not in its form:
 
 - `--server-ca` and `--client-ca` hold a certificate authority's certificate:
-  its basic constraints say so, and its key usage, if it names one, includes
-  certificate signing. So a certificate that is no authority's is never its own
-  issuer. A self-signed authority may also be the certificate a peer is pinned
-  to **(provisional**, cryptographic: when and how this is judged;
+  its basic constraints say so, and its key usage extension, if it has one,
+  includes certificate signing. An extension that is there and names no usage at
+  all does not include it. So a certificate that is no authority's is never its
+  own issuer. A self-signed authority may also be the certificate a peer is
+  pinned to (section 5.1, "A chain shows an issuer's signature")
+  **(provisional**, cryptographic: when and how this is judged;
   requests/T-005.md, item 23**)**.
 - A receiver's `--tls-cert` names its drop (section 5.1).
 - No role certificate a receiver is given has the public key of its `--tls-cert`
@@ -1449,12 +1476,13 @@ reach it only as something HIGH-DROP serves.
   with the wrong issuer or validity. At each end: a peer that stops at TLS 1.2.
   They do not examine certificate usage fields, cipher suites, key exchange,
   rotation or revocation.
-- Of the rules of sections 5.1, 5.3 and 7 added after the review of the TLS code
-  (requests/T-005.md, item 23), no row asks for any: a certificate without its
-  side's usage; an authority file that holds no authority's certificate; a
-  server that asks for no client certificate; a `101` answer; a receiver started
-  with a certificate that does not name its drop alone, or with a role on its
-  own key.
+- Of the rules of sections 5.1, 5.3 and 7 added after the reviews of the TLS
+  code (requests/T-005.md, item 23), no row asks for any: the form of a request;
+  a certificate that is its own authority and did not sign itself; a certificate
+  without its side's usage, or an authority whose usages exclude it; an
+  authority file that holds no authority's certificate; a server that asks for
+  no client certificate; a `101` answer; a receiver started with a certificate
+  that does not name its drop alone, or with a role on its own key.
 - Of the drop name (section 5.1), no row shows that a wildcard, other capitals, a
   final dot or a common name does not count, that the other drop's name is
   refused in other capitals, with a final dot or under a `*`, that other DNS
