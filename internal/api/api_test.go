@@ -180,7 +180,7 @@ func (b *bench) audited() []event {
 	}
 	var events []event
 	for _, entry := range entries {
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name())) //nolint:gosec // The test's own directory.
 		if err != nil {
 			b.t.Fatal(err)
 		}
