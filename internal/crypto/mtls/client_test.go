@@ -527,6 +527,91 @@ func TestClientRefusesOtherRequests(t *testing.T) {
 	}
 }
 
+// sendChanged sends a request, after change, to a server of the test's own, and
+// returns the error and the bytes that the server received: nil if no
+// connection was opened.
+func sendChanged(t *testing.T, change func(*http.Request)) (error, []byte) {
+	t.Helper()
+	p := newPKI(t)
+	dial, results := rawServer(rawConfig(p.server.tls), okReply)
+	c, dials := newTestClient(t, testURL, p.clientFiles(), dial)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.URL()+"/v1/receipts", nil)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	change(request)
+	_, _, err = send(t, c, request)
+	if dials.Load() == 0 {
+		return err, nil
+	}
+	return err, (<-results).request
+}
+
+// The request target on the wire is origin-form (RFC 9112, section 3.2.1): a
+// path, with a query if any. In any other form a server may take the host from
+// the target and not from the Host field.
+func TestClientSendsAnOriginFormTargetAlone(t *testing.T) {
+	for name, change := range map[string]func(*http.Request){
+		"an absolute URI as the path": func(r *http.Request) { r.URL.Path = "https://127.0.0.2:8443/v1" },
+		"an authority as the path":    func(r *http.Request) { r.URL.Path = "127.0.0.2:8443" },
+		"a path without a slash":      func(r *http.Request) { r.URL.Path = "v1/receipts" },
+		"an asterisk":                 func(r *http.Request) { r.URL.Path = "*" },
+		"an encoded first slash":      func(r *http.Request) { r.URL.Path, r.URL.RawPath = "/v1", "%2Fv1" },
+		"a space in the query":        func(r *http.Request) { r.URL.RawQuery = "a=b c" },
+		"a fragment in the query":     func(r *http.Request) { r.URL.RawQuery = "a=b#c" },
+		"a query beyond ASCII":        func(r *http.Request) { r.URL.RawQuery = "a=\u00e9" },
+		"a line end in the query":     func(r *http.Request) { r.URL.RawQuery = "a=b\r\nX: y" },
+	} {
+		if err, wire := sendChanged(t, change); !errors.Is(err, ErrRequest) || wire != nil {
+			t.Errorf("%s: error %v, server received %q; want ErrRequest and no connection", name, err, wire)
+		}
+	}
+	for target, change := range map[string]func(*http.Request){
+		"/":                       func(r *http.Request) { r.URL.Path = "" },
+		"//v1/receipts":           func(r *http.Request) { r.URL.Path = "//v1/receipts" },
+		"/v1/a%20b":               func(r *http.Request) { r.URL.Path = "/v1/a b" },
+		"/v1%2Freceipts":          func(r *http.Request) { r.URL.Path, r.URL.RawPath = "/v1/receipts", "/v1%2Freceipts" },
+		"/v1/receipts?":           func(r *http.Request) { r.URL.ForceQuery = true },
+		"/v1/receipts?a=b%20c&d=": func(r *http.Request) { r.URL.RawQuery = "a=b%20c&d=" },
+		"/v1/https://elsewhere":   func(r *http.Request) { r.URL.Path = "/v1/https://elsewhere" },
+	} {
+		err, wire := sendChanged(t, change)
+		if err != nil || !bytes.HasPrefix(wire, []byte("GET "+target+" HTTP/1.1\r\n")) {
+			t.Errorf("%s: error %v, server received %q", target, err, wire)
+		}
+	}
+}
+
+// The transport writes Host and the framing fields itself, and leaves them out
+// of a header map only where they are spelled canonically. In any other spelling
+// they would go out as well, as a second Host or another framing.
+func TestClientRefusesReservedHeaders(t *testing.T) {
+	for _, name := range []string{"Host", "Transfer-Encoding", "Content-Length", "Trailer"} {
+		alternating := []byte(strings.ToLower(name))
+		for i := 1; i < len(alternating); i += 2 {
+			alternating[i] = strings.ToUpper(string(alternating[i]))[0]
+		}
+		for _, spelled := range []string{name, strings.ToLower(name), strings.ToUpper(name), string(alternating)} {
+			for _, values := range [][]string{{"synthetic"}, nil} {
+				err, wire := sendChanged(t, func(r *http.Request) { r.Header[spelled] = values })
+				if !errors.Is(err, ErrRequest) || wire != nil {
+					t.Errorf("%s %q: error %v, server received %q; want ErrRequest and no connection",
+						spelled, values, err, wire)
+				}
+			}
+		}
+	}
+	// Names that only resemble them are ordinary fields.
+	err, wire := sendChanged(t, func(r *http.Request) {
+		r.Header["X-Host"] = []string{"synthetic"}
+		r.Header["content-type"] = []string{"synthetic"}
+		r.Header["Trailers"] = []string{"synthetic"}
+	})
+	if err != nil || !bytes.Contains(wire, []byte("\r\nX-Host: synthetic\r\n")) {
+		t.Errorf("ordinary fields: error %v, server received %q", err, wire)
+	}
+}
+
 func TestClientTransport(t *testing.T) {
 	// A proxy in the environment has no effect.
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.2:3128")

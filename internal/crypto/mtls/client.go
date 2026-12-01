@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -234,9 +235,12 @@ func (c *Client) URL() string {
 // redirect is returned, not followed. The caller closes the answer's body, and
 // bounds how much of it it reads. The request's context bounds the exchange.
 //
-// The request must be for this client's server, and a body must come with its
-// length (http.NewRequestWithContext sets it for bytes and strings). Otherwise
-// the error is ErrRequest and no connection is opened.
+// The request must be for this client's server, its target on the wire must be
+// a path with a query if any (the origin-form of RFC 9112), and a body must come
+// with its length (http.NewRequestWithContext sets it for bytes and strings).
+// Its header holds no Host, Transfer-Encoding, Content-Length or Trailer field
+// in any capitals: the transport writes those from the request's own fields.
+// Otherwise the error is ErrRequest and no connection is opened.
 //
 // An error that matches ErrPeerUntrusted means that nothing of the request was
 // sent. After any other error, the server may or may not have received it.
@@ -268,10 +272,32 @@ func (c *Client) accepts(request *http.Request) error {
 		return fmt.Errorf("the Host field names another server: %w", ErrRequest)
 	case len(request.TransferEncoding) != 0 || len(request.Trailer) != 0:
 		return fmt.Errorf("transfer encoding or trailer: %w", ErrRequest)
+	case !originForm(request.URL.RequestURI()):
+		return fmt.Errorf("request target is not a path with an optional query: %w", ErrRequest)
 	case request.Body != nil && request.Body != http.NoBody && request.ContentLength <= 0:
 		return fmt.Errorf("body of unknown length: %w", ErrRequest)
 	}
+	for name := range request.Header {
+		if isOneOf(name, "Host", "Transfer-Encoding", "Content-Length", "Trailer") {
+			return fmt.Errorf("a header field that the transport writes itself: %w", ErrRequest)
+		}
+	}
 	return nil
+}
+
+// originForm reports whether a request target, as it goes on the wire, begins
+// with a slash and holds visible ASCII alone, without "#". A server may read any
+// other target as naming a host, or as more or less than one target.
+func originForm(target string) bool {
+	return strings.HasPrefix(target, "/") && !strings.ContainsFunc(target, func(r rune) bool {
+		return r <= ' ' || r > '~' || r == '#'
+	})
+}
+
+// isOneOf reports whether a header field's name is one of names, in any
+// capitals.
+func isOneOf(name string, names ...string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(name, n) })
 }
 
 // parseServerURL accepts exactly https://<host>:<port> with at most a "/"
