@@ -43,15 +43,16 @@ type Server struct {
 }
 
 // NewServer returns a server with the given identity and roles. A file that is
-// not in its form, no role at all, a role without a name, and two roles with
-// one key are ErrConfig. Whether a role certificate is trusted is judged at
-// each connection, not here.
+// not in its form, a client authority that is not a certificate authority's
+// certificate, no role at all, a role without a name, and two roles with one
+// key are ErrConfig. Whether a role certificate is trusted is judged at each
+// connection, not here.
 func NewServer(files ServerFiles) (*Server, error) {
 	identity, err := loadIdentity(files.Certificate, files.Key)
 	if err != nil {
 		return nil, fmt.Errorf("mtls: server identity: %w", err)
 	}
-	authority, err := loadCertificate(files.ClientCA)
+	authority, err := loadAuthority(files.ClientCA)
 	if err != nil {
 		return nil, fmt.Errorf("mtls: client authority: %w", err)
 	}

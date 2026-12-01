@@ -102,6 +102,10 @@ type Client struct {
 // or LowDropName: the drop the caller's own route leads to. Anything else, or a
 // file that is not in its form, is ErrConfig.
 //
+// files.ServerCA is the certificate of a certificate authority: its basic
+// constraints say so, and a key usage, if it names one, includes certificate
+// signing.
+//
 // The files are copied or parsed; the caller may overwrite them afterwards.
 // Whether the server's certificate is trusted, and names the drop, is judged at
 // each connection, not here.
@@ -113,7 +117,7 @@ func NewClient(serverURL string, drop DropName, files ClientFiles) (*Client, err
 	if _, ok := drop.other(); !ok {
 		return nil, fmt.Errorf("mtls: drop name: not the name of a drop: %w", ErrConfig)
 	}
-	authorityCert, err := loadCertificate(files.ServerCA)
+	authorityCert, err := loadAuthority(files.ServerCA)
 	if err != nil {
 		return nil, fmt.Errorf("mtls: server authority: %w", err)
 	}

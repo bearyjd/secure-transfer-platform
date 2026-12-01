@@ -205,6 +205,65 @@ func TestKeyMustBeItsCertificates(t *testing.T) {
 	}
 }
 
+// The configured authority is a certificate authority's own certificate. The
+// library asks nothing of a certificate that it finds among the roots, so a leaf
+// configured as its own authority would be trusted with no issuer at all.
+func TestTheAuthorityMustBeOne(t *testing.T) {
+	p := newPKI(t)
+	for name, tc := range map[string]identity{
+		"a server's certificate": p.server,
+		"a role certificate":     p.gateway,
+		"basic constraints that deny it": newCA(t, func(c *x509.Certificate) {
+			c.IsCA = false
+		}).identity,
+		"no basic constraints": newCA(t, func(c *x509.Certificate) {
+			c.IsCA, c.BasicConstraintsValid = false, false
+		}).identity,
+		"a key usage without certificate signing": newCA(t, func(c *x509.Certificate) {
+			c.KeyUsage = x509.KeyUsageDigitalSignature
+		}).identity,
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := p.clientFiles()
+			files.ServerCA = tc.cert
+			if c, err := NewClient(testURL, HighDropName, files); c != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("server authority: client %t, error %v; want ErrConfig", c != nil, err)
+			}
+			// The same file as the authority and as the pin.
+			files.ServerCert = tc.cert
+			if c, err := NewClient(testURL, HighDropName, files); c != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("authority and pin: client %t, error %v; want ErrConfig", c != nil, err)
+			}
+			server := p.serverFiles()
+			server.ClientCA = tc.cert
+			if s, err := NewServer(server); s != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("client authority: server %t, error %v; want ErrConfig", s != nil, err)
+			}
+			// The same file as the authority and as a role.
+			server.Roles = map[string][]byte{"gateway": tc.cert}
+			if s, err := NewServer(server); s != nil || !errors.Is(err, ErrConfig) {
+				t.Errorf("authority and role: server %t, error %v; want ErrConfig", s != nil, err)
+			}
+		})
+	}
+}
+
+// An authority need not name a key usage.
+func TestAnAuthorityWithoutKeyUsage(t *testing.T) {
+	a := newCA(t, func(c *x509.Certificate) { c.KeyUsage = 0 })
+	server, gateway := a.server(t), a.client(t)
+	m := serve(t, ServerFiles{
+		Certificate: server.cert, Key: server.key, ClientCA: a.cert,
+		Roles: map[string][]byte{"gateway": gateway.cert},
+	}, roles(new(atomic.Int32)))
+	c, _ := newTestClient(t, testURL, ClientFiles{
+		ServerCA: a.cert, ServerCert: server.cert, ClientCert: gateway.cert, ClientKey: gateway.key,
+	}, m.dial)
+	if body, _, err := get(t, c); err != nil || body != "gateway" {
+		t.Fatalf("got %q, %v", body, err)
+	}
+}
+
 // Neither issuer, host nor validity is judged when a file is read
 // (ACCEPTANCE.md section 5.3).
 func TestLoadingJudgesTheFormAlone(t *testing.T) {

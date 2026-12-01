@@ -21,7 +21,8 @@
 //     which is open. There is no revocation here: a certificate stops being
 //     accepted when it is no longer configured.
 //   - A configured certificate's issuer, host and validity are not judged when
-//     it is loaded, only at each connection.
+//     it is loaded, only at each connection. That a configured authority is a
+//     certificate authority's certificate is judged when it is loaded.
 //   - What a role may ask, how large a request or an answer may be, and what
 //     an answer means belong to the programs. An answer says what an
 //     authenticated peer replied; it is no receipt.
@@ -106,6 +107,26 @@ func loadCertificate(data []byte) (*x509.Certificate, error) {
 	certificate, err := x509.ParseCertificate(der)
 	if err != nil {
 		return nil, fmt.Errorf("%w: parse certificate: %w", ErrConfig, err)
+	}
+	return certificate, nil
+}
+
+// loadAuthority reads the certificate file of an authority. The certificate
+// says by its basic constraints that it is a certificate authority's, and a key
+// usage, if it names one, includes certificate signing. The library asks neither
+// of a certificate that it finds among its roots, so a leaf configured as its
+// own authority would be trusted with no issuer at all. A self-signed
+// authority may still be the certificate that is pinned.
+func loadAuthority(data []byte) (*x509.Certificate, error) {
+	certificate, err := loadCertificate(data)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case !certificate.BasicConstraintsValid || !certificate.IsCA:
+		return nil, fmt.Errorf("not the certificate of a certificate authority: %w", ErrConfig)
+	case certificate.KeyUsage != 0 && certificate.KeyUsage&x509.KeyUsageCertSign == 0:
+		return nil, fmt.Errorf("the authority's key usage does not sign certificates: %w", ErrConfig)
 	}
 	return certificate, nil
 }
