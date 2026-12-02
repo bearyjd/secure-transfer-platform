@@ -141,3 +141,31 @@ func TestSubmitBesideAnUnrelatedLinkUnderTheOtherFlow(t *testing.T) {
 		}
 	}
 }
+
+// A HIGH package is refused where the LOW flow lies inside the HIGH flow, which
+// is where the HIGH flow's own sent/ or rejected/ can lead without leaving it. A
+// link that leaves the flow is a fault, as above; one that stays inside is not
+// one the adapter may submit beside: the HIGH names and the LOW names are then
+// the same directories.
+func TestHighIsRefusedWhereTheRoutesMeetInsideTheHighFlow(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		links []string
+	}{
+		{"sent/ and rejected/", []string{"sent", "rejected"}},
+		{"sent/ only", []string{"sent"}},
+		{"rejected/ only", []string{"rejected"}},
+	} {
+		for _, absolute := range []bool{false, true} {
+			t.Run(c.name+map[bool]string{true: ", absolute"}[absolute], func(t *testing.T) {
+				in := newIngress(t)
+				mkdir(t, filepath.Join(in.spool, "route-high", "inner", "sent"), filepath.Join(in.spool, "route-high", "inner", "rejected"))
+				in.relink(t, "route-low", "route-high/inner", absolute)
+				for _, sub := range c.links {
+					in.relink(t, "route-high/"+sub, "route-high/inner/"+sub, absolute)
+				}
+				refusedBeforeAndAt(t, in, cds.RouteHigh)
+			})
+		}
+	}
+}
