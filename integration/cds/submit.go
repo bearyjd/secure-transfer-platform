@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -233,8 +234,11 @@ func openSubmissionFlow(spool string, route Route) (*directory, string, error) {
 // It looks from both sides, so that a LOW submission is refused whichever route
 // holds the link. For a HIGH one a single case is left to Submit's look into
 // sent/ and rejected/, which cannot leave the flow: the HIGH flow's own sent/ or
-// rejected/ being a link to one of the LOW flow. That is a fault there and
-// nothing is submitted, but CheckSubmissionFlow does not report it.
+// rejected/ being a link to one of the LOW flow that lies outside the HIGH flow.
+// That is a fault there and nothing is submitted, but CheckSubmissionFlow does
+// not report it. Where the LOW names lie inside the HIGH flow directory, the
+// HIGH flow's own sent/ and rejected/ can lead to them without leaving it, and
+// that is refused here.
 //
 // Only what the six names hold or lead to is looked at. Nothing of the other
 // flow is opened, listed or changed. A name that holds nothing shares nothing. A
@@ -265,14 +269,42 @@ func apart(spool string, route Route, flow fs.FileInfo) error {
 			if mine.info == nil || !os.SameFile(other.info, mine.info) {
 				continue
 			}
-			// The one case left to Submit (see above).
+			// The one case left to Submit (see above): a link of the HIGH flow
+			// that leaves the flow, which Submit cannot follow. One that stays
+			// inside it is not left: its names and the LOW names are then the
+			// same directories, and Submit would follow it.
 			if route == RouteHigh && mine.linked && !other.linked && path != otherName {
-				continue
+				inside, err := leadsInto(spool, path, name)
+				if err != nil {
+					return err
+				}
+				if !inside {
+					continue
+				}
 			}
 			return fmt.Errorf("%s leads to the same directory as %s", path, mine.name)
 		}
 	}
 	return nil
+}
+
+// leadsInto reports whether the directory the name leads to, every link followed,
+// is the directory the other name leads to or lies in it. Both are given from
+// the spool.
+func leadsInto(spool, name, in string) (bool, error) {
+	child, err := filepath.EvalSymlinks(spool + "/" + name)
+	if err != nil {
+		return false, fmt.Errorf("follow %q: %w", name, err)
+	}
+	parent, err := filepath.EvalSymlinks(spool + "/" + in)
+	if err != nil {
+		return false, fmt.Errorf("follow %q: %w", in, err)
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false, fmt.Errorf("compare %q and %q: %w", name, in, err)
+	}
+	return rel != ".." && !strings.HasPrefix(rel, "../"), nil
 }
 
 // place is what one name of the spool holds.
