@@ -73,6 +73,14 @@ func isStandardCrypto(path string) bool {
 	return path == "crypto" || strings.HasPrefix(path, "crypto/")
 }
 
+// acceptanceMayImport reports whether the acceptance tests may import a
+// cryptography package: the standard library's, and filippo.io/age itself, to
+// decrypt packages with keys a test made. No package below filippo.io/age:
+// plugin, for one, runs other programs.
+func acceptanceMayImport(path string) bool {
+	return isStandardCrypto(path) || path == "filippo.io/age"
+}
+
 // inAcceptance reports whether a file, relative to the module's root, is part
 // of the acceptance tests.
 func inAcceptance(rel string) bool {
@@ -134,7 +142,8 @@ func cryptoImports(fset *token.FileSet, f *ast.File, rel string) ([]finding, err
 		return nil, nil
 	}
 	// Acceptance tests link none of the code under test, internal/crypto
-	// included, so they use the standard library's.
+	// included, so they use the standard library's, and filippo.io/age to open
+	// packages.
 	acceptance := inAcceptance(rel)
 	var found []finding
 	for _, spec := range f.Imports {
@@ -142,7 +151,7 @@ func cryptoImports(fset *token.FileSet, f *ast.File, rel string) ([]finding, err
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: import %s: %w", rel, spec.Path.Value, err)
 		}
-		if isCryptoImport(p) && (!acceptance || !isStandardCrypto(p)) {
+		if isCryptoImport(p) && (!acceptance || !acceptanceMayImport(p)) {
 			found = append(found, finding{
 				file: rel,
 				line: fset.Position(spec.Path.Pos()).Line,
