@@ -332,7 +332,7 @@ func TestImportNeedsNoWriteToTheInbox(t *testing.T) {
 	if err := os.Chmod(inbox, 0o500); err != nil { //nolint:gosec // A directory, made unwritable.
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(inbox, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(inbox, 0o700) }) //nolint:gosec // A directory, made writable again.
 	answered(t, b.run(b.importArguments(inbox, nil)), exitDone, imported([]string{accepted(0, x, "HIGH", "COLLECTED")}, nil, 0))
 	b.wantState(x, audit.Reconciled)
 }
@@ -365,7 +365,7 @@ func TestSyncWritesOnlyItsReceipts(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		for _, path := range readOnly {
-			_ = os.Chmod(path, 0o700)
+			_ = os.Chmod(path, 0o700) //nolint:gosec // Directories and files, made writable again.
 		}
 	})
 	before := b.tree()
