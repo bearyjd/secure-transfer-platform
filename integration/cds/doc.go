@@ -24,9 +24,12 @@
 //     rejected/, and when any of the six is a link that cannot be followed,
 //     wherever it points. For a LOW submission that includes its own sent/ or
 //     rejected/ being a link to one of the HIGH flow; the HIGH case of that is a
-//     fault, with nothing submitted. It looks when called, from the caller's own
-//     view: a mount only the device has, a change made later, a directory deeper
-//     than these, or one directory that the file system shows as two is not
+//     fault, with nothing submitted, unless the LOW names lie inside the HIGH flow
+//     directory (route-low a link to a directory under route-high, and
+//     route-high's sent/ and rejected/ leading there): that is the refusal. It
+//     looks when called, from the caller's own view: a mount only the device has,
+//     a change made later, a directory deeper than these, or one directory that
+//     the file system shows as two is not
 //     seen. TransferStatus does not look: in a spool that breaks this, an entry
 //     it reads may be the other flow's.
 //   - A flow directory takes packages written by one user and read by the
