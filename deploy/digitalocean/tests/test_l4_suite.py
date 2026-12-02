@@ -38,6 +38,7 @@ class Fake:
         self.log = []
         self.answers = {}  # a key found in the command -> a function of (command, stdin)
         self.controls = 0
+        self.imported = False  # what sync left in CONTROL's inbox has been taken into its state
 
     def pipe(self, source, source_command, sink, sink_command, timeout=0):
         self.log.append(("pipe", source, source_command, sink, sink_command))
@@ -86,8 +87,14 @@ class Fake:
             else:
                 line = {"refused": [], "accepted": [
                     {"transfer_id": i, "collection": "HIGH", "outcome": "COLLECTED"} for i in IDS.values()]}
+        elif "control --root" in command and command.endswith(" import"):
+            self.imported = True
+            line = {"accepted": [{"position": 0, "transfer_id": i, "collection": "HIGH", "outcome": "COLLECTED"}
+                                 for i in IDS.values()], "refused": [], "ignored": 0}
         elif "control --root" in command and command.endswith("status"):
-            line = {"transfers": [{"transfer_id": i, "state": "RECONCILED"} for i in IDS.values()]}
+            # status shows nothing of a receipt before import has taken it.
+            state = "RECONCILED" if self.imported else "AWAITING_RECEIPT"
+            line = {"transfers": [{"transfer_id": i, "state": state} for i in IDS.values()]}
         return b"" if line is None else (json.dumps(line) + "\n").encode()
 
 
@@ -132,6 +139,16 @@ class Seed(Case):
     def test_both_transfers_reconcile(self):
         self.assertEqual(self.suite.seed(), {"high": IDS["HIGH"], "promoted": IDS["LOW"]})
 
+    def test_import_takes_what_sync_left_before_status_is_read(self):
+        self.suite.seed()
+        commands = [e[2] for e in self.hosts.log if e[0] == "run"]
+
+        def at(end):
+            (found,) = [i for i, c in enumerate(commands) if c.endswith(end)]
+            return found
+        self.assertLess(at("run control-sync"), at("control --root \"$HOME/stp-l4\" import"))
+        self.assertLess(at("control --root \"$HOME/stp-l4\" import"), at("control --root \"$HOME/stp-l4\" status"))
+
     def test_anything_else_stops_the_run(self):
         for key, line in (
                 (" issue ", {"route": "LOW", "transfer_id": IDS["HIGH"]}),
@@ -140,6 +157,12 @@ class Seed(Case):
                 ("gateway-high", {"acknowledged": []}),
                 ("run --root \"$HOME/stp-l4\" promotion", {"acknowledged": []}),
                 ("control-sync", {"accepted": [], "refused": []}),
+                (" import", {"accepted": [], "refused": [], "ignored": 0}),
+                (" import", {"accepted": [{"position": 0, "transfer_id": IDS["HIGH"], "collection": "HIGH",
+                                           "outcome": "COLLECTED"}], "refused": [], "ignored": 0}),
+                (" import", {"accepted": [{"position": 0, "transfer_id": i, "collection": "HIGH",
+                                           "outcome": "COLLECTED"} for i in IDS.values()],
+                             "refused": [{"position": 1, "code": "ENTRY_DIGEST"}], "ignored": 0}),
                 (" status", {"transfers": [{"transfer_id": IDS["HIGH"], "state": "AWAITING_RECEIPT"}]})):
             with self.subTest(key, line=line):
                 self.setUp()
