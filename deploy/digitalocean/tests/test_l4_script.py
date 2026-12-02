@@ -8,6 +8,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import subprocess
 import unittest
@@ -291,23 +292,26 @@ class AccountGuard(L4Case):
                 self.assertEqual([c["argv"][0] for c in self.inventory()], ["before"])
 
     def test_the_first_slice_scripts_use_the_same_guard(self):
-        done = self.script("test.sh", "--one-shot", *CREATE)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        before, after = self.inventory()
-        self.assertEqual((before["argv"][0], after["argv"][0]), ("before", "after"))
-        # Nothing sweeps the run's own tags there, so they may remain.
-        self.assertIn("--tolerate-run-tags", after["argv"])
-        self.log.unlink()
+        # up.sh leaves the run up, so the account is listed once, before.
         done = self.script("up.sh", *CREATE)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual([c["argv"][0] for c in self.inventory()], ["before"])
         (run,) = self.run_dirs()
         done = self.script("down.sh", "--run", run.name)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         after = self.inventory()[-1]
         self.assertEqual(after["argv"][:2], ["after", "--before"])
+        # Nothing sweeps the run's own tags there, so they may remain.
         self.assertIn("--tolerate-run-tags", after["argv"])
-        wrong = self.script("up.sh", *CREATE, STUB_ANCHOR="other-vpc")
-        self.assertNotEqual(wrong.returncode, 0)
+        for name, args in (("up.sh", CREATE), ("test.sh", ["--one-shot", *CREATE])):
+            with self.subTest(name):
+                self.log.unlink()
+                wrong = self.script(name, *args, STUB_ANCHOR="other-vpc")
+                self.assertNotEqual(wrong.returncode, 0)
+                self.assertEqual(self.steps(), [])
+                refused = self.script(name, *args, STUB_FAIL="inventory-before")
+                self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+                self.assertEqual(self.steps(), [])
 
     def test_down_reports_a_difference(self):
         run = self.up()
@@ -353,15 +357,30 @@ class Deadline(L4Case):
 
 class Preflight(L4Case):
     def test_the_cost_and_the_pinned_commit_come_before_the_demand_for_confirmation(self):
-        done = self.script("l4.sh", *CREATE[:-1])
+        # A repository of its own: the checkout the tests run in may not be one.
+        repo = self.scratch / "repo"
+        shutil.copytree(SCRIPTS, repo / "deploy/digitalocean", ignore=shutil.ignore_patterns("tests"))
+        (repo / "infrastructure").mkdir()
+        shutil.copy(REPO / "infrastructure/tofu-image.env", repo / "infrastructure")
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        for command in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+            subprocess.run([*git, *command], check=True, capture_output=True)
+        commit = subprocess.run([*git, "rev-parse", "--verify", "HEAD"], capture_output=True,
+                                text=True, check=True).stdout.strip()
+        script = repo / "deploy/digitalocean/l4.sh"
+        done = subprocess.run(["bash", str(script), *CREATE[:-1]], env=self.env, text=True,
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("needs --confirm-create", done.stderr)
         self.assertIn("0.21429 USD/hour", done.stdout)
-        commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify", "HEAD"],
-                                capture_output=True, text=True, check=True).stdout.strip()
         self.assertIn(f"commit that will be deployed: {commit}", done.stdout)
+        self.assertNotIn("uncommitted", done.stdout)
         self.assertIn(f"expected default VPC: {VPC}", done.stdout)
         self.assertEqual(self.calls(), [])
+        (repo / "stray").write_text("x")
+        done = subprocess.run(["bash", str(script), *CREATE[:-1]], env=self.env, text=True,
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertIn("uncommitted changes", done.stdout)
 
     def test_no_test_hook_is_accepted_with_a_real_token(self):
         for script, args in (("l4.sh", CREATE), ("up.sh", CREATE),
