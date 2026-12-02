@@ -36,7 +36,7 @@ func (i importLine) exitStatus() int {
 //	STATE_UNAVAILABLE   --state or --inbox is not an existing directory, or is a link
 //	STATE_INVALID       a record or a receipt in the state does not verify
 //
-// Then each entry of the inbox is taken or refused on its own (audit.ReadInbox
+// Then each entry of the inbox is taken or refused on its own (audit.WalkInbox
 // and Ledger.RecordAll). A refused entry changes nothing and does not make the
 // state invalid. An error after some entries were recorded leaves them
 // recorded.
@@ -59,17 +59,14 @@ func importReceipts(a importArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, ignored, err := audit.ReadInbox(a.inbox)
-	if err != nil {
-		return nil, fmt.Errorf("import: %w", err)
-	}
-	line := importLine{Accepted: []acceptedReceipt{}, Refused: []refusedReceipt{}, Ignored: ignored}
-	for position, entry := range entries {
+	line := importLine{Accepted: []acceptedReceipt{}, Refused: []refusedReceipt{}}
+	// One entry at a time: what an entry holds is dropped before the next is read.
+	line.Ignored, err = audit.WalkInbox(a.inbox, func(position int, entry audit.InboxEntry) error {
 		code := entry.Refused
 		if code == "" {
 			verdicts, refusedWith, err := ledger.RecordAll(entry.Envelopes)
 			if err != nil {
-				return nil, fmt.Errorf("import: %w", err)
+				return err
 			}
 			code = refusedWith
 			for _, v := range verdicts {
@@ -86,6 +83,10 @@ func importReceipts(a importArgs) (any, error) {
 		if code != "" {
 			line.Refused = append(line.Refused, refusedReceipt{Position: position, Code: code})
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("import: %w", err)
 	}
 	return line, nil
 }
