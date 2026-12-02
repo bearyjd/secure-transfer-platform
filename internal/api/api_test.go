@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,10 @@ type bench struct {
 	manifestKey, lowKey, promoterKey crypto.SigningKey
 	state, outbox                    string
 	faults                           []error
+	// store is the receiver's own, for a test that takes it away, and
+	// clockFails makes the receiver's clock fail.
+	store      *storage.Store
+	clockFails bool
 }
 
 func newBench(t testing.TB, collection string) *bench {
@@ -48,6 +53,7 @@ func newBench(t testing.TB, collection string) *bench {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	b.store = store
 	c := Config{
 		ApplianceID: receiptstest.LowDrop, Collection: collection, MaxPackageSize: limit, SigningKey: own,
 		Manifest: receiptstest.KeySet(t, receiptstest.Source, b.manifestKey), Store: store,
@@ -55,7 +61,12 @@ func newBench(t testing.TB, collection string) *bench {
 			role := r.Header.Get(roleHeader)
 			return role, role != ""
 		},
-		Now:    func() (uint64, error) { return receiptstest.Now, nil },
+		Now: func() (uint64, error) {
+			if b.clockFails {
+				return 0, errors.New("synthetic: the clock failed")
+			}
+			return receiptstest.Now, nil
+		},
 		Clock:  func() time.Time { return time.Unix(int64(receiptstest.Now), 0) },
 		Random: crypto.Random(),
 		Report: func(err error) { b.faults = append(b.faults, err) },
@@ -560,7 +571,9 @@ func FuzzServeHTTP(f *testing.F) {
 			r.Header.Set("Content-Type", "application/cbor")
 		}
 		w := httptest.NewRecorder()
-		high.handler.ServeHTTP(w, r)
+		// The method of the receiver itself, not the interface's, so that it
+		// is plain which function the target runs.
+		high.handler.(*receiver).ServeHTTP(w, r)
 		if w.Code >= 500 || (w.Code != 200 && w.Code != 403 && w.Code != 409 && w.Code != 413 && w.Code != 422) {
 			t.Fatalf("%q %q %q: %d %s", role, method, target, w.Code, w.Body)
 		}
