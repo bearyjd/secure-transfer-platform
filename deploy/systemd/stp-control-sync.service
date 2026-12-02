@@ -1,5 +1,7 @@
 # CONTROL asks HIGH-DROP for its receipts once. A person starts it; nothing
-# schedules it.
+# schedules it. It writes only CONTROL's inbox: `appliance.py control import`
+# takes what it left there into CONTROL's state, and `status` shows nothing of
+# the receipts before that.
 [Unit]
 Description=Secure transfer platform: CONTROL receipt sync, one run
 Requires=stp-networks.service
