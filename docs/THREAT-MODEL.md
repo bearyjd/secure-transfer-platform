@@ -64,7 +64,7 @@ designed yet.
 
 | ID | Threat | Mitigation | Test | Residual | Decision |
 | --- | --- | --- | --- | --- | --- |
-| TM-08 | A transfer lost with no signal, because there is no acknowledgement path | Send twice; CONTROL notices a missing receipt | none | Both copies can be lost; the deadline for a missing receipt is undefined | D-11 |
+| TM-08 | A transfer lost with no signal, because there is no acknowledgement path | Send twice; CONTROL notices a missing receipt | none | Both copies can be lost; the deadline for a missing receipt is undefined; a compromised sync can withhold a receipt (TM-37) | D-11 |
 | TM-09 | A false claim of delivery: CDS sender completion treated as receipt, or a forged receipt | `sent/` means CDS_SUBMITTED only; delivered requires a valid signed receipt from HIGH-DROP | AT-18, AT-25 | Receiver signing key compromise | D-18, D-19 |
 | TM-10 | Duplicate packages processed twice | Transfer id is the idempotency key at gateway and receiver | AT-07, AT-13 | none known | D-11 |
 | TM-13 | Same transfer id with different content | Quarantine; never overwrite | AT-14 | Needs a human to resolve | none |
@@ -111,6 +111,7 @@ designed yet.
 | TM-34 | Shared administrative credentials let one identity span LOW and HIGH | Separate cloud administrative identities, firewalls, storage credentials and keys per domain; two droplets under one identity are not treated as separation | none | Configuration, not a tested control | D-20 |
 | TM-35 | Storage failure other than power loss: disk or card fault, full disk, silent corruption | Hash-verified files; atomic writes; quotas and queue limits; failures stop and report, never skip | AT-12, AT-17 | Backup and retention not defined | D-12, D-26 |
 | TM-36 | Disclosure through metadata, error messages, logs or receipts | Receipts and status carry fixed fields only; errors name a code, not content or paths; audit log stays on the egress side; metadata encrypted where it can be | none | Sizes, times and counts still leak | D-18 |
+| TM-37 | CONTROL's networked part (the sync that asks HIGH-DROP for receipts) is compromised, and it tries to erase or repackage CONTROL's records of what was issued and received | PROVISIONAL (requests/F1.md): sync reads CONTROL's state read-only and writes only an inbox; an offline `control import` verifies each receipt again against CONTROL's own keys and the authorization it issued, refuses bad entries one by one, and records into state that sync cannot write; messages show file names quoted. A receipt is verified on every read, so nothing it writes makes a transfer `RECONCILED` without a valid signed HIGH receipt | AT-18 | **Not prevented:** withholding a receipt before import, so that a conflict is never seen and `RECONCILED` shows (a signed count or head from HIGH-DROP would be needed; not decided); junk in the inbox, which blocks later runs until a person empties it; a full disk; the host account, which runs every container and can change the state directly (D-19); a rollback of the state; reading issued records and misusing the management key until its certificate expires (no revocation); and what sync prints, which is untrusted | D-19, D-26 |
 
 ## Coverage of the handoff's list
 
