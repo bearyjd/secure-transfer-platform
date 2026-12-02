@@ -10,6 +10,7 @@
 //	control sync  --appliance <file> --state <dir> --high-drop <url> --server-ca <file>
 //	              --server-cert <file> --client-cert <file> --client-key <file>
 //	control status --appliance <file> --state <dir>
+//	control import --appliance <file> --state <dir> --inbox <dir>
 //
 // issue makes a new authorization, signs it, records it under the state
 // directory and writes the signed record to --out. label draws the label of an
@@ -27,6 +28,12 @@
 // only after a valid signed HIGH collection receipt for it; no state says
 // delivered.
 //
+// import is the offline command that takes receipts from an inbox, which is a
+// directory a networked sync wrote and CONTROL does not trust, into the state
+// that status and issue use, after checking each as sync does (section 9.4). It
+// reads no key that signs, opens no connection, and writes nothing to the
+// inbox. It is provisional (docs/requests/F1.md).
+//
 // Exit status 0 is done and 3 is refused, each with one JSON line on standard
 // output; a sync that refused some receipts has recorded the others and exits
 // 3. 1 is a fault and 2 a usage error, with nothing there. An answer over 1 MiB
@@ -43,6 +50,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
@@ -67,7 +75,8 @@ const (
                 [--now <seconds>]
   control sync  --appliance <file> --state <dir> --high-drop <url> --server-ca <file>
                 --server-cert <file> --client-cert <file> --client-key <file>
-  control status --appliance <file> --state <dir>`
+  control status --appliance <file> --state <dir>
+  control import --appliance <file> --state <dir> --inbox <dir>`
 )
 
 // environment is what a run takes from its surroundings.
@@ -136,7 +145,7 @@ func run(args []string, env environment) int {
 		return answer(env, done, line)
 	}
 	status := exitFault
-	message := "control: " + err.Error()
+	message := "control: " + printable(err.Error())
 	var no *refusal
 	var misused *usageError
 	switch {
@@ -189,6 +198,12 @@ func command(args []string, env environment) (any, error) {
 			return nil, err
 		}
 		return status(a)
+	case "import":
+		a, err := parseImport(args[1:])
+		if err != nil {
+			return nil, err
+		}
+		return importReceipts(a)
 	}
 	return nil, badUsage("an unknown subcommand")
 }
@@ -205,8 +220,25 @@ func answer(env environment, status int, line any) int {
 	}
 	if err != nil {
 		// The status says it is a fault, whether or not this can be written.
-		_, _ = fmt.Fprintln(env.stderr, "control: answer:", err)
+		_, _ = fmt.Fprintln(env.stderr, "control: answer:", printable(err.Error()))
 		return exitFault
 	}
 	return status
+}
+
+// printable is text with every byte that is not printable ASCII written as
+// \xNN, so that a name from a file system, which anyone who can write there
+// chooses, cannot move a terminal's cursor, clear a line or begin a line of
+// its own (docs/ACCEPTANCE.md section 9, names in messages). It is applied to
+// every message, wherever the name came from.
+func printable(text string) string {
+	var out strings.Builder
+	for i := range len(text) {
+		if c := text[i]; c >= 0x20 && c < 0x7f {
+			out.WriteByte(c)
+		} else {
+			fmt.Fprintf(&out, "\\x%02x", c)
+		}
+	}
+	return out.String()
 }
