@@ -64,7 +64,7 @@ designed yet.
 
 | ID | Threat | Mitigation | Test | Residual | Decision |
 | --- | --- | --- | --- | --- | --- |
-| TM-08 | A transfer lost with no signal, because there is no acknowledgement path | Send twice; CONTROL notices a missing receipt | none | Both copies can be lost; the deadline for a missing receipt is undefined | D-11 |
+| TM-08 | A transfer lost with no signal, because there is no acknowledgement path | Send twice; CONTROL notices a missing receipt | none | Both copies can be lost; the deadline for a missing receipt is undefined; a compromised sync can withhold a receipt (TM-37) | D-11 |
 | TM-09 | A false claim of delivery: CDS sender completion treated as receipt, or a forged receipt | `sent/` means CDS_SUBMITTED only; delivered requires a valid signed receipt from HIGH-DROP | AT-18, AT-25 | Receiver signing key compromise | D-18, D-19 |
 | TM-10 | Duplicate packages processed twice | Transfer id is the idempotency key at gateway and receiver | AT-07, AT-13 | none known | D-11 |
 | TM-13 | Same transfer id with different content | Quarantine; never overwrite | AT-14 | Needs a human to resolve | none |
