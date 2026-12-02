@@ -37,6 +37,9 @@ class Api:
         self.ssh_keys = [{"id": 11, "name": "owner laptop"}]
         self.tags = [{"name": "owner-tag", "resources": {"count": 0}}]
         self.fail = ""
+        # Member -> the meta.total its reply carries. DigitalOcean's replies always
+        # carry one; by default this stand-in sends the true count.
+        self.totals = {}
         self.requests = []
 
     def __call__(self, method, url, headers):
@@ -47,7 +50,9 @@ class Api:
             return reaper.Response(500, json.dumps({"message": TOKEN}).encode())
         member = {"/v2/droplets": "droplets", "/v2/vpcs": "vpcs", "/v2/firewalls": "firewalls",
                   "/v2/account/keys": "ssh_keys", "/v2/tags": "tags"}[parts.path]
-        return reaper.Response(200, json.dumps({member: getattr(self, member)}).encode())
+        items = getattr(self, member)
+        body = {member: items, "meta": {"total": self.totals.get(member, len(items))}}
+        return reaper.Response(200, json.dumps(body).encode())
 
     def add(self, kind, item):
         getattr(self, kind).append(item)
@@ -103,6 +108,51 @@ class Listing(Case):
         self.assertEqual({path for _, _, path in self.api.requests},
                          {"/v2/droplets", "/v2/vpcs", "/v2/firewalls", "/v2/account/keys",
                           "/v2/tags"})
+
+
+class Truncated(Case):
+    """A listing that holds fewer items than its own meta.total is not a listing."""
+
+    def test_a_short_listing_is_never_accepted_as_complete(self):
+        for member, add in (("droplets", droplet(7, "other")),
+                            ("vpcs", None), ("firewalls", {"id": "fw-1", "name": "fw"}),
+                            ("ssh_keys", None), ("tags", None)):
+            with self.subTest(member):
+                self.setUp()
+                if add:
+                    self.api.add(member, add)
+                self.api.totals[member] = len(getattr(self.api, member)) + 4
+                status, text = self.take_before("--expected-droplets", "5")
+                self.assertEqual(status, 1, text)
+                self.assertIn("listing", text)
+                self.assertFalse(self.before.exists(), "a record was written from a short listing")
+
+    def test_the_example_of_the_review_an_empty_droplets_reply_with_total_five(self):
+        self.api.totals["droplets"] = 5
+        status, text = self.take_before()
+        self.assertEqual(status, 1, text)
+        self.assertNotIn("before the run: 0 droplets", text)
+        self.assertFalse(self.before.exists())
+
+    def test_a_short_listing_after_the_run_is_an_error_not_a_pass(self):
+        self.assertEqual(self.take_before()[0], 0)
+        self.api.totals["firewalls"] = 3
+        status, text = self.take_after("--tolerate-run-tags")
+        self.assertEqual(status, 1, text)
+        self.assertIn("listing", text)
+        self.assertNotIn("as it was", text)
+
+    def test_a_listing_that_matches_its_total_passes_and_so_does_one_without_a_total(self):
+        self.api.add("droplets", droplet(7, "other"))
+        self.assertEqual(self.take_before("--expected-droplets", "1")[0], 0)
+        self.api.totals["droplets"] = 1
+        self.assertEqual(self.take_after()[0], 0)
+
+    def test_a_total_that_is_not_a_whole_number_is_an_error(self):
+        for bad in ("5", True, -1, 1.5, None):
+            with self.subTest(bad):
+                self.api.totals["tags"] = bad
+                self.assertEqual(self.take_before()[0], 1)
 
 
 class Before(Case):
@@ -234,6 +284,13 @@ class After(Case):
         self.assertIn("of this run", text)
         self.assertIn("inventory.py list --environment stp-vtest", text)
         self.assertIn("Nothing was changed", text)
+        # The comparison can be made again: the exact command is printed.
+        self.assertIn(f"python3 -I deploy/digitalocean/inventory.py after --before {self.before} "
+                      f"--out {self.after} --tolerate-run-tags\n", text)
+        self.assertNotIn("the same command once more", text)
+        status, text = self.take_after()
+        self.assertIn(f"--before {self.before} --out {self.after}\n", text)
+        self.assertNotIn("--tolerate-run-tags", text.split("python3 -I", 1)[-1])
 
     def test_what_is_gone_that_was_not_the_runs_is_reported(self):
         self.api.add("droplets", droplet(7, "somebody-elses"))

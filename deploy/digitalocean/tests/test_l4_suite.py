@@ -98,11 +98,14 @@ class Fake:
         return b"" if line is None else (json.dumps(line) + "\n").encode()
 
 
+PINNED = "0123456789abcdef0123456789abcdef01234567"
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.hosts = Fake()
         self.said = []
-        self.suite = suite.Suite(self.hosts, "/nowhere", self.said.append)
+        self.suite = suite.Suite(self.hosts, "/nowhere", self.said.append, commit=PINNED)
         self.suite.committed_tree = lambda: b"tree"
 
 
@@ -389,7 +392,7 @@ class Main(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(suite, "Hosts"), mock.patch.multiple(suite.Suite, **patches), \
                 contextlib.redirect_stdout(out):
-            status = suite.main(["dir", "repo"])
+            status = suite.main(["dir", "repo", PINNED])
         return status, out.getvalue()
 
     def test_statuses_and_that_nothing_is_marked_as_passing(self):
@@ -415,6 +418,72 @@ class Main(unittest.TestCase):
     def test_usage(self):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(suite.main([]), 2)
+            # The commit to deploy is not optional, and is a full commit id.
+            self.assertEqual(suite.main(["dir", "repo"]), 2)
+            for bad in ("HEAD", "main", PINNED[:12], PINNED.upper(), PINNED + "0", ""):
+                with self.subTest(bad):
+                    self.assertEqual(suite.main(["dir", "repo", bad]), 2)
+            self.assertEqual(suite.main(["dir", "repo", PINNED, "extra"]), 2)
+
+
+class PinnedCommit(unittest.TestCase):
+    """The tree that is deployed is exactly the commit the owner confirmed."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="stp-vtest-suite-pin-")
+        self.addCleanup(scratch.cleanup)
+        self.repo = pathlib.Path(scratch.name)
+        self.said = []
+
+    def git(self, *args):
+        done = subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t",
+                               "-c", "user.email=t@example.invalid", *args],
+                              capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    def commit(self, text):
+        (self.repo / "file").write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", text)
+        return self.git("rev-parse", "--verify", "HEAD")
+
+    def tree_of(self, commit):
+        return suite.Suite(Fake(), self.repo, self.said.append, commit=commit)
+
+    def test_the_pinned_commit_is_what_is_archived(self):
+        self.git("init", "-q")
+        first = self.commit("one")
+        tar = self.tree_of(first).committed_tree()
+        self.assertIn(b"one", tar)
+        self.assertTrue(any(first in line for line in self.said), self.said)
+
+    def test_a_head_that_moved_after_the_confirmation_deploys_nothing(self):
+        self.git("init", "-q")
+        first = self.commit("one")
+        self.commit("two")
+        with self.assertRaises(suite.Failed) as caught:
+            self.tree_of(first).committed_tree()
+        self.assertIn(first, str(caught.exception))
+        self.assertFalse([line for line in self.said if "deploying" in line])
+
+    def test_a_checkout_of_another_commit_deploys_nothing(self):
+        self.git("init", "-q")
+        first = self.commit("one")
+        second = self.commit("two")
+        self.git("checkout", "-q", "--detach", first)
+        with self.assertRaises(suite.Failed):
+            self.tree_of(second).committed_tree()
+
+    def test_a_commit_that_is_not_there_deploys_nothing(self):
+        self.git("init", "-q")
+        self.commit("one")
+        with self.assertRaises(suite.Failed):
+            self.tree_of(PINNED).committed_tree()
+
+    def test_the_commit_must_be_given_in_full(self):
+        for bad in ("HEAD", PINNED[:12], PINNED.upper(), "", None):
+            with self.subTest(bad), self.assertRaises(suite.Failed):
+                suite.Suite(Fake(), self.repo, commit=bad)
 
 
 class Ssh(unittest.TestCase):

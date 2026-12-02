@@ -276,6 +276,13 @@ class AccountGuard(L4Case):
         self.assertIn("ACCOUNT CHANGED", done.stderr)
         self.assertIn("inventory.py list --environment stp-vtest", done.stderr)
         self.assertIn("nothing was changed", done.stderr)
+        # The comparison can be made again: the exact command is printed.
+        (suite,) = self.calls("suite")
+        run_id = os.path.basename(suite["argv"][0])
+        self.assertIn("python3 -I deploy/digitalocean/inventory.py after "
+                      f"--before {self.runs}/{run_id}.before.json "
+                      f"--out {self.runs}/{run_id}.after.json\n", done.stderr)
+        self.assertNotIn("--tolerate-run-tags", done.stderr)
         # Not fixed: nothing was asked of the engine or anything else afterwards.
         self.assertEqual(self.calls()[-1]["program"], "inventory")
 
@@ -318,6 +325,19 @@ class AccountGuard(L4Case):
         done = self.script("down.sh", "--run", run.name, STUB_FAIL="inventory-after")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("ACCOUNT CHANGED", done.stderr)
+        # down.sh cannot be run again once the run is destroyed: the command to compare is printed.
+        self.assertIn("python3 -I deploy/digitalocean/inventory.py after "
+                      f"--before {self.runs}/{run.name}.before.json "
+                      f"--out {self.runs}/{run.name}.after.json --tolerate-run-tags\n", done.stderr)
+
+    def test_down_cannot_be_repeated_after_a_clean_destroy(self):
+        run = self.up()
+        done = self.script("down.sh", "--run", run.name, STUB_FAIL="inventory-after")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(self.run_dirs(), [])
+        again = self.script("down.sh", "--run", run.name)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("no local run", again.stderr)
 
 
 class Deadline(L4Case):
@@ -381,6 +401,51 @@ class Preflight(L4Case):
         done = subprocess.run(["bash", str(script), *CREATE[:-1]], env=self.env, text=True,
                               capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
         self.assertIn("uncommitted changes", done.stdout)
+
+    def git_commit(self):
+        done = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True, text=True, check=False)
+        return done.stdout.strip() if done.returncode == 0 else "unknown"
+
+    def test_the_suite_is_given_the_commit_that_was_printed(self):
+        done = self.l4()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        printed = re.search(r"commit that will be deployed: (\S+)", done.stdout)[1]
+        (suite,) = self.calls("suite")
+        self.assertEqual(suite["argv"][1:], [str(REPO), printed])
+        self.assertEqual(printed, self.git_commit())
+
+    def repo_copy(self):
+        repo = self.scratch / "repo"
+        shutil.copytree(SCRIPTS, repo / "deploy/digitalocean", ignore=shutil.ignore_patterns("tests"))
+        (repo / "infrastructure").mkdir()
+        shutil.copy(REPO / "infrastructure/tofu-image.env", repo / "infrastructure")
+        return repo
+
+    def commit_all(self, repo):
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        for command in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+            subprocess.run([*git, *command], check=True, capture_output=True)
+
+    def test_the_real_suite_is_not_started_from_a_dirty_tree_or_without_a_commit(self):
+        # Only the stand-in suite of these tests may run without a commit to name.
+        env = {k: v for k, v in self.env.items() if k != "STP_VTEST_L4_SUITE"}
+        repo = self.repo_copy()
+        script = repo / "deploy/digitalocean/l4.sh"
+
+        def run():
+            return subprocess.run(["bash", str(script), *CREATE], env=env, text=True,
+                                  capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+
+        done = run()          # not a repository at all
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("no commit", done.stderr)
+        self.commit_all(repo)
+        (repo / "stray").write_text("x")
+        done = run()
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("uncommitted changes", done.stderr)
+        self.assertEqual(self.calls(), [], "something was done before the refusal")
 
     def test_no_test_hook_is_accepted_with_a_real_token(self):
         for script, args in (("l4.sh", CREATE), ("up.sh", CREATE),
