@@ -22,7 +22,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 TOKEN = "fake-token-for-offline-tests-9c4d"
 CIDR = "203.0.113.7/32"
-CREATE = ["--ttl", "2h", "--operator-cidr", CIDR, "--confirm-create"]
+VPC = "0f0e0d0c-default-vpc"
+CREATE = ["--ttl", "2h", "--operator-cidr", CIDR, "--expected-default-vpc", VPC,
+          "--confirm-create"]
 
 
 class Case(unittest.TestCase):
@@ -38,6 +40,7 @@ class Case(unittest.TestCase):
             "ENGINE": str(HERE / "stubs/engine"),
             "STP_VTEST_RUNS": str(self.runs),
             "STP_VTEST_ACCOUNT_CHECK": str(HERE / "stubs/account-check"),
+            "STP_VTEST_INVENTORY": str(HERE / "stubs/inventory"),
             "STP_VTEST_BOOT_DEADLINE": "0",
             "STUB_LOG": str(self.log),
             "DIGITALOCEAN_TOKEN": TOKEN,
@@ -132,7 +135,7 @@ class Refusals(Case):
     def test_longest_and_shortest_lifetimes_are_accepted(self):
         for ttl in ("15m", "8h", "480m"):
             done = self.script("up.sh", "--ttl", ttl, "--operator-cidr", CIDR,
-                               "--confirm-create")
+                               "--expected-default-vpc", VPC, "--confirm-create")
             self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_without_token(self):

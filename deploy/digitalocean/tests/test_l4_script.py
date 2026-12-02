@@ -13,12 +13,12 @@ import subprocess
 import unittest
 
 import test_scripts
-from test_scripts import CREATE, HERE, SCRIPTS
+from test_scripts import CIDR, CREATE, HERE, SCRIPTS, TOKEN, VPC
 
 FULL = ["init", "apply", "output", "destroy"]
 
 
-class Script(test_scripts.Case):
+class L4Case(test_scripts.Case):
     def setUp(self):
         super().setUp()
         self.env["STP_VTEST_L4_SUITE"] = str(HERE / "stubs/l4-suite")
@@ -30,6 +30,8 @@ class Script(test_scripts.Case):
     def programs(self):
         return [c["program"] for c in self.calls() if c["program"] in ("suite", "leftovers")]
 
+
+class Script(L4Case):
     def test_one_command_creates_probes_destroys_and_looks_for_leftovers(self):
         done = self.l4(*CREATE, "--environment", "stp-other")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -199,6 +201,243 @@ class Script(test_scripts.Case):
                 self.assertEqual(self.steps(), FULL, out + err)
                 self.assertEqual(self.programs(), ["suite", "leftovers"], out + err)
                 self.assertEqual(self.run_dirs(), [])
+
+
+REAL_TOKEN = "dop_v1_" + "ab" * 32
+HOOKS = ("STP_VTEST_ACCOUNT_CHECK", "STP_VTEST_LEFTOVERS", "STP_VTEST_L4_SUITE",
+         "STP_VTEST_INVENTORY", "STP_VTEST_RUNS", "STP_VTEST_BOOT_DEADLINE",
+         "STP_VTEST_L4_DEADLINE", "STP_VTEST_SOMETHING_NEW")
+REPO = SCRIPTS.parent.parent
+
+
+class AccountGuard(L4Case):
+    def inventory(self):
+        return self.calls("inventory")
+
+    def test_the_account_is_listed_before_anything_is_made_and_after_it_is_gone(self):
+        done = self.l4(*CREATE, "--environment", "stp-other")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        order = [c["program"] + ":" + c["argv"][0] for c in self.calls()
+                 if c["program"] in ("account", "inventory", "engine", "leftovers")]
+        self.assertEqual(order[:2], ["account:anchor", "inventory:before"])
+        self.assertEqual(order[2], "engine:run")
+        self.assertEqual(order[-2:], ["leftovers:--environment", "inventory:after"])
+        before, after = self.inventory()
+        (suite,) = self.calls("suite")
+        run_id = os.path.basename(suite["argv"][0])
+        given = dict(zip(before["argv"][1::2], before["argv"][2::2]))
+        self.assertEqual(given["--environment"], "stp-other")
+        self.assertEqual(given["--run"], run_id)
+        self.assertEqual(given["--region"], "nyc3")
+        self.assertEqual(given["--expected-default-vpc"], VPC)
+        self.assertEqual(given["--expected-droplets"], "0")
+        self.assertRegex(given["--expires-at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(given["--out"], f"{self.runs}/{run_id}.before.json")
+        self.assertEqual(after["argv"], ["after", "--before", f"{self.runs}/{run_id}.before.json",
+                                         "--out", f"{self.runs}/{run_id}.after.json"])
+        # The run's own directory goes; the two inventories stay beside its log.
+        self.assertEqual(self.run_dirs(), [])
+        self.assertTrue((self.runs / f"{run_id}.before.json").exists())
+        self.assertTrue((self.runs / f"{run_id}.after.json").exists())
+
+    def test_the_expected_default_vpc_is_required_and_plain(self):
+        for args, why in (([a for a in CREATE if a not in ("--expected-default-vpc", VPC)],
+                           "--expected-default-vpc is required"),
+                          ([*CREATE, "--expected-default-vpc", "a b"], "--expected-default-vpc must be")):
+            with self.subTest(args):
+                done = self.script("l4.sh", *args)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn(why, done.stderr)
+                self.assertEqual(self.calls(), [])
+                self.assertEqual(self.run_dirs(), [])
+
+    def test_another_default_vpc_creates_nothing(self):
+        done = self.l4(STUB_ANCHOR="some-other-team-vpc")
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("some-other-team-vpc", done.stderr)
+        self.assertIn(VPC, done.stderr)
+        self.assertEqual(self.steps(), [])
+        self.assertEqual(self.inventory(), [])
+        self.assertEqual(self.run_dirs(), [])
+
+    def test_an_account_that_is_not_as_expected_creates_nothing(self):
+        done = self.l4(STUB_FAIL="inventory-before")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(self.steps(), [])
+        self.assertEqual([c["argv"][0] for c in self.inventory()], ["before"])
+        self.assertEqual(self.programs(), [])
+        self.assertEqual(self.run_dirs(), [])
+
+    def test_a_difference_after_the_teardown_fails_the_run_loudly(self):
+        done = self.l4(STUB_FAIL="inventory-after")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(self.steps(), FULL)
+        self.assertIn("ACCOUNT CHANGED", done.stderr)
+        self.assertIn("inventory.py list --environment stp-vtest", done.stderr)
+        self.assertIn("nothing was changed", done.stderr)
+        # Not fixed: nothing was asked of the engine or anything else afterwards.
+        self.assertEqual(self.calls()[-1]["program"], "inventory")
+
+    def test_a_difference_does_not_replace_the_status_of_a_failed_suite(self):
+        done = self.l4(STUB_SUITE_EXIT="2", STUB_FAIL="inventory-after")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("ACCOUNT CHANGED", done.stderr)
+
+    def test_nothing_applied_or_not_destroyed_means_no_second_look(self):
+        for fail in ("init", "destroy"):
+            with self.subTest(fail):
+                self.log.unlink(missing_ok=True)
+                self.l4(STUB_FAIL=fail)
+                self.assertEqual([c["argv"][0] for c in self.inventory()], ["before"])
+
+    def test_the_first_slice_scripts_use_the_same_guard(self):
+        done = self.script("test.sh", "--one-shot", *CREATE)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        before, after = self.inventory()
+        self.assertEqual((before["argv"][0], after["argv"][0]), ("before", "after"))
+        # Nothing sweeps the run's own tags there, so they may remain.
+        self.assertIn("--tolerate-run-tags", after["argv"])
+        self.log.unlink()
+        done = self.script("up.sh", *CREATE)
+        self.assertEqual([c["argv"][0] for c in self.inventory()], ["before"])
+        (run,) = self.run_dirs()
+        done = self.script("down.sh", "--run", run.name)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        after = self.inventory()[-1]
+        self.assertEqual(after["argv"][:2], ["after", "--before"])
+        self.assertIn("--tolerate-run-tags", after["argv"])
+        wrong = self.script("up.sh", *CREATE, STUB_ANCHOR="other-vpc")
+        self.assertNotEqual(wrong.returncode, 0)
+
+    def test_down_reports_a_difference(self):
+        run = self.up()
+        done = self.script("down.sh", "--run", run.name, STUB_FAIL="inventory-after")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("ACCOUNT CHANGED", done.stderr)
+
+
+class Deadline(L4Case):
+    def test_a_hung_suite_is_stopped_and_the_run_destroyed(self):
+        done = self.l4(STUB_SUITE_HANG="1", STP_VTEST_L4_DEADLINE="2")
+        self.assertEqual(done.returncode, 124, done.stdout + done.stderr)
+        self.assertIn("deadline", done.stderr)
+        self.assertEqual(self.steps(), FULL)
+        self.assertEqual(self.programs(), ["suite", "leftovers"])
+        self.assertEqual(self.calls()[-1]["program"], "inventory")
+        self.assertEqual(self.run_dirs(), [])
+
+    def test_a_deadline_already_reached_runs_no_suite_and_still_destroys(self):
+        done = self.l4(STP_VTEST_L4_DEADLINE="0")
+        self.assertEqual(done.returncode, 124, done.stdout + done.stderr)
+        self.assertEqual(self.steps(), FULL)
+        self.assertEqual(self.programs(), ["leftovers"])
+
+    def test_the_deadline_falls_before_the_expiry(self):
+        done = self.l4()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # 2h to live, ten minutes kept for the destroy, some seconds spent.
+        seconds = int(re.search(r"suite has (\d+) seconds", done.stdout)[1])
+        self.assertTrue(6500 < seconds <= 6600, seconds)
+
+    def test_l4_needs_half_an_hour(self):
+        for ttl, status in (("29m", 2), ("30m", 0)):
+            with self.subTest(ttl):
+                self.log.unlink(missing_ok=True)
+                done = self.l4("--ttl", ttl, "--operator-cidr", CIDR, "--expected-default-vpc", VPC,
+                               "--confirm-create")
+                self.assertEqual(done.returncode, status, done.stdout + done.stderr)
+                if status:
+                    self.assertIn("below the minimum of 30m", done.stderr)
+                    self.assertEqual(self.calls(), [])
+
+
+class Preflight(L4Case):
+    def test_the_cost_and_the_pinned_commit_come_before_the_demand_for_confirmation(self):
+        done = self.script("l4.sh", *CREATE[:-1])
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("needs --confirm-create", done.stderr)
+        self.assertIn("0.21429 USD/hour", done.stdout)
+        commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify", "HEAD"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.assertIn(f"commit that will be deployed: {commit}", done.stdout)
+        self.assertIn(f"expected default VPC: {VPC}", done.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_no_test_hook_is_accepted_with_a_real_token(self):
+        for script, args in (("l4.sh", CREATE), ("up.sh", CREATE),
+                             ("test.sh", ["--one-shot", *CREATE]),
+                             ("down.sh", ["--run", "0a1b2c3d"]), ("status.sh", []),
+                             ("reap.sh", [])):
+            for hook in HOOKS:
+                with self.subTest(script, hook=hook):
+                    done = self.script(script, *args, drop=tuple(h for h in HOOKS if h != hook),
+                                       DIGITALOCEAN_TOKEN=REAL_TOKEN,
+                                       **{hook: str(self.scratch / "x")})
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertIn(f"{hook} is set", done.stderr)
+                    self.assertIn("real", done.stderr)
+                    self.assertEqual(self.calls(), [])
+                    self.assertEqual(self.run_dirs(), [])
+        # The names are shown; never a value.
+        self.assertNotIn(str(self.scratch / "x"), done.stderr)
+
+    def test_a_token_that_is_not_marked_as_a_test_token_is_real(self):
+        for token in ("not-the-test-prefix-abc", "fake-token-for-offline-tests"):
+            with self.subTest(token):
+                done = self.script("l4.sh", *CREATE, DIGITALOCEAN_TOKEN=token)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("real", done.stderr)
+                self.assertEqual(self.calls(), [])
+
+    def test_the_runs_directory_must_be_outside_every_checkout(self):
+        clone = self.scratch / "clone"
+        (clone / ".git").mkdir(parents=True)
+        (self.scratch / "link").symlink_to(REPO)
+        for path in (REPO / "deploy/digitalocean/.runs", REPO / "x", clone / "runs",
+                     self.scratch / "link/runs"):
+            with self.subTest(path):
+                done = self.l4(*CREATE, STP_VTEST_RUNS=str(path))
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn("run directory", done.stderr)
+                self.assertIn("checkout", done.stderr)
+                self.assertEqual(self.calls(), [])
+                self.assertFalse(path.exists())
+
+    def test_without_a_runs_directory_the_default_inside_the_checkout_is_refused(self):
+        done = self.l4(*CREATE, drop=("STP_VTEST_RUNS",))
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("--runs-dir", done.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((SCRIPTS / ".runs").exists())
+
+    def test_the_runs_directory_can_be_given_as_an_argument(self):
+        done = self.l4(*CREATE, "--runs-dir", str(self.runs), drop=("STP_VTEST_RUNS",))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(list(self.runs.glob("*.before.json")))
+
+    def lib(self, check, **env):
+        """Run one function of lib.sh, with a real-looking token, and nothing else."""
+        full = {"PATH": os.environ["PATH"], "HOME": "/home/nobody", "DIGITALOCEAN_TOKEN": REAL_TOKEN,
+                **env}
+        return subprocess.run(
+            ["bash", "-c", f'PROG=t; usage() {{ :; }}; . "$1"; {check}', "bash", str(SCRIPTS / "lib.sh")],
+            env=full, capture_output=True, text=True, timeout=60)
+
+    def test_with_a_real_token_the_runs_directory_is_not_under_a_cleaned_path(self):
+        for path, env in (("/tmp/stp-runs", {}), ("/var/tmp/stp-runs", {}), ("/dev/shm/x", {}),
+                          ("/home/nobody/.cache/stp-runs", {}),
+                          ("/srv/scratch/runs", {"TMPDIR": "/srv/scratch"}),
+                          ("/home/other/.cache/stp-runs", {"XDG_CACHE_HOME": "/home/other/.cache"})):
+            with self.subTest(path):
+                done = self.lib(f'RUNS={path}; check_runs_dir', **env)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn("cleaned", done.stderr)
+        done = self.lib("RUNS=/var/lib/stp-vtest-runs; check_runs_dir")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_with_a_test_token_a_temporary_directory_is_fine(self):
+        done = self.lib(f"RUNS={self.scratch}/runs; check_runs_dir", DIGITALOCEAN_TOKEN=TOKEN)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 class Text(unittest.TestCase):
