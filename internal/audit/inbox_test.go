@@ -2,7 +2,6 @@ package audit
 
 import (
 	"bytes"
-	"encoding/hex"
 	"fmt"
 	"maps"
 	"os"
@@ -13,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
-	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
