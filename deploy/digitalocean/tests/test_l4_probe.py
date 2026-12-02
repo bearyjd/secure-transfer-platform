@@ -106,7 +106,8 @@ class Receiver(unittest.TestCase):
         saved = suite.PORT
         suite.PORT = self.port
         self.addCleanup(setattr, suite, "PORT", saved)
-        self.suite = suite.Suite(Local(self.home), REPO, lambda text: None)
+        self.suite = suite.Suite(Local(self.home), REPO, lambda text: None,
+                                  commit="0123456789abcdef0123456789abcdef01234567")
 
     def test_every_probe_is_answered_as_expected(self):
         for item in suite.PROBES:
