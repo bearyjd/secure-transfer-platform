@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -316,10 +317,15 @@ func readEntry(root *os.Root, name string) (entry InboxEntry, size int, err erro
 	if opened.Size() > MaxEntryBytes {
 		return InboxEntry{Refused: EntryTooLarge}, 0, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxEntryBytes+1))
-	if err != nil {
+	// The room is made once, for the size that was looked at and what
+	// ReadFrom needs beyond it, so that reading does not grow a buffer by
+	// doubling it. A file that grows is read up to one byte over the limit.
+	var buffer bytes.Buffer
+	buffer.Grow(int(opened.Size()) + bytes.MinRead)
+	if _, err := buffer.ReadFrom(io.LimitReader(f, MaxEntryBytes+1)); err != nil {
 		return InboxEntry{}, 0, fmt.Errorf("audit: read the inbox: read an entry: %w", err)
 	}
+	data := buffer.Bytes()
 	envelopes, code := ParseEntry(name, data)
 	if code != "" {
 		return InboxEntry{Refused: code}, len(data), nil
