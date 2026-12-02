@@ -151,7 +151,9 @@ has not been decided, is in
    drop's files go to its host, through the memory of the machine running the
    script, and are removed from the bench.
 5. Sends one HIGH and one LOW transfer, the LOW one promoted, until signed HIGH
-   receipts reconcile both in CONTROL. A person's part, carrying the
+   receipts reconcile both in CONTROL: `control-sync` fetches them into the
+   inbox, and CONTROL's offline `import` takes them into its state, which is
+   what `status` reads. A person's part, carrying the
    authorization to SOURCE, is played by a file copy.
 6. Probes ([l4/suite.py](l4/suite.py) holds the table):
 

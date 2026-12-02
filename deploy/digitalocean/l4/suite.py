@@ -380,6 +380,13 @@ class Suite:
                           for a in line.get("accepted", []))
         if line.get("refused") != [] or accepted != sorted((i, "HIGH", "COLLECTED") for i in ids.values()):
             raise Unexpected(f"CONTROL's sync answered {line}")
+        # sync wrote an inbox, which status does not read: import takes the
+        # receipts into CONTROL's state, offline (docs/ACCEPTANCE.md section 9.4).
+        imported = self.line("bench", "control", "import")
+        taken = sorted((a.get("transfer_id"), a.get("collection"), a.get("outcome"))
+                       for a in imported.get("accepted", []))
+        if imported.get("refused") != [] or taken != sorted((i, "HIGH", "COLLECTED") for i in ids.values()):
+            raise Unexpected(f"CONTROL's import answered {imported}")
         status = self.line("bench", "control", "status")
         states = sorted((t.get("transfer_id"), t.get("state")) for t in status.get("transfers", []))
         if states != sorted((i, "RECONCILED") for i in ids.values()):

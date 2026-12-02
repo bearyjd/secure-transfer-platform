@@ -146,7 +146,7 @@ class Seed(Case):
         def at(end):
             (found,) = [i for i, c in enumerate(commands) if c.endswith(end)]
             return found
-        self.assertLess(at("run control-sync"), at("control --root \"$HOME/stp-l4\" import"))
+        self.assertLess(at("run --root \"$HOME/stp-l4\" control-sync"), at("control --root \"$HOME/stp-l4\" import"))
         self.assertLess(at("control --root \"$HOME/stp-l4\" import"), at("control --root \"$HOME/stp-l4\" status"))
 
     def test_anything_else_stops_the_run(self):
