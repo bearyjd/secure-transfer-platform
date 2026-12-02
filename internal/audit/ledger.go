@@ -205,8 +205,43 @@ type Verdict struct {
 // On an error no verdict is returned, and whether the receipts were recorded is
 // known only to the next Open.
 func (l *Ledger) Record(envelopes [][]byte) ([]Verdict, error) {
+	verdicts, batch, fresh, err := l.judge(envelopes, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := l.commit(batch, fresh); err != nil {
+		return nil, err
+	}
+	return verdicts, nil
+}
+
+// RecordAll is Record for envelopes that are kept together or not at all: if
+// any envelope is refused, nothing is recorded, and RecordAll returns the code
+// of the first one that is and no verdicts. Otherwise it records the ones not
+// recorded yet in one batch, and returns a verdict for each, in order. It
+// stops judging at the first refusal.
+func (l *Ledger) RecordAll(envelopes [][]byte) ([]Verdict, wire.Code, error) {
+	verdicts, batch, fresh, err := l.judge(envelopes, true)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, v := range verdicts {
+		if v.Refused != "" {
+			return nil, v.Refused, nil
+		}
+	}
+	if err := l.commit(batch, fresh); err != nil {
+		return nil, "", err
+	}
+	return verdicts, "", nil
+}
+
+// judge makes a verdict for each envelope, and the batch of those that are new,
+// without writing. Where stop is set it returns at the first refusal, with the
+// verdicts so far.
+func (l *Ledger) judge(envelopes [][]byte, stop bool) ([]Verdict, []any, map[crypto.Digest]receipts.Receipt, error) {
 	if l == nil || l.recorded == nil {
-		return nil, errors.New("audit: the ledger was not opened")
+		return nil, nil, nil, errors.New("audit: the ledger was not opened")
 	}
 	verdicts := make([]Verdict, len(envelopes))
 	var batch []any
@@ -216,14 +251,17 @@ func (l *Ledger) Record(envelopes [][]byte) ([]Verdict, error) {
 		if err != nil {
 			code, refused := wire.CodeOf(err)
 			if !refused {
-				return nil, fmt.Errorf("audit: judge receipt %d: %w", position, err)
+				return nil, nil, nil, fmt.Errorf("audit: judge receipt %d: %w", position, err)
 			}
 			verdicts[position] = Verdict{Refused: code}
+			if stop {
+				return verdicts, nil, nil, nil
+			}
 			continue
 		}
 		digest, err := crypto.Sum(envelope)
 		if err != nil {
-			return nil, fmt.Errorf("audit: receipt %d: %w", position, err)
+			return nil, nil, nil, fmt.Errorf("audit: receipt %d: %w", position, err)
 		}
 		_, here := fresh[digest]
 		isNew := !here && !l.recorded[digest]
@@ -233,16 +271,21 @@ func (l *Ledger) Record(envelopes [][]byte) ([]Verdict, error) {
 		}
 		verdicts[position] = Verdict{Receipt: r, New: isNew}
 	}
+	return verdicts, batch, fresh, nil
+}
+
+// commit records a batch that judge made, and keeps what it holds.
+func (l *Ledger) commit(batch []any, fresh map[crypto.Digest]receipts.Receipt) error {
 	if len(batch) == 0 {
-		return verdicts, nil
+		return nil
 	}
 	if err := l.write(batch); err != nil {
-		return nil, fmt.Errorf("audit: record the receipts: %w", err)
+		return fmt.Errorf("audit: record the receipts: %w", err)
 	}
 	for digest, r := range fresh {
 		l.keep(digest, r)
 	}
-	return verdicts, nil
+	return nil
 }
 
 // State returns what the recorded receipts show of a transfer. It reports false

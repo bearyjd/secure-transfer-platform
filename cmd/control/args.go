@@ -154,6 +154,19 @@ func parseStatus(args []string) (statusArgs, error) {
 	return statusArgs{appliance: values["--appliance"], state: values["--state"]}, nil
 }
 
+// importArgs are the flags of import.
+type importArgs struct {
+	appliance, state, inbox string
+}
+
+func parseImport(args []string) (importArgs, error) {
+	values, err := parseFlags(args, flagSet{paths: []string{"--appliance", "--state", "--inbox"}})
+	if err != nil {
+		return importArgs{}, err
+	}
+	return importArgs{appliance: values["--appliance"], state: values["--state"], inbox: values["--inbox"]}, nil
+}
+
 // parseNow reads --now: nil where it is not given, and a usage error where it
 // is not a time of the contract in plain decimal.
 func parseNow(values map[string]string) (*time.Time, error) {
