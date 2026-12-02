@@ -23,7 +23,7 @@ func TestImportOfManyTinyItemsCostsLittle(t *testing.T) {
 	inbox := b.mkdir("inbox")
 	var refusedLines []string
 	for k := range 9 {
-		data := binary.BigEndian.AppendUint32([]byte{0x9a}, uint32(audit.MaxEntryBytes-5-k)) //nolint:gosec // Small.
+		data := binary.BigEndian.AppendUint32([]byte{0x9a}, uint32(audit.MaxEntryBytes-5-k))
 		data = append(data, strings.Repeat("\x40", audit.MaxEntryBytes-5-k)...)
 		if err := os.WriteFile(filepath.Join(inbox, digestName(t, data)), data, 0o600); err != nil {
 			t.Fatal(err)
