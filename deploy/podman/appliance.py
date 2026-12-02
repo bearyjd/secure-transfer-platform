@@ -4,7 +4,7 @@
     appliance.py build  --root DIR [--module-cache DIR] [--demo]
     appliance.py init   --root DIR --name NAME [--max-package-size BYTES]
     appliance.py run    --root DIR SERVICE
-    appliance.py control --root DIR issue|label|status [flags]
+    appliance.py control --root DIR issue|label|status|import [flags]
     appliance.py source  --root DIR send|retry|status [flags]
     appliance.py networks --root DIR create|remove
     appliance.py render-systemd --root DIR --out DIR
@@ -66,7 +66,15 @@ DATA = (
     "drop-high", "drop-high/state",
     "drop-low", "drop-low/state", "drop-low/outbox",
     "promotion", "promotion/state",
-    "control-state", "control-exchange",
+    # The state that status shows and issue writes: only issue and import write
+    # it. Its two directories are made here because the inbox is mounted over
+    # the second inside a read-only mount of the first, and podman cannot make a
+    # directory there.
+    "control-state", "control-state/issued", "control-state/receipts",
+    # Where sync writes the receipts it fetches, which import takes into the
+    # state after verifying them (docs/requests/F1.md).
+    "control-inbox",
+    "control-exchange",
     "source-state", "source-inbox", "ingest",
 )
 
@@ -76,7 +84,7 @@ DATA = (
 # and no other. CONTROL and SOURCE have a role for each set of files their
 # commands read, so that signing seeds and TLS keys go only where they are used.
 CONFIG = {
-    # label and status.
+    # label, status and import.
     "control": {
         "appliance": "deployment/control-01.appliance",
     },
@@ -260,7 +268,11 @@ def service(appliance, name):
             "control",
             ("sync", "--appliance", "/config/appliance", "--state", "/state",
              "--high-drop", drop_url(appliance, "high"), *tls_client()),
-            (config_mount("control-sync"), Mount("data/control-state", "/state")),
+            # The state is read-only and the inbox is its receipts directory:
+            # sync fetches receipts, and what it writes is not CONTROL's until
+            # import has verified it. The inbox is mounted after the state.
+            (config_mount("control-sync"), Mount("data/control-state", "/state", read_only=True),
+             Mount("data/control-inbox", "/state/receipts")),
             network="high")
     raise Refused(f"no service is called {name!r}")
 
@@ -274,16 +286,21 @@ def operator(program, arguments):
     command, rest = arguments[0], tuple(arguments[1:])
     own = ("--appliance", "/config/appliance", "--state")
     if program == "control":
-        if command not in ("issue", "label", "status"):
-            raise Refused("control takes issue, label or status; sync is `run control-sync`")
+        if command not in ("issue", "label", "status", "import"):
+            raise Refused("control takes issue, label, status or import; sync is `run control-sync`")
         fixed = (*own, "/state")
         role = "control"
-        mounts = [Mount("data/control-state", "/state")]
+        # Only issue and import write the state. label and status read it.
+        mounts = [Mount("data/control-state", "/state", read_only=command not in ("issue", "import"))]
         if command == "issue":
             role = "control-issue"
             fixed += ("--signing-key", "/config/signing.seed")
-        if command != "status":
+        if command in ("issue", "label"):
             mounts.append(Mount("data/control-exchange", "/exchange"))
+        if command == "import":
+            # What sync wrote, which import reads and never changes.
+            fixed += ("--inbox", "/inbox")
+            mounts.append(Mount("data/control-inbox", "/inbox", read_only=True))
         return Spec("control", (command, *fixed, *rest), (config_mount(role), *mounts))
     if program == "source":
         if command not in ("send", "retry", "status"):

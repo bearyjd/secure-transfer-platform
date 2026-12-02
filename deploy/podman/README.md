@@ -43,7 +43,8 @@ To start the services with systemd, see
 $A run --root $ROOT clapet             # stays in the foreground
 $A run --root $ROOT drop-high          # likewise drop-low
 $A run --root $ROOT gateway-high       # one run; likewise gateway-low, promotion
-$A run --root $ROOT control-sync       # one run
+$A run --root $ROOT control-sync       # one run; leaves receipts in CONTROL's inbox
+$A control --root $ROOT import         # takes them into CONTROL's state; status shows them after this
 ```
 
 ## Use it
@@ -62,11 +63,17 @@ $A control --root $ROOT issue --route LOW --valid-for 3600 \
 # Carry the authorization to SOURCE. No printer or scanner is part of this.
 cp $ROOT/data/control-exchange/one.auth $ROOT/data/source-inbox/
 $A source --root $ROOT send --authorization /inbox/one.auth --item sample.bin
+$A run --root $ROOT control-sync
+$A control --root $ROOT import
 $A control --root $ROOT status
 ```
 
 SOURCE's `status` and CONTROL's `status` say what was submitted and what a valid
 signed receipt shows. Only the latter shows that a transfer was collected.
+`control-sync` only fetches receipts: it leaves them in an inbox, and `status`
+shows nothing of them until `control import` has verified them and taken them
+into CONTROL's state. Run `import` after each `control-sync`; it has no network
+and no signing key, and says what it took and what it refused.
 
 ## What each container is given
 
@@ -81,9 +88,10 @@ new privileges, no published port, and as one unprivileged user.
 | `source retry` | none | `config/source-retry` ro, `data/source-state`, `data/cds-ingress`, `data/source-inbox` ro |
 | `source status` | none | `config/source` ro, `data/source-state`, `data/cds-ingress` |
 | `control issue` | none | `config/control-issue` ro, `data/control-state`, `data/control-exchange` |
-| `control label` | none | `config/control` ro, `data/control-state`, `data/control-exchange` |
-| `control status` | none | `config/control` ro, `data/control-state` |
-| `control-sync` | high | `config/control-sync` ro, `data/control-state` |
+| `control label` | none | `config/control` ro, `data/control-state` ro, `data/control-exchange` |
+| `control status` | none | `config/control` ro, `data/control-state` ro |
+| `control import` | none | `config/control` ro, `data/control-state`, `data/control-inbox` ro |
+| `control-sync` | high | `config/control-sync` ro, `data/control-state` ro, `data/control-inbox` over `/state/receipts` |
 | `gateway-high` | high | `config/gateway-high` ro, `data/high-side` |
 | `gateway-low` | low | `config/gateway-low` ro, `data/low-side` |
 | `drop-high` | high, fixed address | `config/drop-high` ro, `data/drop-high` |
@@ -95,6 +103,31 @@ Of CONTROL's and SOURCE's files, a signing seed is in `config/control-issue` and
 `config/control-sync` alone. A role's directory holds only what its command
 reads. `init` has `transferctl` check each role's appliance file, seed and
 policy, and mounts those files only, no TLS key.
+
+### What the networked part of CONTROL can write
+
+`control-sync` has a network and a TLS key, so it is the part of CONTROL most
+exposed. It is given CONTROL's state read-only, with `data/control-inbox`
+mounted over the state's `receipts` directory, which is the one place it
+writes. Only `control issue` and `control import` write the state that `status`
+shows, and neither has a network. A compromised `control-sync` therefore cannot
+remove or repackage what CONTROL has recorded; what it leaves in the inbox is
+checked by `import` as `sync` checks it, entry by entry
+([../../docs/requests/F1.md](../../docs/requests/F1.md), provisional).
+
+This does not stop it from withholding a receipt before `import`, from filling
+the inbox with junk (which stops later `control-sync` runs until a person
+empties the inbox; nothing here removes anything from it) or from filling the
+disk. An appliance made before this change has none of the new directories, and
+`appliance.py` refuses to run until they are there:
+
+```sh
+mkdir -m 700 $ROOT/data/control-inbox $ROOT/data/control-state/issued \
+    $ROOT/data/control-state/receipts
+```
+
+(Records that `sync` already wrote into `control-state/receipts` stay where they
+are and are part of CONTROL's state.)
 
 `high` and `low` are two podman `--internal` networks without name resolution.
 A gateway and its spool share one mount because it moves packages by renaming.
@@ -108,6 +141,9 @@ A gateway and its spool share one mount because it moves packages by renaming.
   Rebuilding the images keeps it. Removing `$ROOT`, or putting back an older
   copy, forgets, and nothing notices.
 - Nothing removes old packages, quarantined files or receipts (D-26, open).
+- CONTROL's state and its inbox are under one host user and one disk. A
+  compromised `control-sync` cannot write the state, but nothing here limits the
+  size of the inbox, and rolling the whole state back is not noticed.
 - `clapet-sim` is the CDS here. This says nothing about a physical cross-domain
   device.
 
