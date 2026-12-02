@@ -1326,9 +1326,9 @@ The exit status is 3 if `refused` is not empty, and 0 otherwise.
 
 ## 9. CONTROL
 
-`./cmd/control`: `issue` is task T-060's, `sync` and `status` T-100's, which
-AT-18 and AT-25 judge. Rendering and printing the label are not part of this
-interface.
+`./cmd/control`: `issue` is task T-060's, `sync`, `status` and `import` T-100's,
+which AT-18 and AT-25 judge. Rendering and printing the label are not part of
+this interface.
 
 ```
 control issue  --appliance <file> --signing-key <file> --state <dir> --route <route>
@@ -1337,6 +1337,7 @@ control issue  --appliance <file> --signing-key <file> --state <dir> --route <ro
 control sync   --appliance <file> --state <dir> --high-drop <url> --server-ca <file>
                --server-cert <file> --client-cert <file> --client-key <file>
 control status --appliance <file> --state <dir>
+control import --appliance <file> --state <dir> --inbox <dir>
 ```
 
 `--appliance` is CONTROL's record 10 (`role` `CONTROL`). `--state` is a
@@ -1344,6 +1345,26 @@ directory the program owns, empty before the first run. `--signing-key` is the
 own key of purpose `authorization-signing`. Receipts are verified with the
 `trusted` entries of purposes `receipt-signing-high` and `receipt-signing-low`.
 The client certificate of `sync` is the receiver's management identity.
+
+**Two places for receipts** **(provisional**, requests/F1.md**)**. `--state` of
+`issue`, `status` and `import` is CONTROL's authoritative state: what it trusts
+and shows. `sync` is the networked command, and one that is compromised must not
+be able to erase or repackage that state. So `sync` writes nothing under
+`--state` except new files in its `receipts` directory, which for `sync` is the
+**inbox**: it creates files there, never changes or removes one, and works when
+every other file and directory below `--state` can only be read. `import`
+(section 9.4) is the only command that takes receipts from an inbox into the
+authoritative state, offline. Where the deployment gives `sync` a `--state`
+whose `receipts` is a separate directory, `status` does not see what is in it
+until `import` has taken it. A state that `sync` and `import` have both written
+is not a case of this interface.
+
+**Names in messages** **(provisional**, requests/F1.md**)**. A program that
+names a file or directory of the state or the inbox in a message shows the name
+quoted, with every byte that is not printable ASCII escaped, so that no control
+byte of a name reaches a terminal, and a fault is one line. Section 2.3 makes
+standard error free text and the judge reads none of it, so this rule is
+checked by the task's own tests and by review.
 
 ### 9.1 `issue`
 
@@ -1430,7 +1451,44 @@ else a server sends, or a `DUPLICATE` receipt. A LOW receipt never reconciles.
 `RECONCILED` says a valid signed HIGH collection receipt was verified against
 the authorization; no state is called delivered.
 
-### 9.4 What the ids look like
+### 9.4 `import`
+
+**(Provisional**, requests/F1.md.**)** `import` takes the receipts that `sync`
+left in an inbox into the authoritative state. It is offline: it opens no
+network connection, reads no signing key, and never writes to or removes
+anything in `--inbox`. Checks on the whole run: the appliance file
+(`CONFIG_INVALID`), `--state` and `--inbox` each an existing directory that is
+not a link (`STATE_UNAVAILABLE`), and then that the authoritative state
+verifies, as `status` does it. A run that is refused changes nothing.
+
+The inbox is read as a list of entries directly in it, sorted by name as bytes,
+with the first entry at position 0. Nothing below an entry is read. Names that
+begin with a dot are unfinished writes of `sync`: they are counted in `ignored`
+and take no position. Each entry is taken or refused on its own, in order. The
+first check that fails gives the code, and a refused entry changes nothing and
+does not make the state invalid:
+
+| Step | Check | Code |
+| --- | --- | --- |
+| 1 | The run has read fewer than 256 entries and 67108864 bytes. The first entry that is not read is refused and no later one has an element | `INBOX_LIMIT` |
+| 2 | The entry is a regular file, not a link, a directory or anything else, opened without following a link | `ENTRY_NOT_REGULAR` |
+| 3 | Its name is 64 lowercase hexadecimal digits and `.receipts` | `ENTRY_NAME` |
+| 4 | It is at most 8388608 bytes | `ENTRY_TOO_LARGE` |
+| 5 | Its name is the SHA-256 of its bytes | `ENTRY_DIGEST` |
+| 6 | Its bytes are exactly one CBOR array of signed receipt envelopes, none left over | `ENTRY_MALFORMED` |
+| 7 | Every receipt passes the checks of section 9.2: its steps 1 to 4, each against the authoritative state. The first receipt that fails gives its code and the whole entry is refused, so that two receipts that disagree are kept together or not at all | the code of section 9.2 |
+
+A receipt that the authoritative state already holds is not recorded again, and
+is not an error: an entry whose receipts are all held is neither accepted nor
+refused. The others are recorded durably, together, in the form that section
+9.2 uses. The line has exactly `accepted` (elements: `position`,
+`transfer_id`, `collection`, `outcome`), `refused` (`position`, `code`) and
+`ignored` (an integer). `position` is the entry's, and both arrays are sorted by
+it. The line has no file name. The exit status is 3 if `refused` is not empty,
+and 0 otherwise. Receipts already imported stay imported when the inbox is later
+emptied, changed or refused.
+
+### 9.5 What the ids look like
 
 | Id | Case | Expected |
 | --- | --- | --- |
@@ -1446,6 +1504,13 @@ the authorization; no state is called delivered.
 | AT-18 | Status 503 or a redirect to a second server, and status 200 with a good receipt beside an added member | `BAD_RESPONSE`; the state is unchanged; the second server gets nothing |
 | AT-18 | Two good HIGH `COLLECTED` receipts for one transfer that differ in `ciphertext_digest`, and for another two that differ in `manifest_digest`; each pair served in one answer, and again with the second served only by a later `sync` | all accepted; `CONFLICT` |
 | AT-18 | Two good HIGH `COLLECTED` receipts for one transfer that differ only in `received_at` | both accepted; `RECONCILED` |
+| AT-18 | An inbox holding a good batch of two conflicting HIGH `COLLECTED` receipts, imported; then the inbox emptied | accepted; `CONFLICT`, also after the inbox is emptied and `import` and `status` run again **(provisional)** |
+| AT-18 | The same batch of two, imported, then the inbox batch replaced by a batch of one of them, and `import` run again | nothing accepted or refused; `CONFLICT` **(provisional)** |
+| AT-18 | An inbox holding a file of junk bytes under a good name, a link to a good batch, a directory, a file with a name that is not a digest name, a batch whose name is not its digest, a batch with one receipt whose signature is bad beside a good one, and one good batch | `refused` has one element for each bad entry with the codes `ENTRY_DIGEST`, `ENTRY_NOT_REGULAR`, `ENTRY_NOT_REGULAR`, `ENTRY_NAME`, `ENTRY_DIGEST` and `BAD_SIGNATURE`, in position order; the good one accepted; status 3; `status` still works; only the good batch's receipts are recorded; the inbox is byte for byte as before **(provisional)** |
+| AT-18 | An inbox entry over 8388608 bytes; 257 entries; entries over 67108864 bytes together | `ENTRY_TOO_LARGE`; one `INBOX_LIMIT` for the first entry not read; nothing after it recorded **(provisional)** |
+| AT-18 | A file name with escape and newline bytes, in `--state` or `--inbox`, that makes `status`, `sync` or `import` fault | a fault (not status 0 or 3); standard error is one line with no byte below 0x20 **(provisional;** judged by the task's own test, not by the judge) |
+| AT-18 | `sync` run with every part of `--state` read-only except `receipts` | accepted as with a writable state; nothing outside `receipts` changed **(provisional)** |
+| AT-18 | `import` with a `--state` or `--inbox` that is not a directory, and with an `--inbox` that is a link | `STATE_UNAVAILABLE`; nothing changed **(provisional)** |
 | AT-25 | No receipt, also for an authorization issued with a `--now` long past | `AWAITING_RECEIPT` |
 | AT-25 | A submission record saying `CDS_SUBMITTED`, or a gateway receipt, served as a receipt | `ENVELOPE`; `AWAITING_RECEIPT` |
 | AT-25 | A good LOW receipt for a LOW transfer, then the HIGH receipt `PROMOTED` | `LOW_COLLECTED`, then `RECONCILED` |
@@ -1475,7 +1540,7 @@ reach it only as something HIGH-DROP serves.
 - AT-28 judges the gateway's limit by what it quarantines and sends. No row
   sets the limit at the parser ceiling, or shows which number the gateway hands
   the CDS adapter.
-- No row of sections 6.6, 7.8, 8.6 or 9.4 asks for the following either, so a
+- No row of sections 6.6, 7.8, 8.6 or 9.5 asks for the following either, so a
   program that breaks one of them can pass every row. This list comes from
   reading the checks against the rows and is not proven complete.
   - Every program: the refusals of a whole run or a start for its
@@ -1498,7 +1563,7 @@ reach it only as something HIGH-DROP serves.
 - No row shows that a receiver keeps no byte of a package it refuses, since the
   layout of its state directory is open. A test sees the receipts, the outbox and
   that the id stays free; review checks the rest.
-- The TLS cases are the examples of sections 6.6, 7.8, 8.6 and 9.4. At a
+- The TLS cases are the examples of sections 6.6, 7.8, 8.6 and 9.5. At a
   client: a server certificate other than the one given, and the given one with
   the wrong issuer, host, validity or drop name. At the receiver, under AT-14:
   no client certificate, one that is no role certificate, and a role certificate
@@ -1517,6 +1582,21 @@ reach it only as something HIGH-DROP serves.
   refused in other capitals, with a final dot or under a `*`, that other DNS
   names are allowed, or what a client does on a resumed connection.
 - No test has a receiver sign enough receipts to reach the limit of section 9.2.
+- What section 9 does not prevent, **(provisional**, requests/F1.md**)**: a
+  compromised `sync` that **withholds** a receipt before `import`, so that a
+  conflict is never seen and `RECONCILED` shows; **junk in the inbox**, which
+  can break its own later runs and crowd out good entries under the limits of
+  section 9.4 until a person empties the inbox, which no command does; a full
+  disk, since nothing here sets a quota; **the host user**, who can change the
+  state directly; a **rollback** of the state to an older copy; and the
+  networked part's other reach (reading issued records, the management key, what
+  it prints). Only a count or head of the receipts that HIGH-DROP signs could
+  show withholding; that is not decided and no row here assumes it. The rows of
+  section 9.5 show that a deleted or repackaged inbox cannot change what was
+  imported, not that nothing is missing. Nothing shows that `sync` leaves the
+  rest of `--state` unchanged when it is writable, nor that a race between `sync`
+  and `issue` is safe, and the quoting of names is judged only by the task's own
+  tests.
 - Audit events (record 9) and gateway receipts (record 6) are not observed. No
   load, rate limit, quota or paging is tested, and no cloud database.
 - The ids of the receiver, promotion and CONTROL are level L3, which
