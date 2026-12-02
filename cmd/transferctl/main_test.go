@@ -409,6 +409,22 @@ func TestReceiptVerify(t *testing.T) {
 	// HIGH-DROP trusts LOW-DROP's receipt key, not its own.
 	refused(t, verify(d.record(devHighDrop), envelope), "UNTRUSTED_KEY")
 	accepted(t, verify(d.record(devHighDrop), d.aReceipt(t, "LOW", "DIRECT")))
+	// A key that a record holds or trusts for another purpose is no receipt
+	// key, whichever level the receipt names. HIGH-DROP trusts LOW-DROP's
+	// promotion key and SOURCE's manifest key, and CONTROL holds its own
+	// authorization key.
+	for _, c := range []struct {
+		record, id, purpose string
+	}{
+		{d.record(devHighDrop), devLowDrop, appliance.PromotionSigning},
+		{d.record(devHighDrop), devSource, appliance.ManifestSigning},
+		{control, devControl, appliance.AuthorizationSigning},
+	} {
+		key := d.key(t, c.id, c.purpose)
+		for _, collection := range []string{"HIGH", "LOW"} {
+			refused(t, verify(c.record, d.aReceiptSignedBy(t, collection, "DIRECT", key)), "UNTRUSTED_KEY")
+		}
+	}
 	refused(t, verify(control, make([]byte, 1025)), "TOO_LARGE")
 	if r := verify(control, nil); r.status != exitRefused {
 		t.Errorf("an empty file: %+v", r)
@@ -421,8 +437,22 @@ func TestReceiptVerify(t *testing.T) {
 // replaced, its key id with it.
 func withKey(t *testing.T, path, purpose string, public []byte) string {
 	t.Helper()
+	return withKeyIn(t, path, 7, purpose, public)
+}
+
+// withKeyIn is the record with the public key of every entry of a purpose in
+// the list of field 6 (its own keys) or field 7 (the trusted ones) replaced,
+// its key id with it.
+func withKeyIn(t *testing.T, path string, field uint64, purpose string, public []byte) string {
+	t.Helper()
 	kid := must(crypto.KeyIDOf(public))(t)
-	return rewritten(t, path, 7, func(old any) any {
+	// An own entry numbers its fields from 1, a trusted one from 2, after the
+	// appliance it belongs to.
+	first := uint64(1)
+	if field == 7 {
+		first = 2
+	}
+	return rewritten(t, path, field, func(old any) any {
 		entries, ok := old.([]any)
 		if !ok {
 			t.Fatal("no entries")
@@ -432,20 +462,73 @@ func withKey(t *testing.T, path, purpose string, public []byte) string {
 			if !ok {
 				t.Fatal("not an entry")
 			}
-			if name, _ := entry.Get(2); name != purpose {
+			if name, _ := entry.Get(first); name != purpose {
 				continue
 			}
 			for i := range entry {
 				switch entry[i].Key {
-				case uint64(4):
+				case first + 2:
 					entry[i].Value = kid[:]
-				case uint64(5):
+				case first + 3:
 					entry[i].Value = public
 				}
 			}
 		}
 		return entries
 	})
+}
+
+// One public key is not listed under two signing purposes, among a record's own
+// keys and the ones it trusts: a key that signs for one purpose would
+// otherwise be taken for another. Every command that reads the record refuses
+// it, not only config check (PROVISIONAL, docs/requests/T-110.md).
+func TestOneKeyOnePurpose(t *testing.T) {
+	t.Parallel()
+	d := newDeployment(t)
+	public := func(id, purpose string) []byte { return d.key(t, id, purpose).VerifyKey().Bytes() }
+	const own, trusted = 6, 7
+	for _, c := range []struct{ name, record string }{
+		{"CONTROL trusts its own authorization key to sign HIGH receipts",
+			withKeyIn(t, d.record(devControl), trusted, appliance.ReceiptSigningHigh,
+				public(devControl, appliance.AuthorizationSigning))},
+		{"CONTROL trusts its own authorization key to sign LOW receipts",
+			withKeyIn(t, d.record(devControl), trusted, appliance.ReceiptSigningLow,
+				public(devControl, appliance.AuthorizationSigning))},
+		{"HIGH-DROP trusts one key for manifests and for promotions",
+			withKeyIn(t, d.record(devHighDrop), trusted, appliance.ManifestSigning,
+				public(devLowDrop, appliance.PromotionSigning))},
+		{"HIGH-DROP trusts one key for LOW receipts and for promotions",
+			withKeyIn(t, d.record(devHighDrop), trusted, appliance.ReceiptSigningLow,
+				public(devLowDrop, appliance.PromotionSigning))},
+		{"HIGH-DROP signs receipts with a key it trusts for manifests",
+			withKeyIn(t, d.record(devHighDrop), own, appliance.ReceiptSigningHigh,
+				public(devSource, appliance.ManifestSigning))},
+		{"LOW-DROP signs receipts and promotions with one key",
+			withKeyIn(t, d.record(devLowDrop), own, appliance.PromotionSigning,
+				public(devLowDrop, appliance.ReceiptSigningLow))},
+		{"SOURCE signs manifests with a key it trusts for authorizations",
+			withKeyIn(t, d.record(devSource), own, appliance.ManifestSigning,
+				public(devControl, appliance.AuthorizationSigning))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			refused(t, invoke("config", "check", "--appliance", c.record), "CONFIG_INVALID")
+			// Nothing but the record is wrong here, so without this check each
+			// of these is accepted or refused for another reason.
+			refused(t, invoke("receipt", "verify", "--appliance", c.record,
+				"--receipt", file(t, d.aReceipt(t, "HIGH", "DIRECT"))), "CONFIG_INVALID")
+			refused(t, invoke("package", "inspect", "--appliance", c.record,
+				"--package", file(t, d.aPackage(t, "HIGH", []byte("opaque synthetic ciphertext")))), "CONFIG_INVALID")
+		})
+	}
+
+	// A receipt that CONTROL's own authorization key signed is a HIGH-DROP
+	// receipt for a record that trusts that key as one, and for no other.
+	forged := d.aReceiptSignedBy(t, "HIGH", "DIRECT", d.key(t, devControl, appliance.AuthorizationSigning))
+	both := withKeyIn(t, d.record(devControl), trusted, appliance.ReceiptSigningHigh,
+		public(devControl, appliance.AuthorizationSigning))
+	refused(t, invoke("receipt", "verify", "--appliance", both, "--receipt", file(t, forged)), "CONFIG_INVALID")
+	refused(t, invoke("receipt", "verify", "--appliance", d.record(devControl), "--receipt", file(t, forged)),
+		"UNTRUSTED_KEY")
 }
 
 func TestConfigCheckRefusals(t *testing.T) {

@@ -24,7 +24,30 @@ func loadAppliance(path string) (appliance.Config, []byte, error) {
 		// The code of the failed contract step is not the answer.
 		return none, nil, refuse(configInvalid, "%v", err)
 	}
+	if err := onePurposePerKey(config); err != nil {
+		return none, nil, err
+	}
 	return config, data, nil
+}
+
+// onePurposePerKey refuses a record in which one public key is listed for two
+// purposes, among its own keys and the ones it trusts together: a key that signs
+// for one purpose, or is a recipient of one level, is then taken for another.
+// The same key twice for one purpose is not refused here (PROVISIONAL,
+// docs/requests/T-110.md).
+func onePurposePerKey(config appliance.Config) error {
+	entries := slices.Clone(config.Keys)
+	for _, t := range config.Trusted {
+		entries = append(entries, t.KeyEntry)
+	}
+	purposes := map[[crypto.PublicKeySize]byte]string{}
+	for _, entry := range entries {
+		if other, seen := purposes[entry.PublicKey]; seen && other != entry.Purpose {
+			return refuse(configInvalid, "one public key is listed for two purposes: %s and %s", other, entry.Purpose)
+		}
+		purposes[entry.PublicKey] = entry.Purpose
+	}
+	return nil
 }
 
 // trustedKeys are the record's trusted entries of one purpose, as verification
@@ -126,20 +149,15 @@ func configCheck(values map[string]string, _ environment) (any, error) {
 }
 
 // usableKeys requires internal/crypto to accept every key of the record for the
-// use its purpose names, and no public key to be a recipient of both levels.
+// use its purpose names.
 func usableKeys(config appliance.Config) error {
 	entries := slices.Clone(config.Keys)
 	for _, t := range config.Trusted {
 		entries = append(entries, t.KeyEntry)
 	}
-	levels := map[[crypto.PublicKeySize]byte]string{}
 	for _, entry := range entries {
 		switch entry.Purpose {
 		case appliance.RecipientHigh, appliance.RecipientLow:
-			if other, seen := levels[entry.PublicKey]; seen && other != entry.Purpose {
-				return refuse(configInvalid, "one public key is a recipient of both levels")
-			}
-			levels[entry.PublicKey] = entry.Purpose
 			recipient, err := crypto.NewRecipient(entry.Purpose, entry.Algorithm, entry.PublicKey[:])
 			if err != nil {
 				return refuse(configInvalid, "a %s key: %v", entry.Purpose, err)

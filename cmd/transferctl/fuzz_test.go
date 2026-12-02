@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,7 +31,18 @@ func FuzzSignedInput(f *testing.F) {
 	authorizationBytes := read(f, made)
 	packageBytes := d.aPackage(f, "LOW", []byte("opaque synthetic ciphertext"))
 	receiptBytes := d.aReceipt(f, "HIGH", "PROMOTED")
-	for _, seed := range [][]byte{authorizationBytes, packageBytes, receiptBytes, nil, []byte("text")} {
+	// HIGH-DROP trusts LOW-DROP's receipt key and keys of other purposes: the
+	// receipt of LOW-DROP is the one it takes, and the same receipt signed with
+	// each of those other keys is not.
+	lowReceiptBytes := d.aReceipt(f, "LOW", "DIRECT")
+	seeds := [][]byte{authorizationBytes, packageBytes, receiptBytes, lowReceiptBytes, nil, []byte("text")}
+	for _, wrong := range []struct{ id, purpose string }{
+		{devLowDrop, appliance.PromotionSigning}, {devSource, appliance.ManifestSigning},
+		{devControl, appliance.AuthorizationSigning},
+	} {
+		seeds = append(seeds, d.aReceiptSignedBy(f, "LOW", "DIRECT", d.key(f, wrong.id, wrong.purpose)))
+	}
+	for _, seed := range seeds {
 		f.Add(seed)
 		if len(seed) > 0 {
 			f.Add(flipped(seed, len(seed)/2))
@@ -43,15 +55,22 @@ func FuzzSignedInput(f *testing.F) {
 			t.Fatal(err)
 		}
 		for _, c := range []struct {
-			signed []byte
+			signed [][]byte
 			args   []string
 		}{
-			{authorizationBytes, []string{"authorization", "verify", "--appliance", d.record(devSource),
+			{[][]byte{authorizationBytes}, []string{"authorization", "verify", "--appliance", d.record(devSource),
 				"--authorization", input}},
-			{packageBytes, []string{"package", "inspect", "--appliance", d.record(devLowGateway), "--package", input}},
-			{receiptBytes, []string{"receipt", "verify", "--appliance", d.record(devControl), "--receipt", input}},
+			{[][]byte{packageBytes}, []string{"package", "inspect", "--appliance", d.record(devLowGateway),
+				"--package", input}},
+			// CONTROL trusts the receipt keys of both drops, HIGH-DROP the one of LOW-DROP.
+			{[][]byte{receiptBytes, lowReceiptBytes}, []string{"receipt", "verify", "--appliance",
+				d.record(devControl), "--receipt", input}},
+			{[][]byte{lowReceiptBytes}, []string{"receipt", "verify", "--appliance", d.record(devHighDrop),
+				"--receipt", input}},
 		} {
-			if answered(t, invoke(c.args...)) && !bytes.Equal(data, c.signed) {
+			if answered(t, invoke(c.args...)) && !slices.ContainsFunc(c.signed, func(b []byte) bool {
+				return bytes.Equal(data, b)
+			}) {
 				t.Fatalf("%s %s accepted bytes that were not signed: %x", c.args[0], c.args[1], data)
 			}
 		}

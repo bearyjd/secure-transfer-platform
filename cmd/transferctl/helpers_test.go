@@ -177,6 +177,18 @@ func (d deployment) aPackageOf(
 // aReceipt is a signed receipt of one of d's drops.
 func (d deployment) aReceipt(t testing.TB, collection, ingest string) []byte {
 	t.Helper()
+	id, purpose := devHighDrop, appliance.ReceiptSigningHigh
+	if collection == "LOW" {
+		id, purpose = devLowDrop, appliance.ReceiptSigningLow
+	}
+	return d.aReceiptSignedBy(t, collection, ingest, d.key(t, id, purpose))
+}
+
+// aReceiptSignedBy is the receipt of the drop of the collection, signed with
+// any key: one the drop does not use for receipts makes a receipt that no
+// record may take.
+func (d deployment) aReceiptSignedBy(t testing.TB, collection, ingest string, key crypto.SigningKey) []byte {
+	t.Helper()
 	digest := func(text string) crypto.Digest { return must(crypto.Sum([]byte(text)))(t) }
 	r := receipts.Receipt{
 		TransferID: receipts.ID(must(authorization.NewTransferID(time.Unix(at, 0), crypto.Random()))(t)),
@@ -184,16 +196,14 @@ func (d deployment) aReceipt(t testing.TB, collection, ingest string) []byte {
 		AuthorizationDigest: digest("authorization"), ManifestDigest: digest("manifest"),
 		CiphertextDigest: digest("ciphertext"), ReceivedAt: at, Outcome: receipts.Collected,
 	}
-	id, purpose := devHighDrop, appliance.ReceiptSigningHigh
 	if collection == "LOW" {
-		id, purpose = devLowDrop, appliance.ReceiptSigningLow
-		r.Receiver = id
+		r.Receiver = devLowDrop
 	}
 	if ingest == receipts.Promoted {
 		promotion := digest("promotion")
 		r.OriginalRoute, r.PromotionDigest = "LOW", &promotion
 	}
-	return must(receipts.SignReceipt(r, d.key(t, id, purpose)))(t)
+	return must(receipts.SignReceipt(r, key))(t)
 }
 
 // broken fails every read and write.

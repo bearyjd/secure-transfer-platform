@@ -212,7 +212,7 @@ func applianceRecord(id, role string, limit, issued uint64, own, trusted []publi
 	if err != nil {
 		return nil, fmt.Errorf("read back: %v", err) //nolint:errorlint // A fault, not a refusal.
 	}
-	if err := usableKeys(config); err != nil {
+	if err := errors.Join(onePurposePerKey(config), usableKeys(config)); err != nil {
 		return nil, fmt.Errorf("read back: %v", err) //nolint:errorlint // A fault, not a refusal.
 	}
 	return data, nil
