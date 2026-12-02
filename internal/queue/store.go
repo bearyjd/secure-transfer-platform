@@ -84,6 +84,10 @@ type store struct {
 	root    *os.Root
 	lock    *os.File
 	records map[string]record
+	// next is where the search for a free stored name starts, by the beginning
+	// and the ending of the name: what this run has used already is not looked
+	// at again.
+	next map[string]int
 	// before is told each operation that changes the disk (durable.go). Only a
 	// test sets it.
 	before func(operation string)
@@ -162,7 +166,7 @@ func openStore(path string, route authorization.Route, before func(string)) (_ *
 	if err != nil {
 		return nil, refuse(CodeStateUnavailable, "%w", err)
 	}
-	s := &store{path: path, root: root, before: before}
+	s := &store{path: path, root: root, before: before, next: map[string]int{}}
 	opened := false
 	defer func() {
 		// Also on a panic, which a test uses to stop a run.
@@ -250,7 +254,17 @@ func (s *store) makeDirectory(name string) error {
 }
 
 // write puts data under the name in dir: complete and durable, or not at all.
-func (s *store) write(dir, name string, data []byte) (err error) {
+func (s *store) write(dir, name string, data []byte) error {
+	if err := s.writeFile(dir, name, data); err != nil {
+		return err
+	}
+	return s.sync(dir)
+}
+
+// writeFile is write without the sync of the directory: the data is durable and
+// whole under the name, and the name is durable once the caller has synced dir.
+// A caller that writes many files syncs the directory once.
+func (s *store) writeFile(dir, name string, data []byte) (err error) {
 	temporary := dir + "/." + name + ".tmp"
 	if err := s.remove(temporary); err != nil {
 		return err
@@ -269,15 +283,23 @@ func (s *store) write(dir, name string, data []byte) (err error) {
 	if err := s.rename(temporary, dir+"/"+name); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
-	return s.sync(dir)
+	return nil
 }
 
 func (s *store) writeJSON(dir, name string, v any) error {
+	if err := s.writeJSONFile(dir, name, v); err != nil {
+		return err
+	}
+	return s.sync(dir)
+}
+
+// writeJSONFile is writeJSON without the sync of the directory.
+func (s *store) writeJSONFile(dir, name string, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", name, err)
 	}
-	return s.write(dir, name, data)
+	return s.writeFile(dir, name, data)
 }
 
 // drop removes a file durably.
@@ -322,6 +344,15 @@ func packagePath(id string) string { return packagesDir + "/" + id + ".pkg" }
 
 // quarantined records an entry as quarantined. It replaces no record.
 func (s *store) quarantined(stored string, name, code string) error {
+	if err := s.quarantinedFile(stored, name, code); err != nil {
+		return err
+	}
+	return s.sync(quarantineDir)
+}
+
+// quarantinedFile is quarantined without the sync of the directory, which the
+// caller owes before it relies on the record.
+func (s *store) quarantinedFile(stored string, name, code string) error {
 	there, err := s.lookup(quarantineDir + "/" + stored + ".json")
 	if err != nil {
 		return err
@@ -329,7 +360,7 @@ func (s *store) quarantined(stored string, name, code string) error {
 	if there != nil {
 		return fmt.Errorf("%q already has a quarantine record", stored)
 	}
-	return s.writeJSON(quarantineDir, stored+".json", verdict{Name: []byte(name), Code: code})
+	return s.writeJSONFile(quarantineDir, stored+".json", verdict{Name: []byte(name), Code: code})
 }
 
 // The endings of the stored names that this package chooses. The adapter's end
@@ -350,8 +381,9 @@ func (s *store) freeStored(name, suffix string) (string, error) {
 	if _, err := cds.ParsePackageName(name); err == nil {
 		start = name
 	}
+	key := start + "." + suffix
 next:
-	for n := 1; n <= maxStored; n++ {
+	for n := max(1, s.next[key]); n <= maxStored; n++ {
 		stored := fmt.Sprintf("%s.%d.%s", start, n, suffix)
 		for _, rel := range []string{
 			refusedDir + "/" + stored,
@@ -366,6 +398,9 @@ next:
 				continue next
 			}
 		}
+		// Nothing below n is looked at again, whether or not the caller goes
+		// on to use the name: a name left unused is of no consequence.
+		s.next[key] = n + 1
 		return stored, nil
 	}
 	return "", errors.New("no free name in the quarantine")

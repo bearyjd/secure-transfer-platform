@@ -69,11 +69,22 @@ func (r *run) receive() error {
 	return errors.Join(errs...)
 }
 
+// badNameBatch is how many entries with a name that is no package's are moved
+// between one set of syncs and the next. A batch that a kill cuts short leaves
+// at most this many names written down for moves that did not happen.
+const badNameBatch = 256
+
 // takeBadNames moves each entry whose name is not a package's to the
 // quarantine, having first written its name down. The adapter would move it
 // under a name that does not tell the old one, which a run killed then would
 // lose. (An entry that appears between this and the adapter's own listing is
 // still the adapter's to move.)
+//
+// The entries go in batches, so that a spool full of them costs a few durable
+// operations each and not several: in a batch every name is written down and
+// the names directory synced once, then every entry moves and the directories
+// are synced once, then every record is written and its directory synced once.
+// The order of the steps for one entry is what it always was.
 func (r *run) takeBadNames() error {
 	spool, err := os.OpenRoot(r.config.Spool + "/.")
 	if err != nil {
@@ -83,9 +94,7 @@ func (r *run) takeBadNames() error {
 	if err := errors.Join(listErr, spool.Close()); err != nil {
 		return err
 	}
-	type moved struct{ stored, name string }
-	var all []moved
-	var errs []error
+	var bad []string
 	for _, name := range names {
 		// What the adapter ignores (docs/ACCEPTANCE.md section 4.4).
 		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".tmp") {
@@ -94,38 +103,83 @@ func (r *run) takeBadNames() error {
 		if _, err := cds.ParsePackageName(name); err == nil {
 			continue
 		}
-		stored, err := r.moveBadName(name)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("quarantine %q: %w", name, err))
-			continue
-		}
-		all = append(all, moved{stored, name})
+		bad = append(bad, name)
 	}
-	if len(all) != 0 {
-		r.reach(PointTaken)
-	}
-	for _, m := range all {
-		errs = append(errs, r.recordQuarantined(m.stored, m.name, CodeBadName))
+	var errs []error
+	for len(bad) != 0 {
+		n := min(len(bad), badNameBatch)
+		errs = append(errs, r.moveBadNames(bad[:n]))
+		bad = bad[n:]
 	}
 	return errors.Join(errs...)
 }
 
-func (r *run) moveBadName(name string) (string, error) {
-	stored, err := r.store.freeStored(name, suffixRefused)
-	if err != nil {
-		return "", err
+// moved is an entry of the quarantine and the name it had.
+type moved struct{ stored, name string }
+
+// moveBadNames moves one batch of entries (see takeBadNames) and records them.
+func (r *run) moveBadNames(batch []string) error {
+	var errs []error
+	// Written down first, and durable before any entry moves.
+	var written []moved
+	for _, name := range batch {
+		stored, err := r.store.freeStored(name, suffixRefused)
+		if err == nil {
+			err = r.store.writeJSONFile(namesDir, stored+".json", intent{Name: []byte(name)})
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("quarantine %q: %w", name, err))
+			continue
+		}
+		written = append(written, moved{stored, name})
 	}
-	if err := r.store.writeJSON(namesDir, stored+".json", intent{Name: []byte(name)}); err != nil {
-		return "", err
+	if len(written) == 0 {
+		return errors.Join(errs...)
 	}
-	// The new name is free, and the lock keeps other runs out.
-	if err := r.store.takeIn(r.config.Spool+"/"+name, refusedDir+"/"+stored); err != nil {
-		return "", errors.Join(err, r.store.drop(namesDir, stored+".json"))
+	if err := r.store.sync(namesDir); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	var taken []moved
+	for _, m := range written {
+		// The new name is free, and the lock keeps other runs out.
+		if err := r.store.takeIn(r.config.Spool+"/"+m.name, refusedDir+"/"+m.stored); err != nil {
+			errs = append(errs, fmt.Errorf("quarantine %q: %w", m.name,
+				errors.Join(err, r.store.drop(namesDir, m.stored+".json"))))
+			continue
+		}
+		taken = append(taken, m)
+	}
+	if len(taken) == 0 {
+		return errors.Join(errs...)
 	}
 	if err := errors.Join(r.store.sync(refusedDir), r.store.syncSpool(r.config.Spool)); err != nil {
-		return "", err
+		return errors.Join(append(errs, err)...)
 	}
-	return stored, nil
+	r.reach(PointTaken)
+	// Recorded, durably, and only then is what was written down removed.
+	var recorded []moved
+	for _, m := range taken {
+		if err := r.store.quarantinedFile(m.stored, m.name, CodeBadName); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		recorded = append(recorded, m)
+	}
+	if len(recorded) == 0 {
+		return errors.Join(errs...)
+	}
+	if err := r.store.sync(quarantineDir); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	for _, m := range recorded {
+		errs = append(errs, r.store.remove(namesDir+"/"+m.stored+".json"))
+	}
+	errs = append(errs, r.store.sync(namesDir))
+	for _, m := range recorded {
+		r.report.Quarantined = append(r.report.Quarantined, Quarantined{Name: m.name, Code: CodeBadName})
+		r.reach(PointQuarantined)
+	}
+	return errors.Join(errs...)
 }
 
 // recordQuarantined records an entry that lies in the quarantine under its
