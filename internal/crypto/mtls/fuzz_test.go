@@ -2,16 +2,21 @@ package mtls
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
+	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -195,5 +200,109 @@ func FuzzNewServer(f *testing.F) {
 			}
 		}
 		mustBeAnAuthority(t, ca)
+	})
+}
+
+// FuzzClientDo sends requests that no connection can carry, so that only the
+// client's own refusals are judged: an answer never comes, and a request the
+// client refuses with ErrRequest opens no connection.
+func FuzzClientDo(f *testing.F) {
+	p := newPKI(f)
+	f.Add("GET", "/v1/receipts", "", "", testAuthority, true)
+	f.Add("CONNECT", "/", "", "", testAuthority, true)
+	f.Add("connect", "/", "", "", testAuthority, true)
+	f.Add("GET", "/v1/%zz", "", "", testAuthority, true)
+	f.Add("GET", "/", "Upgrade", "websocket", testAuthority, true)
+	f.Add("GET", "/", "Connection", "keep-alive, Upgrade", testAuthority, true)
+	f.Add("GET", "/", "content-length", "3", testAuthority, true)
+	f.Add("GET", "/", "X-Other", "v", "other.invalid:1", true)
+	f.Add("POST", "/", "", "", testAuthority, false)
+	f.Fuzz(func(t *testing.T, method, target, field, value, host string, withBody bool) {
+		c, err := NewClient(testURL, HighDropName, p.clientFiles())
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		var dials int
+		c.dial = func(context.Context, string, string) (net.Conn, error) {
+			dials++
+			return nil, errors.New("synthetic: no connection")
+		}
+		var body io.Reader
+		if withBody {
+			body = strings.NewReader("synthetic body")
+		}
+		request, err := http.NewRequestWithContext(t.Context(), method, testURL+target, body)
+		if err != nil {
+			return
+		}
+		request.URL.Host = host
+		if field != "" {
+			request.Header[field] = []string{value}
+		}
+		response, err := c.Do(request)
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		if response != nil || err == nil {
+			t.Fatalf("an answer %v, error %v, from a connection that cannot be made", response, err)
+		}
+		if errors.Is(err, ErrRequest) && dials != 0 {
+			t.Fatalf("refused with %v but %d connections were opened", err, dials)
+		}
+	})
+}
+
+// FuzzRole gives Role requests that no Server of this package saw, with a
+// context value that holds a name under a key of the caller's own.
+func FuzzRole(f *testing.F) {
+	f.Add("gateway", "GET", "/")
+	f.Add("", "POST", "/v1/receipts")
+	f.Fuzz(func(t *testing.T, name, method, target string) {
+		request, err := http.NewRequestWithContext(t.Context(), method, testURL+target, nil)
+		if err != nil {
+			return
+		}
+		request = request.WithContext(context.WithValue(request.Context(), otherKey("role"), name))
+		if got, ok := Role(request); ok || got != "" {
+			t.Fatalf("Role of a request no Server saw: %q, %t", got, ok)
+		}
+	})
+}
+
+// FuzzRecordConnWrite checks that a write that begins with anything but a TLS
+// record type is refused before any byte reaches the connection.
+func FuzzRecordConnWrite(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+	f.Add([]byte{firstRecordType, 3, 3, 0, 0})
+	f.Add([]byte{lastRecordType + 1})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		client, server := net.Pipe()
+		defer func() { _ = client.Close() }()
+		defer func() { _ = server.Close() }()
+		got := make(chan []byte, 1)
+		go func() {
+			data, _ := io.ReadAll(client)
+			got <- data
+		}()
+		n, err := recordConn{server}.Write(b)
+		plain := len(b) > 0 && (b[0] < firstRecordType || b[0] > lastRecordType)
+		if plain {
+			if !errors.Is(err, errPlaintext) || n != 0 {
+				t.Fatalf("wrote %d bytes of plaintext %q, error %v", n, b, err)
+			}
+			_ = server.Close()
+			if data := <-got; len(data) != 0 {
+				t.Fatalf("the peer received %q", data)
+			}
+			return
+		}
+		if err != nil || n != len(b) {
+			t.Fatalf("a record of %d bytes: wrote %d, error %v", len(b), n, err)
+		}
+		_ = server.Close()
+		if data := <-got; !bytes.Equal(data, b) {
+			t.Fatalf("the peer received %q, want %q", data, b)
+		}
 	})
 }

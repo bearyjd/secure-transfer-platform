@@ -636,3 +636,50 @@ type writerConn struct {
 }
 
 func (c writerConn) Write(b []byte) (int, error) { return c.w.Write(b) }
+
+// failsToClose is a listener whose Close reports a failure after it has
+// stopped accepting.
+type failsToClose struct {
+	*memory
+	accepting chan struct{}
+	once      *sync.Once
+}
+
+func (l failsToClose) Accept() (net.Conn, error) {
+	l.once.Do(func() { close(l.accepting) })
+	return l.memory.Accept()
+}
+
+var errCloseFailed = errors.New("synthetic: the listener did not close")
+
+func (l failsToClose) Close() error { return errors.Join(l.memory.Close(), errCloseFailed) }
+
+// A listener that cannot be closed makes Serve report it, once the context ends.
+func TestServeReportsAShutdownThatFails(t *testing.T) {
+	p := newPKI(t)
+	s, err := NewServer(HighDropName, p.serverFiles())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	l := failsToClose{newMemory(), make(chan struct{}), new(sync.Once)}
+	go func() { done <- s.Serve(ctx, l, http.NotFoundHandler()) }()
+	<-l.accepting // net/http closes only the listeners it has begun to serve
+	cancel()
+	if err := <-done; !errors.Is(err, errCloseFailed) {
+		t.Fatalf("Serve returned %v, want the listener's failure", err)
+	}
+}
+
+// A name that is no drop's is named by no certificate.
+func TestNoCertificateNamesADropThatIsNoDrop(t *testing.T) {
+	p := newPKI(t)
+	leaf, err := loadCertificate(p.server.cert)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if DropName("other-drop.synthetic.invalid").namedBy(leaf) || DropName("").namedBy(leaf) {
+		t.Error("a certificate names a name that is no drop's")
+	}
+}
