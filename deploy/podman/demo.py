@@ -336,6 +336,16 @@ class Demo:
     def control_status(self, want):
         self.operator("control", "status", want=want)
 
+    def control_takes_receipts(self, accepted):
+        """CONTROL asks HIGH-DROP for its receipts, and then takes what that left
+        in its inbox into its state. `status` shows nothing of a receipt before
+        the second (docs/requests/F1.md). `accepted` is what sync takes, by its
+        positions in the answer; import's positions are those of the inbox's
+        entries, and one sync wrote one entry."""
+        self.service("control-sync", want={"accepted": accepted, "refused": []})
+        self.operator("control", "import", want={
+            "accepted": [{**one, "position": 0} for one in accepted], "refused": [], "ignored": 0})
+
     def issue(self, route, name, status=ACCEPTED, want=None):
         provenance = route.lower() if route in ROUTES else "high"
         return self.operator("control", "issue", "--route", route, "--valid-for", VALIDITY,
@@ -568,7 +578,7 @@ class Demo:
         self.step(15, "Verify receipts in CONTROL")
         accepted = [{"position": i, "transfer_id": t.id, "collection": HIGH, "outcome": "COLLECTED"}
                     for i, t in enumerate((sent[HIGH], sent[LOW]))]
-        self.service("control-sync", want={"accepted": accepted, "refused": []})
+        self.control_takes_receipts(accepted)
 
         self.step(16, "Display successful final reconciliation")
         self.control_status(control_transfers(both, both))
@@ -584,7 +594,7 @@ class Demo:
         misplaced = self.wrong_route(sent[LOW], low_served, high_served)
 
         self.note("Final state: HIGH-DROP has nothing new for CONTROL; only the two good transfers are reconciled.")
-        self.service("control-sync", want={"accepted": [], "refused": []})
+        self.control_takes_receipts([])
         self.control_status(control_transfers([*both, spare, *misplaced], both))
 
         for side in definition.SIDES:
