@@ -90,7 +90,7 @@ new privileges, no published port, and as one unprivileged user.
 | `control issue` | none | `config/control-issue` ro, `data/control-state`, `data/control-exchange` |
 | `control label` | none | `config/control` ro, `data/control-state` ro, `data/control-exchange` |
 | `control status` | none | `config/control` ro, `data/control-state` ro |
-| `control import` | none | `config/control` ro, `data/control-state`, `data/control-inbox` ro |
+| `control import` | none | `config/control` ro, `data/control-state`, `data/control-inbox` ro; memory limit 1 GiB, no swap |
 | `control-sync` | high | `config/control-sync` ro, `data/control-state` ro, `data/control-inbox` over `/state/receipts` |
 | `gateway-high` | high | `config/gateway-high` ro, `data/high-side` |
 | `gateway-low` | low | `config/gateway-low` ro, `data/low-side` |

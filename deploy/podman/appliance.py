@@ -47,6 +47,9 @@ DEFAULT_LIMIT = 1048576
 # clapet's flow policy (clapet/policy/example.toml) takes no more than this.
 CLAPET_LIMIT = 67108864
 
+# The memory of `control import` (provisional, docs/requests/T-120.md).
+IMPORT_MEMORY = "1g"
+
 IMAGES = ("control", "source", "gateway", "receiver", "promotion", "transferctl", "clapet")
 DEMO_IMAGES = ("demotool",)
 
@@ -195,6 +198,7 @@ class Spec:
     mounts: tuple
     network: str = ""    # "" is no network; otherwise a side
     serves: bool = False  # it takes the drop's address of its network
+    memory: str = ""      # "" is no limit; otherwise a limit with no swap
 
 
 def safe_path(path):
@@ -301,7 +305,10 @@ def operator(program, arguments):
             # What sync wrote, which import reads and never changes.
             fixed += ("--inbox", "/inbox")
             mounts.append(Mount("data/control-inbox", "/inbox", read_only=True))
-        return Spec("control", (command, *fixed, *rest), (config_mount(role), *mounts))
+        # What import reads is written by the networked container, so it has a
+        # last bound on its memory, whatever the program does with a file.
+        memory = IMPORT_MEMORY if command == "import" else ""
+        return Spec("control", (command, *fixed, *rest), (config_mount(role), *mounts), memory=memory)
     if program == "source":
         if command not in ("send", "retry", "status"):
             raise Refused("source takes send, retry or status")
@@ -339,6 +346,8 @@ def podman_argv(appliance, spec, name, replace=False):
     ]
     if replace:
         argv.append("--replace")
+    if spec.memory:
+        argv += [f"--memory={spec.memory}", f"--memory-swap={spec.memory}"]
     if not spec.network:
         argv.append("--network=none")
     else:
