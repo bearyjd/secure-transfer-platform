@@ -41,17 +41,23 @@ GIVEN = {
     "promotion": ("promotion", "high", {"/config": ("config/promotion", False),
                                         "/outbox": ("data/drop-low/outbox", False),
                                         "/data": ("data/promotion", True)}),
+    # The networked CONTROL container reads the state and writes only the inbox
+    # (docs/requests/F1.md).
     "control-sync": ("control", "high", {"/config": ("config/control-sync", False),
-                                         "/state": ("data/control-state", True)}),
+                                         "/state": ("data/control-state", False),
+                                         "/state/receipts": ("data/control-inbox", True)}),
 }
 CONTROL_STATE = {"/state": ("data/control-state", True)}
+CONTROL_STATE_READ = {"/state": ("data/control-state", False)}
 EXCHANGE = {"/exchange": ("data/control-exchange", True)}
 SOURCE_DATA = {"/state": ("data/source-state", True), "/spool": ("data/cds-ingress", True)}
 INBOX = {"/inbox": ("data/source-inbox", False)}
 OPERATORS = {
     "control issue": ("control", "", {"/config": ("config/control-issue", False), **CONTROL_STATE, **EXCHANGE}),
-    "control label": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE, **EXCHANGE}),
-    "control status": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE}),
+    "control label": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE_READ, **EXCHANGE}),
+    "control status": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE_READ}),
+    "control import": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE,
+                                       "/inbox": ("data/control-inbox", False)}),
     "source send": ("source", "", {"/config": ("config/source-send", False), **SOURCE_DATA, **INBOX,
                                    "/ingest": ("data/ingest", False)}),
     "source retry": ("source", "", {"/config": ("config/source-retry", False), **SOURCE_DATA, **INBOX}),
@@ -100,6 +106,7 @@ SEEN = {
     "control issue": {"appliance": CONTROL_RECORD, "signing.seed": CONTROL_SEED},
     "control label": {"appliance": CONTROL_RECORD},
     "control status": {"appliance": CONTROL_RECORD},
+    "control import": {"appliance": CONTROL_RECORD},
     "source send": {"appliance": SOURCE_RECORD, "signing.seed": SOURCE_SEED, "source-policy.json": SOURCE_POLICY},
     "source retry": {"appliance": SOURCE_RECORD, "source-policy.json": SOURCE_POLICY},
     "source status": {"appliance": SOURCE_RECORD},
@@ -252,6 +259,9 @@ class ContainerTests(unittest.TestCase):
         self.assertNotIn("--policy", definition.operator("source", ["status"]).args)
         self.assertIn("--signing-key", definition.operator("control", ["issue"]).args)
         self.assertNotIn("--signing-key", definition.operator("control", ["status"]).args)
+        imported = definition.operator("control", ["import"]).args
+        self.assertEqual(imported, ("import", "--appliance", "/config/appliance", "--state", "/state",
+                                    "--inbox", "/inbox"))
         for program, arguments in (("control", []), ("control", ["sync"]), ("control", ["--state"]),
                                    ("source", ["serve"]), ("source", []), ("transferctl", ["dev"]),
                                    ("gateway", ["run-once"])):
@@ -265,6 +275,88 @@ class ContainerTests(unittest.TestCase):
         del self.appliance.images["clapet"]
         with self.assertRaises(definition.Refused):
             definition.podman_argv(self.appliance, spec, "clapet")
+
+
+def writable(spec):
+    """The directories of the appliance that a container can write, by the path
+    it has them at."""
+    return {m.target: m.source for m in spec.mounts if not m.read_only}
+
+
+def in_state(source):
+    return source == "data/control-state" or source.startswith("data/control-state/")
+
+
+class SeparationTests(unittest.TestCase):
+    """What the networked CONTROL container can change, and what only an offline
+    command can (docs/requests/F1.md, provisional)."""
+
+    def setUp(self):
+        self.appliance = an_appliance()
+
+    def containers(self):
+        for name in definition.SERVICES:
+            yield name, definition.service(self.appliance, name)
+        for name in OPERATORS:
+            program, command = name.split()
+            yield name, definition.operator(program, [command])
+
+    def test_sync_writes_only_its_inbox(self):
+        spec = definition.service(self.appliance, "control-sync")
+        self.assertEqual(writable(spec), {"/state/receipts": "data/control-inbox"})
+        for command in ("issue", "label", "status"):
+            for mount in definition.operator("control", [command]).mounts:
+                self.assertFalse(mount.source.startswith("data/control-inbox"), command)
+
+    def test_only_issue_and_import_write_the_state_that_status_reads(self):
+        writers = {name for name, spec in self.containers()
+                   if any(in_state(source) for source in writable(spec).values())}
+        self.assertEqual(writers, {"control issue", "control import"})
+
+    def test_nothing_with_a_network_writes_the_state_that_status_reads(self):
+        for name, spec in self.containers():
+            if spec.network:
+                with self.subTest(name):
+                    self.assertFalse([s for s in writable(spec).values() if in_state(s)])
+
+    def test_only_sync_writes_the_inbox(self):
+        for name, spec in self.containers():
+            mounts = [m for m in spec.mounts if m.source == "data/control-inbox"]
+            with self.subTest(name):
+                self.assertEqual(
+                    [m.read_only for m in mounts],
+                    {"control-sync": [False], "control import": [True]}.get(name, []))
+
+    def test_import_is_given_no_signing_key_and_no_network(self):
+        spec = definition.operator("control", ["import"])
+        self.assertEqual(spec.network, "")
+        self.assertNotIn("--signing-key", spec.args)
+        self.assertEqual({m.source for m in spec.mounts},
+                         {"config/control", "data/control-state", "data/control-inbox"})
+        self.assertNotIn("signing.seed", definition.CONFIG["control"])
+
+    def test_a_mount_inside_another_follows_it_and_has_a_place_to_be(self):
+        """The inbox is the receipts directory of a read-only state. Podman can
+        make no directory in a read-only mount, so the place is made by init."""
+        for name, spec in self.containers():
+            for i, inner in enumerate(spec.mounts):
+                for j, outer in enumerate(spec.mounts):
+                    inside = inner.target.startswith(outer.target.rstrip("/") + "/")
+                    if i == j or not inside:
+                        continue
+                    with self.subTest(name, inner=inner.target):
+                        self.assertLess(j, i)
+                        place = outer.source + inner.target.removeprefix(outer.target.rstrip("/"))
+                        self.assertIn(place.removeprefix("data/"), definition.DATA)
+
+    def test_init_makes_the_directories_of_the_split(self):
+        for name in ("control-inbox", "control-state/issued", "control-state/receipts"):
+            self.assertIn(name, definition.DATA)
+        # A directory comes after the one it is in.
+        for name in definition.DATA:
+            parent = str(pathlib.PurePosixPath(name).parent)
+            if parent != ".":
+                self.assertLess(definition.DATA.index(parent), definition.DATA.index(name), name)
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -474,6 +566,27 @@ class DemonstrationFilesTests(unittest.TestCase):
         self.demo.container = container
         self.demo.receipt(b"synthetic", t, "HIGH", "r", "DIRECT")
         self.assertEqual(seen(self.specs[0].mounts), {"/config/appliance": CONTROL_RECORD})
+
+    def test_receipts_are_imported_after_sync_takes_them(self):
+        """What sync leaves in its inbox is not CONTROL's until import has taken
+        it: status shows nothing before that (docs/requests/F1.md)."""
+        calls = []
+        self.demo.service = lambda name, status=demo.ACCEPTED, want=None: calls.append(("service", name, want))
+        self.demo.operator = lambda program, *args, status=demo.ACCEPTED, want=None: calls.append(
+            (program, args, want))
+        takes = [{"transfer_id": f"id-{i}", "collection": "HIGH", "outcome": "COLLECTED"} for i in range(2)]
+        self.demo.control_takes_receipts([{"position": i, **t} for i, t in enumerate(takes)])
+        self.assertEqual(calls, [
+            ("service", "control-sync",
+             {"accepted": [{"position": 0, **takes[0]}, {"position": 1, **takes[1]}], "refused": []}),
+            ("control", ("import",),
+             {"accepted": [{"position": 0, **takes[0]}, {"position": 0, **takes[1]}], "refused": [],
+              "ignored": 0})])
+        calls.clear()
+        self.demo.control_takes_receipts([])
+        self.assertEqual(calls, [
+            ("service", "control-sync", {"accepted": [], "refused": []}),
+            ("control", ("import",), {"accepted": [], "refused": [], "ignored": 0})])
 
     def test_authorization_verification_and_provenance(self):
         class Stop(Exception):
