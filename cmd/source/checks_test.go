@@ -508,10 +508,11 @@ func TestStateApartFromWhatLeadsNowhere(t *testing.T) {
 	rejected := b.flow(lowRoute, "rejected")
 	check(t, os.Remove(rejected))
 	check(t, os.WriteFile(rejected, nil, 0o600))
+	b.refused(b.args(commandSend, p), "FLOW_UNAVAILABLE")
+	check(t, os.Remove(sent))
 	b.accepted(b.args(commandSend, p))
 	// So do a loop of links and a link that goes through a file. The status of a
 	// HIGH transfer looks into neither of these two.
-	check(t, os.Remove(sent))
 	check(t, os.Symlink("sent", sent))
 	check(t, os.Remove(rejected))
 	check(t, os.Symlink(b.write("file", nil)+"/below", rejected))
