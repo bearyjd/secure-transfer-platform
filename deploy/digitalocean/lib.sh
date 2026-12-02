@@ -19,6 +19,11 @@ RUNS=${STP_VTEST_RUNS:-$DO_DIR/.runs}
 ACCOUNT_CHECK=${STP_VTEST_ACCOUNT_CHECK:-$DO_DIR/account.py}
 # Looks for what is left of a destroyed run. Likewise replaced by the tests.
 LEFTOVERS=${STP_VTEST_LEFTOVERS:-$DO_DIR/leftovers.py}
+# Lists the account before a run and after it. Likewise replaced by the tests.
+INVENTORY=${STP_VTEST_INVENTORY:-$DO_DIR/inventory.py}
+# A token that starts like this is one the tests made up. Any other is real, and
+# then no STP_VTEST_* variable may be set: a live run uses the real thing only.
+TEST_TOKEN_PREFIX=fake-token-for-offline-tests-
 
 # shellcheck source=infrastructure/tofu-image.env
 . "$INFRA/tofu-image.env"
@@ -45,6 +50,15 @@ IMAGE=
 # the account's VPC id and the run's expiry.
 AFTER_DOWN=
 REGION=nyc3
+# The id of the region's default VPC, which the owner states. A token that sees
+# another one, or none, is not the team this run is for.
+EXPECTED_VPC=
+# How many droplets the account may hold before the run: none in a dedicated team.
+EXPECTED_DROPLETS=0
+# Set by a script that deploys the committed tree: it prints the commit first.
+PRINT_COMMIT=0
+# One more line for the plan printed before anything is asked of the owner.
+PLAN_EXTRA=
 RUN_ID=
 # Set once this process has made the run's directory. Only then may its exit
 # destroy the run: a directory it found there is another's.
@@ -100,6 +114,9 @@ parse_args() {
 			--environment) ENVIRONMENT=$2 ;;
 			--region) REGION=$2 ;;
 			--run) RUN_ID=$2 ;;
+			--expected-default-vpc) EXPECTED_VPC=$2 ;;
+			--expected-droplets) EXPECTED_DROPLETS=$2 ;;
+			--runs-dir) RUNS=$2 ;;
 			*) die "unknown argument $flag" ;;
 			esac
 			shift
@@ -116,11 +133,30 @@ require_tools() {
 	done
 }
 
+# Whether there is a token that is not one of the tests'.
+token_is_real() {
+	[ -n "${DIGITALOCEAN_TOKEN:-}" ] && [[ $DIGITALOCEAN_TOKEN != "$TEST_TOKEN_PREFIX"* ]]
+}
+
+# With a real token, every STP_VTEST_* variable replaces something a live run
+# must use as it is: the account check, the runs directory, the suite, the
+# deadlines. Only the names are shown.
+refuse_test_hooks() {
+	local name found=0
+	token_is_real || return 0
+	while read -r name; do
+		err "refusing: $name is set, and the token is a real one: a live run uses the real thing only. Unset it"
+		found=1
+	done < <(compgen -v STP_VTEST_ || true)
+	[ "$found" -eq 0 ] || exit 2
+}
+
 require_token() {
 	[ -n "${DIGITALOCEAN_TOKEN:-}" ] ||
 		die "refusing: DIGITALOCEAN_TOKEN is not set in the environment"
 	[[ $DIGITALOCEAN_TOKEN =~ ^[[:graph:]]+$ ]] ||
 		die "refusing: DIGITALOCEAN_TOKEN contains spaces or control characters"
+	refuse_test_hooks
 	export DIGITALOCEAN_TOKEN
 }
 
@@ -138,6 +174,32 @@ check_runs_dir() {
 	# The path goes into ssh options and a volume mount, so keep it plain.
 	[[ $RUNS =~ ^/[A-Za-z0-9._/@+=-]*$ ]] ||
 		die "refusing: the run directory path must be absolute and without spaces, colons, quotes or %"
+	# What holds a run's state is also what tells how to destroy it. It must not be
+	# in a checkout, where git clean or a fresh clone removes it, nor, for a live
+	# run, where the system cleans up by itself.
+	local path anchor dir
+	path=$(realpath -m -- "$RUNS") || die "refusing: cannot resolve the run directory"
+	anchor=$path
+	while [ "$anchor" != / ]; do
+		[ ! -e "$anchor/.git" ] ||
+			die "refusing: the run directory is inside a git checkout ($anchor), where git clean removes it. Give --runs-dir DIR, outside every checkout"
+		anchor=$(dirname -- "$anchor")
+	done
+	case $path/ in
+	"$(realpath -- "$REPO")"/*)
+		die "refusing: the run directory is inside this checkout, where git clean removes it. Give --runs-dir DIR, outside every checkout"
+		;;
+	esac
+	if token_is_real; then
+		for dir in /tmp /var/tmp /dev/shm /run "${TMPDIR:-}" "${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"; do
+			[ -n "$dir" ] || continue
+			case $path/ in
+			"$(realpath -m -- "$dir")"/*)
+				die "refusing: the run directory is under $dir, which may be cleaned by the system. Give --runs-dir DIR, somewhere that lasts"
+				;;
+			esac
+		done
+	fi
 }
 
 # Sets TTL_SECONDS from TTL ("90m", "2h"), or 0 if it is not of that form.
@@ -177,10 +239,32 @@ print_cost() {
 	}'
 }
 
+# What the owner is about to confirm, besides the cost.
+print_plan() {
+	log "environment $ENVIRONMENT, region $REGION, run directory $RUNS"
+	[ -z "$EXPECTED_VPC" ] || log "expected default VPC: $EXPECTED_VPC"
+	if [ "$PRINT_COMMIT" -eq 1 ]; then
+		log "commit that will be deployed: $(git -C "$REPO" rev-parse --verify HEAD 2>/dev/null || echo unknown)"
+		if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
+			log "note: the working tree has uncommitted changes; only the commit is copied"
+		fi
+	fi
+	[ -z "$PLAN_EXTRA" ] || log "$PLAN_EXTRA"
+}
+
+check_expected_vpc() {
+	[ -n "$EXPECTED_VPC" ] ||
+		die "refusing: --expected-default-vpc is required: the id of the default VPC of the dedicated team's region"
+	[[ $EXPECTED_VPC =~ ^[A-Za-z0-9-]{1,64}$ ]] ||
+		die "refusing: --expected-default-vpc must be 1 to 64 letters, digits and dashes"
+	[[ $EXPECTED_DROPLETS =~ ^[0-9]{1,4}$ ]] || die "refusing: --expected-droplets must be a whole number"
+}
+
 # Every refusal for creating an environment. The cost is printed before any.
 check_create() {
 	read_ttl
 	print_cost
+	print_plan
 	[ -n "$TTL" ] || die "refusing: --ttl is required, for example --ttl 2h"
 	[ "$TTL_SECONDS" -gt 0 ] || die "refusing: --ttl must be a whole number followed by m or h"
 	[ "$TTL_SECONDS" -ge "$MIN_TTL_SECONDS" ] ||
@@ -193,6 +277,7 @@ check_create() {
 	check_environment
 	[[ $REGION =~ ^[a-z]{3}[0-9]$ ]] || die "refusing: --region must be a region slug such as nyc3"
 	check_runs_dir
+	check_expected_vpc
 	require_tools "$ENGINE" ssh ssh-keygen git python3 awk setsid
 }
 
@@ -231,11 +316,16 @@ tofu_logged() { # DIR ARGS...
 	return "$status"
 }
 
+# A Python program that only asks, its output kept in the run's log.
+python_logged() { # PROGRAM ARGS...
+	local status=0
+	"${DETACH[@]}" python3 -I -B "$@" 2>&1 | keep || status=${PIPESTATUS[0]}
+	return "$status"
+}
+
 # account.py, for a run that exists.
 account_check() { # ARGS...
-	local status=0
-	"${DETACH[@]}" python3 -I -B "$ACCOUNT_CHECK" "$@" 2>&1 | keep || status=${PIPESTATUS[0]}
-	return "$status"
+	python_logged "$ACCOUNT_CHECK" "$@"
 }
 
 # Create the run directory: the definition as it is now, fresh keys, values.
@@ -295,7 +385,43 @@ record_account() {
 		err "could not note which account this run is for; nothing was created"
 		return 1
 	fi
+	if [ "$vpc" != "$EXPECTED_VPC" ]; then
+		err "the token shows the default VPC $vpc in $REGION, not the expected $EXPECTED_VPC: it may be another team's"
+		err "the account is not the expected one; nothing was created"
+		return 1
+	fi
 	printf '%s\n' "$vpc" >"$dir/account-vpc"
+}
+
+# Before anything is created: list the account, and refuse unless it is what a
+# run expects. The record stays beside the run's log, because the run's own
+# directory is removed once it is destroyed.
+inventory_before() {
+	local dir=$RUNS/$RUN_ID expires
+	expires=$(sed -n 's/^expires_at=//p' "$dir/meta")
+	python_logged "$INVENTORY" before --environment "$ENVIRONMENT" --run "$RUN_ID" \
+		--expires-at "$expires" --region "$REGION" --expected-default-vpc "$EXPECTED_VPC" \
+		--expected-droplets "$EXPECTED_DROPLETS" --out "$RUNS/$RUN_ID.before.json" && return 0
+	err "the account is not what a run expects; nothing was created"
+	return 1
+}
+
+# After a destroy: list the account again and compare it with the record from
+# before. Never repairs anything. A run without a record from before is not
+# compared.
+inventory_after() { # RUN_ID [tolerate-run-tags]
+	local before=$RUNS/$1.before.json args
+	if [ ! -s "$before" ]; then
+		log "run $1: there is no inventory from before it, so the account was not compared"
+		return 0
+	fi
+	args=(after --before "$before" --out "$RUNS/$1.after.json")
+	[ -z "${2:-}" ] || args+=(--tolerate-run-tags)
+	python_logged "$INVENTORY" "${args[@]}" && return 0
+	err "ACCOUNT CHANGED, or it could not be compared, after run $1; nothing was changed by this check and nothing will be fixed automatically"
+	err "list the account: python3 -I deploy/digitalocean/inventory.py list --environment $ENVIRONMENT"
+	err "before: $before; after: $RUNS/$1.after.json"
+	return 1
 }
 
 # Host keys are known in advance, so known_hosts is written, never learned.
@@ -373,6 +499,7 @@ do_up() {
 	local dir=$RUNS/$RUN_ID
 	prepare_run
 	record_account
+	inventory_before || exit 2
 	tofu_logged "$dir/tofu" init -input=false -lockfile=readonly
 	: >"$dir/apply-started" # from here on, only a destroy may remove the run
 	# Never cut an apply short: it must finish to record what it made. A signal
@@ -412,6 +539,10 @@ do_down() { # RUN_ID
 		return 1
 	fi
 	RUN_LOG=$RUNS/$1.log
+	# Messages about the account name the run's environment, not a default.
+	local made
+	made=$(sed -n 's/^environment=//p' "$dir/meta" 2>/dev/null) || made=
+	[[ $made =~ ^[a-z][a-z0-9-]{1,22}[a-z0-9]$ ]] && ENVIRONMENT=$made
 	if [ -e "$dir/apply-started" ]; then
 		if [ ! -s "$dir/account-vpc" ]; then
 			err "run $1 has no record of its account, so a destroy cannot be trusted"
@@ -484,7 +615,7 @@ finish_run() {
 		exit 0
 	fi
 	if [ "$OWNS_RUN" -eq 1 ] && [ -d "$RUNS/$RUN_ID" ]; then
-		local applied=0 vpc='' expires=''
+		local applied=0 vpc='' expires='' tolerate
 		# Read now: the destroy removes the run's directory.
 		if [ -e "$RUNS/$RUN_ID/apply-started" ]; then
 			applied=1
@@ -495,8 +626,16 @@ finish_run() {
 		if ! do_down "$RUN_ID"; then
 			teardown_failed "$RUN_ID"
 			[ "$status" -ne 0 ] || status=1
-		elif [ -n "$AFTER_DOWN" ] && [ "$applied" -eq 1 ] && ! "$AFTER_DOWN" "$vpc" "$expires"; then
-			[ "$status" -ne 0 ] || status=1
+		else
+			if [ -n "$AFTER_DOWN" ] && [ "$applied" -eq 1 ] && ! "$AFTER_DOWN" "$vpc" "$expires"; then
+				[ "$status" -ne 0 ] || status=1
+			fi
+			# Nothing sweeps the run's own tags unless AFTER_DOWN does.
+			if [ "$applied" -eq 1 ]; then
+				tolerate=tolerate
+				[ -z "$AFTER_DOWN" ] || tolerate=
+				inventory_after "$RUN_ID" "$tolerate" || { [ "$status" -ne 0 ] || status=1; }
+			fi
 		fi
 	fi
 	exit "$status"

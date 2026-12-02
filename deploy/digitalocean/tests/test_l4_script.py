@@ -320,7 +320,7 @@ class Deadline(L4Case):
     def test_a_hung_suite_is_stopped_and_the_run_destroyed(self):
         done = self.l4(STUB_SUITE_HANG="1", STP_VTEST_L4_DEADLINE="2")
         self.assertEqual(done.returncode, 124, done.stdout + done.stderr)
-        self.assertIn("deadline", done.stderr)
+        self.assertIn("DEADLINE", done.stderr)
         self.assertEqual(self.steps(), FULL)
         self.assertEqual(self.programs(), ["suite", "leftovers"])
         self.assertEqual(self.calls()[-1]["program"], "inventory")
