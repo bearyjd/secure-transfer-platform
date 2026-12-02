@@ -335,6 +335,25 @@ class SeparationTests(unittest.TestCase):
                          {"config/control", "data/control-state", "data/control-inbox"})
         self.assertNotIn("signing.seed", definition.CONFIG["control"])
 
+    def test_import_is_given_a_memory_limit_without_swap(self):
+        """What it reads is written by the networked container. The program
+        bounds what an entry costs; this is the last bound if it is wrong
+        (docs/requests/T-120.md, provisional)."""
+        spec = definition.operator("control", ["import"])
+        argv = definition.podman_argv(self.appliance, spec, "control import")
+        self.assertIn("--memory=1g", argv)
+        self.assertIn("--memory-swap=1g", argv)
+        # The limit is in the options, not in the arguments of the program.
+        self.assertLess(argv.index("--memory=1g"), argv.index(IMAGE_IDS[spec.image]))
+
+    def test_a_container_with_no_memory_limit_is_given_none_by_accident(self):
+        for name, spec in self.containers():
+            if name == "control import":
+                continue
+            with self.subTest(name):
+                argv = definition.podman_argv(self.appliance, spec, name)
+                self.assertEqual([w for w in argv if w.startswith("--memory")], [])
+
     def test_a_mount_inside_another_follows_it_and_has_a_place_to_be(self):
         """The inbox is the receipts directory of a read-only state. Podman can
         make no directory in a read-only mount, so the place is made by init."""
