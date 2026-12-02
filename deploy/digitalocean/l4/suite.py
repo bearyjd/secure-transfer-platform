@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Deploy the platform on a run's three hosts and run the L4 probes there.
 
-    suite.py RUN_DIR REPOSITORY
+    suite.py RUN_DIR REPOSITORY COMMIT
 
-Started by l4.sh, which creates the run and destroys it. From the machine it
-runs on, it reaches the hosts by SSH only.
+Started by l4.sh, which creates the run and destroys it. COMMIT is the full id
+that l4.sh printed before it asked for confirmation: exactly that commit is
+deployed, and nothing is if the repository's HEAD is another by then. From the
+machine it runs on, it reaches the hosts by SSH only.
 
     bench      CONTROL, SOURCE, clapet and both gateways; builds the images
     high-drop  HIGH-DROP
@@ -278,8 +280,16 @@ def one_line(output, what):
 # ------------------------------------------------------------------- suite
 
 
+COMMIT_ID = re.compile(r"[0-9a-f]{40}")
+
+
 class Suite:
-    def __init__(self, hosts, repo, say=print):
+    def __init__(self, hosts, repo, say=print, *, commit):
+        # The commit the owner confirmed: nothing else is deployed, and nothing is
+        # deployed if the repository's HEAD is anything else by then.
+        if not isinstance(commit, str) or not COMMIT_ID.fullmatch(commit):
+            raise Failed("the commit to deploy is not a full commit id")
+        self.commit = commit
         self.hosts = hosts
         self.repo = pathlib.Path(repo)
         self.say = say
@@ -304,11 +314,14 @@ class Suite:
                 raise Failed(f"git {args[0]} failed: {done.stderr[-500:].decode(errors='replace')}")
             return done.stdout
 
-        commit = git("rev-parse", "--verify", "HEAD").decode().strip()
+        head = git("rev-parse", "--verify", "HEAD").decode().strip()
+        if head != self.commit:
+            raise Failed(f"HEAD is {head}, not the commit {self.commit} that was confirmed "
+                         "before the run; nothing is deployed")
         if git("status", "--porcelain"):
             self.say("note: the working tree has uncommitted changes; they are not copied")
-        self.say(f"deploying commit {commit}")
-        return git("archive", "--format=tar", commit)
+        self.say(f"deploying commit {self.commit}")
+        return git("archive", "--format=tar", self.commit)
 
     def deploy(self):
         tree = self.committed_tree()
@@ -441,15 +454,16 @@ class Suite:
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2:
-        print("usage: suite.py RUN_DIR REPOSITORY", file=sys.stderr)
+    if len(argv) != 3 or not COMMIT_ID.fullmatch(argv[2]):
+        print("usage: suite.py RUN_DIR REPOSITORY COMMIT (the full id of the commit to deploy)",
+              file=sys.stderr)
         return 2
 
     def say(text):
         print(f"l4: {text}", flush=True)
 
     try:
-        suite = Suite(Hosts(argv[0]), argv[1], say)
+        suite = Suite(Hosts(argv[0]), argv[1], say, commit=argv[2])
         suite.deploy()
         suite.probe(suite.seed())
     except Unexpected as exc:

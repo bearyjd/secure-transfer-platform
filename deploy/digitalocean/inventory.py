@@ -17,8 +17,8 @@ after    lists the account again, writes it to --out and compares it with the
          was, except for the shared tag stp-env:NAME, which stays by design, and,
          with --tolerate-run-tags, the run's own two tags, which only
          leftovers.py removes. Any other difference, in either direction, is
-         reported as ACCOUNT CHANGED, with how to list the account. Nothing is
-         ever repaired here.
+         reported as ACCOUNT CHANGED, with how to list the account and the exact
+         command that compares again. Nothing is ever repaired here.
 
 Reads the token from DIGITALOCEAN_TOKEN and from nowhere else.
 
@@ -30,6 +30,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import sys
 import urllib.parse
 
@@ -48,6 +49,7 @@ VERSION = 1
 NAMED = (("vpc", "vpcs"), ("firewall", "firewalls"), ("ssh_key", "account/keys"))
 KINDS = ("droplet", "vpc", "firewall", "ssh_key")
 LIST_COMMAND = "python3 -I deploy/digitalocean/inventory.py list --environment {environment}"
+AFTER_COMMAND = "python3 -I deploy/digitalocean/inventory.py after --before {before} --out {out}"
 
 
 class Refused(Exception):
@@ -290,8 +292,12 @@ def main(argv=None, environ=None, transport=reaper.https_transport, out=None):
         say("inventory: Nothing was changed by this check, and nothing will be fixed "
             "automatically. List the account: "
             + LIST_COMMAND.format(environment=before["environment"]))
+        again = AFTER_COMMAND.format(before=shlex.quote(args.before), out=shlex.quote(args.out))
+        if args.tolerate_run_tags:
+            again += " --tolerate-run-tags"
         say(f"inventory: before: {args.before}; after: {args.out}. A listing can lag just "
-            "after a destroy: to compare again, run the same command once more.")
+            "after a destroy. To compare again, with the same token, run:")
+        say(again)
         return 1
     except Refused as exc:
         say(f"inventory: ERROR: {exc}")

@@ -16,7 +16,8 @@ destroyed whether it was created, deployed and probed successfully or not, and
 what is still listed of it is then looked for. There is no option to keep it up.
 
 The cost and the commit that will be deployed are printed before anything is
-asked of you. Before anything is created the account is listed (droplets, VPCs,
+asked of you; exactly that commit is deployed, and a working tree with
+uncommitted changes is refused. Before anything is created the account is listed (droplets, VPCs,
 firewalls, SSH keys, tags) and the run is refused unless the token sees the
 expected default VPC and nothing of any other run; after the destroy it is
 listed again, and any difference is reported and fails the run. Both lists are
@@ -65,7 +66,7 @@ else
 	log "the suite has $remaining seconds before its deadline"
 	# The suite reaches the hosts by SSH alone: it is not given the cloud token.
 	env -u DIGITALOCEAN_TOKEN python3 -I -B "$DO_DIR/deadline.py" --kill-after 30 "$remaining" -- \
-		python3 -I -B "$L4_SUITE" "$RUNS/$RUN_ID" "$REPO" 2>&1 | keep || status=${PIPESTATUS[0]}
+		python3 -I -B "$L4_SUITE" "$RUNS/$RUN_ID" "$REPO" "${COMMIT:-unknown}" 2>&1 | keep || status=${PIPESTATUS[0]}
 fi
 if [ "$status" -eq 124 ]; then
 	err "the DEADLINE was reached and the suite was stopped; the run is destroyed next"

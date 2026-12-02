@@ -239,17 +239,37 @@ print_cost() {
 	}'
 }
 
+# The commit of the repository, resolved once: what is printed to the owner is
+# what l4.sh then hands to the suite. COMMIT is empty if there is none.
+resolve_commit() {
+	COMMIT=$(git -C "$REPO" rev-parse --verify HEAD 2>/dev/null) || COMMIT=
+	TREE_DIRTY=0
+	[ -z "$(git -C "$REPO" status --porcelain 2>/dev/null)" ] || TREE_DIRTY=1
+}
+
 # What the owner is about to confirm, besides the cost.
 print_plan() {
 	log "environment $ENVIRONMENT, region $REGION, run directory $RUNS"
 	[ -z "$EXPECTED_VPC" ] || log "expected default VPC: $EXPECTED_VPC"
 	if [ "$PRINT_COMMIT" -eq 1 ]; then
-		log "commit that will be deployed: $(git -C "$REPO" rev-parse --verify HEAD 2>/dev/null || echo unknown)"
-		if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
+		resolve_commit
+		log "commit that will be deployed: ${COMMIT:-unknown}"
+		if [ "$TREE_DIRTY" -eq 1 ]; then
 			log "note: the working tree has uncommitted changes; only the commit is copied"
 		fi
 	fi
 	[ -z "$PLAN_EXTRA" ] || log "$PLAN_EXTRA"
+}
+
+# l4.sh deploys the commit it printed: without one, or with changes in the
+# working tree that a reader could take for part of it, the real suite is not
+# started. Only the stand-in suite of the offline tests may run without.
+require_pinned_commit() {
+	[ "$PRINT_COMMIT" -eq 1 ] || return 0
+	[ -z "${STP_VTEST_L4_SUITE:-}" ] || return 0
+	[[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || die "refusing: there is no commit to deploy in $REPO"
+	[ "$TREE_DIRTY" -eq 0 ] ||
+		die "refusing: the working tree has uncommitted changes (git status --porcelain); commit or remove them, so that the run is of the commit printed above and nothing else"
 }
 
 check_expected_vpc() {
@@ -273,6 +293,7 @@ check_create() {
 		die "refusing: --ttl is above the maximum of $((MAX_TTL_SECONDS / 3600))h"
 	[ "$CONFIRM" -eq 1 ] || die "refusing: creating billed resources needs --confirm-create"
 	require_token
+	require_pinned_commit
 	check_cidr
 	check_environment
 	[[ $REGION =~ ^[a-z]{3}[0-9]$ ]] || die "refusing: --region must be a region slug such as nyc3"
@@ -421,6 +442,12 @@ inventory_after() { # RUN_ID [tolerate-run-tags]
 	err "ACCOUNT CHANGED, or it could not be compared, after run $1; nothing was changed by this check and nothing will be fixed automatically"
 	err "list the account: python3 -I deploy/digitalocean/inventory.py list --environment $ENVIRONMENT"
 	err "before: $before; after: $RUNS/$1.after.json"
+	# A listing can lag after a destroy. down.sh cannot be repeated once a clean
+	# destroy has removed the run's directory, so this is the way to compare again.
+	local again
+	printf -v again 'python3 -I deploy/digitalocean/inventory.py after --before %q --out %q' "$before" "$RUNS/$1.after.json"
+	[ -z "${2:-}" ] || again+=" --tolerate-run-tags"
+	err "to compare again (with the same token): $again"
 	return 1
 }
 

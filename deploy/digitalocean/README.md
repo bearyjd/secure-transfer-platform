@@ -167,9 +167,11 @@ deploy/digitalocean/l4.sh --ttl 2h --operator-cidr 203.0.113.7/32 \
     --expected-default-vpc VPC_ID --runs-dir "$HOME/.local/state/stp-vtest" --confirm-create
 ```
 
-It prints the cost and the commit that will be deployed (`git rev-parse HEAD`;
-uncommitted changes are not copied, and are said to exist) before it asks for
-`--confirm-create`. The shortest `--ttl` is 30m. Run it from a clone that
+It prints the cost and the commit that will be deployed (`git rev-parse HEAD`)
+before it asks for `--confirm-create`. That commit is resolved once and handed
+to the suite, which archives exactly it and deploys nothing if HEAD is another
+commit by then. `l4.sh` refuses a working tree with uncommitted changes, or a
+directory with no commit. The shortest `--ttl` is 30m. Run it from a clone that
 nothing cleans up, in `tmux`, and have someone watch until it exits.
 
 It costs what the droplets cost while they exist. **It has never been run
@@ -255,7 +257,13 @@ remain too.) Anything else, in either direction, prints `ACCOUNT CHANGED` with
 each difference (`ADDED`, `MISSING`, and whether it is "of this run") and the
 command to list the account, and fails the run. Nothing is repaired: look, and
 decide by hand. A listing can lag just after a destroy, so the comparison can be
-made again with the printed command; nothing retries by itself. The two lists
+made again with the command that is printed on failure (`python3 -I
+deploy/digitalocean/inventory.py after --before RUNS/RUN_ID.before.json --out
+RUNS/RUN_ID.after.json`, with `--tolerate-run-tags` for `up.sh`, `test.sh
+--one-shot` and `down.sh`), with the same token; nothing retries by itself.
+`down.sh` cannot be used for this: after a clean destroy the run's directory is
+gone and it says `no local run`. A listing that holds fewer items than the
+`meta.total` of its own reply is an error, not a shorter listing. The two lists
 sit beside the run's log because the run's own directory is removed after a
 successful destroy. They hold names and ids: do not commit them.
 
@@ -326,7 +334,7 @@ delete the run directory.
 | Abort | Ctrl-C in the terminal of the script, or `kill -TERM -- -PGID` for its process group. A plain `kill PID` of the script alone waits for the suite to end. Never `kill -9` |
 | Abort during a creation | Wait. The apply finishes, then the destroy follows. Signals do not stop a destroy |
 | `TEARDOWN FAILED` | With the same `--runs-dir`: `down.sh --run ID`, then the `leftovers.py` command it prints |
-| Droplets "still listed" just after a destroy | The listing can lag: run `down.sh` again |
+| Droplets "still listed" just after a destroy (the run directory is kept) | The listing can lag: run `down.sh` again. After a clean destroy `down.sh` cannot be run again (`no local run`); for `ACCOUNT CHANGED` use the `inventory.py after` command printed with it |
 | `LEFTOVERS` | Run the printed command again; then the control panel |
 | The machine or the state is lost | `reap.sh` (dry run); after the expiry `reap.sh --apply` (droplets only); then the control panel |
 | By hand, last resort | Delete only `ENVIRONMENT-RUNID` and `ENVIRONMENT-RUNID-*` names and the tags `stp-node:ENVIRONMENT-RUNID-*`, `stp-run:RUNID` and this run's `stp-expires:`. One at a time, never "delete by tag" or by project. Never the default VPC. Compare with `RUN_ID.before.json` |
