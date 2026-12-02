@@ -129,6 +129,43 @@ mkdir -m 700 $ROOT/data/control-inbox $ROOT/data/control-state/issued \
 (Records that `sync` already wrote into `control-state/receipts` stay where they
 are and are part of CONTROL's state.)
 
+### Emptying CONTROL's inbox
+
+`control import` reads at most 256 entries of the inbox in one run, in the order
+of their names, which are the SHA-256 of what they hold and so say nothing of
+age. It refuses the first entry past that, and every one after it, with
+`INBOX_LIMIT` and exit status 3, and it takes nothing from them. A transfer whose
+receipt is in one of those stays AWAITING_RECEIPT, and `status` does not say
+why. `control-sync` leaves one entry in each run that brings a receipt the inbox
+does not hold yet. Nothing in this appliance does anything about that: no unit,
+command or step of the demonstration empties or counts the inbox. A person must
+empty the inbox, before it holds 256 entries and best at 200 (`ls
+$ROOT/data/control-inbox | wc -l`). The limit is `docs/ACCEPTANCE.md` section
+9.4's and is not changed here.
+
+Move the entries out. Do not delete them, and never the directory: it is the
+mount point of the networked container.
+
+```sh
+# No control-sync is running (no unit starts it).
+$A control --root $ROOT import         # take what can be taken first
+mkdir -p -m 700 $HOME/stp-archive/control-inbox       # outside $ROOT/data and $ROOT/config
+mv $ROOT/data/control-inbox/* $HOME/stp-archive/control-inbox/
+$A run --root $ROOT control-sync
+$A control --root $ROOT import
+$A control --root $ROOT status
+```
+
+What `import` took stays taken: CONTROL's state does not need the entries. The
+glob leaves names that start with a dot, which are unfinished writes of a
+running `control-sync`. HIGH-DROP serves its whole history of receipts to every
+`control-sync` run, and `sync` leaves in the inbox what the inbox does not hold,
+so the first run after the move writes all of it again as one entry. `import`
+finds what it already holds, and takes only the receipts that an earlier run had
+refused with `INBOX_LIMIT`. Whether the appliance should do this itself, for example with a
+command that moves entries that `import` took into CONTROL's state, is not
+decided here (docs/requests/T-120.md section 8).
+
 `high` and `low` are two podman `--internal` networks without name resolution.
 A gateway and its spool share one mount because it moves packages by renaming.
 
@@ -143,7 +180,8 @@ A gateway and its spool share one mount because it moves packages by renaming.
 - Nothing removes old packages, quarantined files or receipts (D-26, open).
 - CONTROL's state and its inbox are under one host user and one disk. A
   compromised `control-sync` cannot write the state, but nothing here limits the
-  size of the inbox, and rolling the whole state back is not noticed.
+  size of the inbox or empties it (see above: `import` stops reading at 256
+  entries), and rolling the whole state back is not noticed.
 - `clapet-sim` is the CDS here. This says nothing about a physical cross-domain
   device.
 

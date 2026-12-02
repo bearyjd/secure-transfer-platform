@@ -1181,5 +1181,37 @@ class DemonstrationTests(unittest.TestCase):
         self.assertIn("clapet", run.running)
 
 
+class InboxDocumentationTests(unittest.TestCase):
+    """Nothing in the appliance empties CONTROL's inbox, and `control import`
+    reads at most 256 entries of it (docs/ACCEPTANCE.md section 9.4, INBOX_LIMIT).
+    Past that, later receipts are refused and their transfers stay
+    AWAITING_RECEIPT, so the README and the request must tell a person to empty
+    the inbox, when, and how (docs/requests/T-120.md section 8)."""
+
+    ROOT = HERE.parents[2]
+
+    def texts(self):
+        return {"deploy/podman/README.md": (HERE.parent / "README.md").read_text(),
+                "docs/requests/T-120.md": (self.ROOT / "docs/requests/T-120.md").read_text()}
+
+    def test_the_limit_and_the_emptying_are_written_down(self):
+        for name, text in self.texts().items():
+            with self.subTest(name):
+                for what in ("INBOX_LIMIT", "256", "AWAITING_RECEIPT", "control import", "control-sync"):
+                    self.assertIn(what, text)
+                self.assertRegex(text, r"(?i)empt(y|ied|ying) the inbox")
+                self.assertRegex(text, r"(?i)\b200\b")
+
+    def test_the_readme_shows_the_steps_and_what_it_does_not_do(self):
+        text = self.texts()["deploy/podman/README.md"]
+        self.assertIn("mv $ROOT/data/control-inbox/*", text)
+        self.assertIn("never the directory", text)
+        self.assertRegex(text, r"(?i)nothing in this appliance does anything about that")
+
+    def test_the_request_leaves_a_command_to_a_person(self):
+        text = self.texts()["docs/requests/T-120.md"]
+        self.assertRegex(text, r"(?i)a person must decide")
+
+
 if __name__ == "__main__":
     unittest.main()
