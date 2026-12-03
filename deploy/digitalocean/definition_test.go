@@ -54,7 +54,7 @@ func TestEveryPythonTestFileIsRun(t *testing.T) {
 // classesOf lists the classes of a test file, in a fixed order.
 func classesOf(t *testing.T, file string) []string {
 	t.Helper()
-	text, err := os.ReadFile(file)
+	text, err := os.ReadFile(file) //nolint:gosec // A test file of this directory, found by Glob.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func classesOf(t *testing.T, file string) []string {
 func runUnittest(t *testing.T, args ...string) {
 	t.Helper()
 	t.Parallel()
-	command := exec.CommandContext(t.Context(), "python3",
+	command := exec.CommandContext(t.Context(), "python3", //nolint:gosec // Arguments built by this file from its own test files.
 		append([]string{"-I", "-B", "-m", "unittest", "discover", "-v", "-s", "tests", "-t", "tests"}, args...)...)
 	output, err := command.CombinedOutput()
 	if err != nil {
