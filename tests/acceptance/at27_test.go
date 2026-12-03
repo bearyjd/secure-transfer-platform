@@ -57,7 +57,7 @@ func refusedHeads(b *dropBench) {
 		ceiling int64
 		body    func(label string) []byte
 	}
-	endpoints := []endpoint{{b.theGateway(), directPath, octets, int64(records.ParserCeiling), //nolint:gosec // A constant.
+	endpoints := []endpoint{{b.theGateway(), directPath, octets, int64(records.ParserCeiling),
 		func(label string) []byte { return b.unusedParcel(label).bytes }}}
 	if b.high {
 		endpoints = append(endpoints, endpoint{b.thePromotion(), promotionPath, cbor, int64(contract.BundleLimit),
