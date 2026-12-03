@@ -3,6 +3,7 @@ package acceptance
 import (
 	"testing"
 
+	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/contract"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/judge"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/netkit"
 	"github.com/bearyjd/secure-transfer-platform/tests/acceptance/records"
@@ -23,6 +24,7 @@ func at27(t testing.TB, prog judge.Program) {
 	for _, isHigh := range []bool{true, false} {
 		b := startDrop(t, prog, isHigh)
 		oversized(b)
+		refusedHeads(b)
 		cutShort(b)
 		stoppedBodies(b)
 		killedWhileArriving(b)
@@ -39,6 +41,83 @@ func at27(t testing.TB, prog judge.Program) {
 func (b *dropBench) ofLength(seed string, length uint64) pack {
 	b.t.Helper()
 	return b.packOfLength(b.t, b.name()+" "+seed, b.route, int(length)) //nolint:gosec // A small length.
+}
+
+// refusedHeads: steps 1 to 3 of sections 7.4 and 7.7, which look at the head of
+// the request alone, in order: a declared length, then the content type and no
+// content encoding, then the length against the ceiling. A refused request is
+// answered with its code, leaves no receipt and no outbox entry, and the good
+// request after it is collected.
+func refusedHeads(b *dropBench) {
+	b.t.Helper()
+	type endpoint struct {
+		a       asker
+		path    string
+		kind    string
+		ceiling int64
+		body    func(label string) []byte
+	}
+	endpoints := []endpoint{{b.theGateway(), directPath, octets, int64(records.ParserCeiling), //nolint:gosec // A constant.
+		func(label string) []byte { return b.unusedParcel(label).bytes }}}
+	if b.high {
+		endpoints = append(endpoints, endpoint{b.thePromotion(), promotionPath, cbor, int64(contract.BundleLimit),
+			func(label string) []byte { return b.bundleOf(b.unusedLow(label)).all }})
+	}
+	chunked := "Transfer-Encoding: chunked"
+	gzip := "Content-Encoding: gzip"
+	for _, e := range endpoints {
+		for _, c := range []struct {
+			label  string
+			kind   string
+			length int64 // -1: none declared, -2: the body's
+			extra  []string
+			status int
+			code   string
+		}{
+			{"no declared length", e.kind, -1, []string{chunked}, 411, "LENGTH_REQUIRED"},
+			{"no declared length and another content type", "text/plain", -1, []string{chunked}, 411, "LENGTH_REQUIRED"},
+			{"no declared length and a content encoding", e.kind, -1, []string{chunked, gzip}, 411, "LENGTH_REQUIRED"},
+			{"no declared length and no content type", "", -1, []string{chunked}, 411, "LENGTH_REQUIRED"},
+			{"another content type", "text/plain", -2, nil, 415, "UNSUPPORTED_MEDIA_TYPE"},
+			{"the other endpoint's content type", otherKind(e.kind), -2, nil, 415, "UNSUPPORTED_MEDIA_TYPE"},
+			{"no content type", "", -2, nil, 415, "UNSUPPORTED_MEDIA_TYPE"},
+			{"a content encoding", e.kind, -2, []string{gzip}, 415, "UNSUPPORTED_MEDIA_TYPE"},
+			{"another content type and a content encoding", "text/plain", -2, []string{gzip}, 415, "UNSUPPORTED_MEDIA_TYPE"},
+			{"another content type and a length over the ceiling", "text/plain", e.ceiling + 1, nil, 415,
+				"UNSUPPORTED_MEDIA_TYPE"},
+			{"a content encoding and a length over the ceiling", e.kind, e.ceiling + 1, []string{gzip}, 415,
+				"UNSUPPORTED_MEDIA_TYPE"},
+		} {
+			label := b.name() + ": " + e.a.who + ": " + c.label
+			body := e.body(label)
+			length, send := c.length, c.length == -2
+			if send {
+				length = int64(len(body))
+			}
+			conn := b.client(e.a.identity).Dial(b.t)
+			if err := conn.Head("POST", e.path, c.kind, length, c.extra...); err != nil {
+				b.t.Fatalf("%s: sending the head: %v", label, err)
+			}
+			if send {
+				// A receiver may answer, and stop reading, before the body is
+				// written; a write that fails says nothing.
+				_ = conn.Write(body)
+			}
+			response, err := conn.Response()
+			conn.Disconnect()
+			answerIs(b.t, label, response, err, c.status, map[string]any{"code": c.code})
+			b.unchanged(label)
+			e.a.good(label + ": then its own request")
+		}
+	}
+}
+
+// otherKind is the content type of the other ingest endpoint.
+func otherKind(kind string) string {
+	if kind == octets {
+		return cbor
+	}
+	return octets
 }
 
 func oversized(b *dropBench) {
