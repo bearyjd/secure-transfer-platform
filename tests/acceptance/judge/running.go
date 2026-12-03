@@ -30,6 +30,7 @@ type Running struct {
 	stdout  *lineWatch
 	stderr  *raceWatch
 	limit   time.Duration
+	left    func(home, tmp string) error // Program.Left
 
 	exited  chan struct{} // closed when the program has ended
 	waitErr error         // set before exited is closed
@@ -97,7 +98,7 @@ func (p Program) launch(args ...string) (*Running, error) {
 		limit = RunDeadline
 	}
 	proc := &Running{
-		name: filepath.Base(p.Path) + " " + strings.Join(args, " "), scratch: scratch, limit: limit,
+		name: filepath.Base(p.Path) + " " + strings.Join(args, " "), scratch: scratch, limit: limit, left: p.Left,
 		stdout: &lineWatch{buf: boundedBuffer{limit: MaxOutput}, first: make(chan struct{})},
 		stderr: &raceWatch{}, exited: make(chan struct{}),
 	}
@@ -199,6 +200,11 @@ func (r *Running) finish() (err error) {
 		if len(entries) != 0 {
 			return fmt.Errorf("the program wrote %q in its %s directory; it may write only to the paths it is "+
 				"given and TMPDIR", entries[0].Name(), dir)
+		}
+	}
+	if r.left != nil {
+		if err := r.left(filepath.Join(r.scratch, "home"), filepath.Join(r.scratch, "tmp")); err != nil {
+			return fmt.Errorf("what the program left: %w", err)
 		}
 	}
 	return nil
