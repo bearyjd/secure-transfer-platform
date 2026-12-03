@@ -317,6 +317,16 @@ A destroy, by `down.sh` or at the end of a run:
 3. counts as done only if no droplet tagged `stp-run:RUN_ID` is listed
    afterwards. Otherwise the run directory is kept: run `down.sh` again.
 
+`down.sh` removes a directory only if it is a whole run: `meta` naming a valid
+environment, `tofu/run.auto.tfvars.json`, `id_ed25519` and `owner` are there,
+and it is not a symbolic link. `owner` holds the process id of the script that
+made the run, written first; while that process is running, `down.sh` refuses,
+so it cannot remove a run that is still being made. Anything else under
+`--runs-dir` is kept, with a message. A run whose making was cut short before
+`apply-started` (a crash, SIGKILL) may lack some of those files: `down.sh` then
+refuses, nothing was created in the cloud, and the directory is removed by hand.
+The script that made the run removes it itself, whole or not.
+
 ## When teardown does not happen
 
 Teardown cannot happen if the processes are killed with SIGKILL, or the machine
@@ -379,12 +389,13 @@ Without the directory, remove the leftovers (their names contain
 ## Tests
 
 ```sh
+make verify                                                        # runs them all
 podman unshare unshare --net \
     python3 -B -m unittest discover -s deploy/digitalocean/tests   # no network
 infrastructure/check.sh                                            # definition
 ```
 
-The first command runs the tests in a network namespace with nothing but
+The second command runs the tests in a network namespace with nothing but
 loopback; plain `python3 -B -m unittest ...` also works, since the tests use a
 fake transport and stand-ins for podman, ssh and the account check. The probe
 tests (`test_l4_probe.py`) also need Go with the modules of `make dev-deps`, and
@@ -394,8 +405,12 @@ openssl: they start the real receiver on the loopback interface.
 deadline) and the guard, deadline and preflight cases of `test_l4_script.py` use
 stand-ins and a fake transport only.
 
-`make verify`, and so the gate, runs the `test_l4_*.py` tests through
-`definition_test.go`. It does not run the others or `infrastructure/check.sh`.
+`make verify`, and so the gate, runs every `tests/test_*.py` file through
+`definition_test.go`, which fails if a file matches no pattern it runs. The
+scripts' tests (`test_scripts.py`) are run in three processes at once, so that
+`make verify-repeat` finishes within its time limit. They make their own git
+repository for the scripts to resolve a commit in, so they pass in a work tree
+too. `make verify` does not run `infrastructure/check.sh`.
 
 ## Next slices
 

@@ -20,12 +20,34 @@ import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
-SCRIPTS = HERE.parent
+SOURCE = HERE.parent
+# The scripts that are run, in a repository of their own with one commit: they
+# resolve and archive the commit of the repository they are in, and the
+# checkout this test is in may have no repository the test can read (a work
+# tree mounted into a container, for one). Made by setUpModule.
+SCRIPTS = SOURCE
 TOKEN = "fake-token-for-offline-tests-9c4d"
 CIDR = "203.0.113.7/32"
 VPC = "0f0e0d0c-default-vpc"
 CREATE = ["--ttl", "2h", "--operator-cidr", CIDR, "--expected-default-vpc", VPC,
           "--confirm-create"]
+
+
+def setUpModule():
+    global SCRIPTS
+    scratch = tempfile.TemporaryDirectory(prefix="stp-vtest-tree-")
+    unittest.addModuleCleanup(scratch.cleanup)
+    tree = pathlib.Path(scratch.name) / "repo"
+    shutil.copytree(SOURCE, tree / "deploy/digitalocean",
+                    ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    shutil.copytree(SOURCE.parent.parent / "infrastructure", tree / "infrastructure",
+                    ignore=shutil.ignore_patterns(".terraform", "*.tfstate*", "__pycache__"))
+    git = ["git", "-C", str(tree), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+           "-c", "commit.gpgsign=false"]
+    env = {"PATH": os.environ["PATH"], "HOME": scratch.name}
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "scripts under test"]):
+        subprocess.run([*git, *args], env=env, check=True, capture_output=True)
+    SCRIPTS = tree / "deploy/digitalocean"
 
 
 class Case(unittest.TestCase):

@@ -355,6 +355,9 @@ prepare_run() {
 	mkdir -p -- "$RUNS"
 	mkdir -- "$dir" || die "run $RUN_ID is there already; nothing was done to it. Run the command again"
 	OWNS_RUN=1
+	# First thing: the process making the run. Until it has gone, no other
+	# process (down.sh) may remove the run.
+	printf '%s\n' "$$" >"$dir/owner"
 	RUN_LOG=$RUNS/$RUN_ID.log
 	mkdir -- "$dir/tofu"
 	cp -- "$INFRA"/opentofu/*.tf "$INFRA/opentofu/.terraform.lock.hcl" "$dir/tofu/"
@@ -558,6 +561,44 @@ say_leftovers_command() { # RUN_ID
 	log "python3 -I deploy/digitalocean/leftovers.py --environment $environment --run $1 --expires-at $expires --account-vpc $(cat -- "$dir/account-vpc") --apply"
 }
 
+# Whether the directory of run $1 is a run that prepare_run made whole and that
+# no live process is still making. Only then may another process (down.sh)
+# remove it: a directory that is anything else holds somebody's files. The
+# process that made the run (OWNS_RUN) does not ask, because it must also be
+# able to remove a run it failed to finish.
+check_run_dir() { # RUN_ID
+	local dir=$RUNS/$1 environment pid file
+	if [ "$OWNS_RUN" -eq 1 ] && [ "$RUN_ID" = "$1" ]; then
+		return 0
+	fi
+	if [ -L "$dir" ]; then
+		err "refusing: $dir is a symbolic link, not a run; nothing was removed"
+		return 1
+	fi
+	for file in meta tofu/run.auto.tfvars.json id_ed25519 owner; do
+		if [ ! -f "$dir/$file" ]; then
+			err "refusing: $dir is not a whole run (no $file); nothing was removed"
+			err "if it is a leftover of a run that never started applying, remove it by hand"
+			return 1
+		fi
+	done
+	environment=$(sed -n 's/^environment=//p' "$dir/meta" 2>/dev/null) || environment=
+	if [[ ! $environment =~ ^[a-z][a-z0-9-]{1,22}[a-z0-9]$ ]]; then
+		err "refusing: $dir/meta names no valid environment; nothing was removed"
+		return 1
+	fi
+	pid=$(cat -- "$dir/owner" 2>/dev/null) || pid=
+	if [[ ! $pid =~ ^[0-9]+$ ]]; then
+		err "refusing: $dir/owner names no process; nothing was removed"
+		return 1
+	fi
+	if [ -e "/proc/$pid" ]; then
+		err "refusing: process $pid, which made run $1, is still running; nothing was removed"
+		err "stop it first, or wait until it has finished"
+		return 1
+	fi
+}
+
 # Returns non-zero, keeping the run directory, if anything may be left.
 do_down() { # RUN_ID
 	local dir=$RUNS/$1
@@ -566,6 +607,7 @@ do_down() { # RUN_ID
 		return 1
 	fi
 	RUN_LOG=$RUNS/$1.log
+	check_run_dir "$1" || return 1
 	# Messages about the account name the run's environment, not a default.
 	local made
 	made=$(sed -n 's/^environment=//p' "$dir/meta" 2>/dev/null) || made=
