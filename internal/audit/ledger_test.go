@@ -546,3 +546,42 @@ func tree(t testing.TB, dir string) map[string]string {
 	}
 	return found
 }
+
+// RecordEach passes the verdicts that Record returns, in the same order and
+// before anything is written, and keeps none itself; the ledger it leaves is
+// the same.
+func TestRecordEach(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	atLow := w.signed(t, 2, receipts.Low)
+	high := w.signed(t, 1, receipts.High)
+	bad := w.signed(t, 1, receipts.Low)
+	list := [][]byte{bad, atLow, nil, high, atLow}
+
+	want, err := w.open(t, t.TempDir()).Record(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	l := w.open(t, dir)
+	var got []Verdict
+	var positions []int
+	err = l.RecordEach(list, func(position int, v Verdict) {
+		positions = append(positions, position)
+		got = append(got, v)
+		if names := files(t, dir); len(names) != 0 {
+			t.Errorf("written before the last verdict: %v", names)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(positions, []int{0, 1, 2, 3, 4}) || !slices.Equal(got, want) {
+		t.Errorf("positions %v, verdicts %+v, want %+v", positions, got, want)
+	}
+	wantState(t, w.open(t, dir), 1, Reconciled)
+	wantState(t, w.open(t, dir), 2, LowCollected)
+	if names := files(t, dir); len(names) != 1 {
+		t.Errorf("one batch for one run, got %v", names)
+	}
+}

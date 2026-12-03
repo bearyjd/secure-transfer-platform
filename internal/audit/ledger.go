@@ -203,16 +203,31 @@ type Verdict struct {
 // order. A refused one changes nothing and does not keep the others out.
 //
 // On an error no verdict is returned, and whether the receipts were recorded is
-// known only to the next Open.
+// known only to the next Open. A list of millions of envelopes costs a verdict
+// for each; RecordEach costs none.
 func (l *Ledger) Record(envelopes [][]byte) ([]Verdict, error) {
-	verdicts, batch, fresh, err := l.judge(envelopes, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := l.commit(batch, fresh); err != nil {
+	verdicts := make([]Verdict, len(envelopes))
+	if err := l.RecordEach(envelopes, func(position int, v Verdict) { verdicts[position] = v }); err != nil {
 		return nil, err
 	}
 	return verdicts, nil
+}
+
+// RecordEach is Record for a caller that keeps no list of verdicts: it passes
+// each verdict, in order, to each, which is called once for each envelope and
+// before anything is written, and the ledger itself holds none. What it holds
+// beyond the batch is bounded by the bytes of the envelopes, not by their
+// number, so that a list of millions of empty ones costs no more than the
+// list.
+//
+// On an error the verdicts passed so far mean nothing, and whether the
+// receipts were recorded is known only to the next Open.
+func (l *Ledger) RecordEach(envelopes [][]byte, each func(position int, v Verdict)) error {
+	batch, fresh, _, err := l.judge(envelopes, false, each)
+	if err != nil {
+		return err
+	}
+	return l.commit(batch, fresh)
 }
 
 // RecordAll is Record for envelopes that are kept together or not at all: if
@@ -221,14 +236,13 @@ func (l *Ledger) Record(envelopes [][]byte) ([]Verdict, error) {
 // recorded yet in one batch, and returns a verdict for each, in order. It
 // stops judging at the first refusal.
 func (l *Ledger) RecordAll(envelopes [][]byte) ([]Verdict, wire.Code, error) {
-	verdicts, batch, fresh, err := l.judge(envelopes, true)
+	verdicts := make([]Verdict, len(envelopes))
+	batch, fresh, refused, err := l.judge(envelopes, true, func(position int, v Verdict) { verdicts[position] = v })
 	if err != nil {
 		return nil, "", err
 	}
-	for _, v := range verdicts {
-		if v.Refused != "" {
-			return nil, v.Refused, nil
-		}
+	if refused != "" {
+		return nil, refused, nil
 	}
 	if err := l.commit(batch, fresh); err != nil {
 		return nil, "", err
@@ -236,14 +250,13 @@ func (l *Ledger) RecordAll(envelopes [][]byte) ([]Verdict, wire.Code, error) {
 	return verdicts, "", nil
 }
 
-// judge makes a verdict for each envelope, and the batch of those that are new,
-// without writing. Where stop is set it returns at the first refusal, with the
-// verdicts so far.
-func (l *Ledger) judge(envelopes [][]byte, stop bool) ([]Verdict, []any, map[crypto.Digest]receipts.Receipt, error) {
+// judge passes a verdict for each envelope to each, and makes the batch of
+// those that are new, without writing. Where stop is set it returns at the
+// first refusal, with that verdict passed last and the code returned.
+func (l *Ledger) judge(envelopes [][]byte, stop bool, each func(int, Verdict)) ([]any, map[crypto.Digest]receipts.Receipt, wire.Code, error) {
 	if l == nil || l.recorded == nil {
-		return nil, nil, nil, errors.New("audit: the ledger was not opened")
+		return nil, nil, "", errors.New("audit: the ledger was not opened")
 	}
-	verdicts := make([]Verdict, len(envelopes))
 	var batch []any
 	fresh := map[crypto.Digest]receipts.Receipt{}
 	for position, envelope := range envelopes {
@@ -251,17 +264,17 @@ func (l *Ledger) judge(envelopes [][]byte, stop bool) ([]Verdict, []any, map[cry
 		if err != nil {
 			code, refused := wire.CodeOf(err)
 			if !refused {
-				return nil, nil, nil, fmt.Errorf("audit: judge receipt %d: %w", position, err)
+				return nil, nil, "", fmt.Errorf("audit: judge receipt %d: %w", position, err)
 			}
-			verdicts[position] = Verdict{Refused: code}
+			each(position, Verdict{Refused: code})
 			if stop {
-				return verdicts, nil, nil, nil
+				return nil, nil, code, nil
 			}
 			continue
 		}
 		digest, err := crypto.Sum(envelope)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("audit: receipt %d: %w", position, err)
+			return nil, nil, "", fmt.Errorf("audit: receipt %d: %w", position, err)
 		}
 		_, here := fresh[digest]
 		isNew := !here && !l.recorded[digest]
@@ -269,9 +282,9 @@ func (l *Ledger) judge(envelopes [][]byte, stop bool) ([]Verdict, []any, map[cry
 			fresh[digest] = r
 			batch = append(batch, envelope)
 		}
-		verdicts[position] = Verdict{Receipt: r, New: isNew}
+		each(position, Verdict{Receipt: r, New: isNew})
 	}
-	return verdicts, batch, fresh, nil
+	return batch, fresh, "", nil
 }
 
 // commit records a batch that judge made, and keeps what it holds.

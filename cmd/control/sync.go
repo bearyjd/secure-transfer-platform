@@ -29,6 +29,14 @@ const (
 	exchangeTimeout = 5 * time.Minute
 )
 
+// maxListed is the most elements kept of each list of the line. The shortest
+// element is 24 bytes, so this many of one list already make a line of
+// maxLine bytes or more, which answer refuses whatever else it holds: an element
+// past it could change only what the fault's message says nothing of. Without
+// the bound, an answer of millions of refused elements costs a place for each
+// (docs/requests/T-100.md section 3).
+const maxListed = maxLine/24 + 1
+
 // synced is the line of a sync that judged the receipts it was served.
 type synced struct {
 	// Accepted lists the receipts this run recorded; one that was recorded
@@ -95,23 +103,26 @@ func syncReceipts(a syncArgs, env environment) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	verdicts, err := ledger.Record(list)
-	if err != nil {
-		return nil, fmt.Errorf("sync: %w", err)
-	}
 	line := synced{Accepted: []acceptedReceipt{}, Refused: []refusedReceipt{}}
-	for position, v := range verdicts {
+	err = ledger.RecordEach(list, func(position int, v audit.Verdict) {
 		switch {
 		case v.Refused != "":
-			line.Refused = append(line.Refused, refusedReceipt{Position: position, Code: v.Refused})
+			if len(line.Refused) < maxListed {
+				line.Refused = append(line.Refused, refusedReceipt{Position: position, Code: v.Refused})
+			}
 		case v.New:
-			line.Accepted = append(line.Accepted, acceptedReceipt{
-				Position:   position,
-				TransferID: v.Receipt.TransferID.String(),
-				Collection: v.Receipt.Collection,
-				Outcome:    v.Receipt.Outcome,
-			})
+			if len(line.Accepted) < maxListed {
+				line.Accepted = append(line.Accepted, acceptedReceipt{
+					Position:   position,
+					TransferID: v.Receipt.TransferID.String(),
+					Collection: v.Receipt.Collection,
+					Outcome:    v.Receipt.Outcome,
+				})
+			}
 		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sync: %w", err)
 	}
 	return line, nil
 }
