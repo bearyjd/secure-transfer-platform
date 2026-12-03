@@ -1,11 +1,16 @@
 // Command control is the program of the CONTROL appliance. It issues transfer
-// authorizations (docs/ACCEPTANCE.md section 9.1) and draws their labels:
+// authorizations (docs/ACCEPTANCE.md section 9.1), draws their labels, collects
+// receipts from HIGH-DROP and reconciles them (sections 9.2 and 9.3):
 //
 //	control issue --appliance <file> --signing-key <file> --state <dir> --route <route>
 //	              --valid-for <seconds> --provenance <file> --out <file>
 //	              [--operator <id>] [--now <seconds>]
 //	control label --appliance <file> --state <dir> --transfer-id <id> --out <file>
 //	              [--now <seconds>]
+//	control sync  --appliance <file> --state <dir> --high-drop <url> --server-ca <file>
+//	              --server-cert <file> --client-cert <file> --client-key <file>
+//	control status --appliance <file> --state <dir>
+//	control import --appliance <file> --state <dir> --inbox <dir>
 //
 // issue makes a new authorization, signs it, records it under the state
 // directory and writes the signed record to --out. label draws the label of an
@@ -16,11 +21,24 @@
 // A new transfer id is read from the system's cryptographic random source,
 // which internal/crypto hands out (crypto.Random).
 //
-// sync and status (receipts and reconciliation) are not here.
+// sync asks HIGH-DROP once for every receipt it signed, over mutual TLS that
+// accepts only the configured certificate naming HIGH-DROP, and records those
+// that verify against an authorization this CONTROL issued. status says of each
+// issued transfer what the recorded receipts show. A transfer is RECONCILED
+// only after a valid signed HIGH collection receipt for it; no state says
+// delivered.
+//
+// import is the offline command that takes receipts from an inbox, which is a
+// directory a networked sync wrote and CONTROL does not trust, into the state
+// that status and issue use, after checking each as sync does (section 9.4). It
+// reads no key that signs, opens no connection, and writes nothing to the
+// inbox. It is provisional (docs/requests/F1.md).
 //
 // Exit status 0 is done and 3 is refused, each with one JSON line on standard
-// output. 1 is a fault and 2 a usage error, with nothing there. No provenance
-// and no private key is written to standard output or standard error.
+// output; a sync that refused some receipts has recorded the others and exits
+// 3. 1 is a fault and 2 a usage error, with nothing there. An answer over 1 MiB
+// is a fault, also when its run changed the state. No provenance and no private
+// key is written to standard output or standard error.
 //
 // All data is synthetic: contract version 1 shows the five Ws in clear to
 // anyone who scans a label (D-13, open).
@@ -32,6 +50,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
@@ -44,12 +63,20 @@ const (
 	exitUsage   = 2
 	exitRefused = 3
 
+	// maxLine is the longest line of an answer (docs/ACCEPTANCE.md section
+	// 2.3).
+	maxLine = 1 << 20
+
 	usage = `usage:
   control issue --appliance <file> --signing-key <file> --state <dir> --route <route>
                 --valid-for <seconds> --provenance <file> --out <file>
                 [--operator <id>] [--now <seconds>]
   control label --appliance <file> --state <dir> --transfer-id <id> --out <file>
-                [--now <seconds>]`
+                [--now <seconds>]
+  control sync  --appliance <file> --state <dir> --high-drop <url> --server-ca <file>
+                --server-cert <file> --client-cert <file> --client-key <file>
+  control status --appliance <file> --state <dir>
+  control import --appliance <file> --state <dir> --inbox <dir>`
 )
 
 // environment is what a run takes from its surroundings.
@@ -60,6 +87,9 @@ type environment struct {
 	// random is the system's cryptographic random source, which new transfer
 	// ids are read from. Where it is nil, nothing is issued.
 	random io.Reader
+	// connect makes what sync asks for receipts. Where it is nil, nothing is
+	// asked.
+	connect func(syncArgs) (drop, error)
 }
 
 func main() {
@@ -73,6 +103,8 @@ func system() environment {
 		stderr: os.Stderr,
 		now:    time.Now,
 		random: crypto.Random(),
+		// The mutual TLS client of internal/crypto/mtls.
+		connect: highDrop,
 	}
 }
 
@@ -106,10 +138,14 @@ type refused struct {
 func run(args []string, env environment) int {
 	line, err := command(args, env)
 	if err == nil {
-		return answer(env.stdout, exitDone, line)
+		done := exitDone
+		if judged, ok := line.(interface{ exitStatus() int }); ok {
+			done = judged.exitStatus()
+		}
+		return answer(env, done, line)
 	}
 	status := exitFault
-	message := "control: " + err.Error()
+	message := "control: " + printable(err.Error())
 	var no *refusal
 	var misused *usageError
 	switch {
@@ -124,7 +160,7 @@ func run(args []string, env environment) int {
 		return exitFault
 	}
 	if no != nil {
-		return answer(env.stdout, exitRefused, refused{Code: no.code})
+		return answer(env, exitRefused, refused{Code: no.code})
 	}
 	return status
 }
@@ -150,19 +186,59 @@ func command(args []string, env environment) (any, error) {
 			return nil, err
 		}
 		return label(a, env)
+	case "sync":
+		a, err := parseSync(args[1:])
+		if err != nil {
+			return nil, err
+		}
+		return syncReceipts(a, env)
+	case "status":
+		a, err := parseStatus(args[1:])
+		if err != nil {
+			return nil, err
+		}
+		return status(a)
+	case "import":
+		a, err := parseImport(args[1:])
+		if err != nil {
+			return nil, err
+		}
+		return importReceipts(a)
 	}
 	return nil, badUsage("an unknown subcommand")
 }
 
-// answer writes the one line of an answer. An answer that cannot be written is
-// a fault.
-func answer(stdout io.Writer, status int, line any) int {
+// answer writes the one line of an answer. An answer that is too long or cannot
+// be written is a fault.
+func answer(env environment, status int, line any) int {
 	data, err := json.Marshal(line)
-	if err != nil {
-		return exitFault
+	if err == nil && len(data) >= maxLine {
+		err = errors.New("the answer is over 1 MiB; what the run recorded stays recorded")
 	}
-	if _, err := stdout.Write(append(data, '\n')); err != nil {
+	if err == nil {
+		_, err = env.stdout.Write(append(data, '\n'))
+	}
+	if err != nil {
+		// The status says it is a fault, whether or not this can be written.
+		_, _ = fmt.Fprintln(env.stderr, "control: answer:", printable(err.Error()))
 		return exitFault
 	}
 	return status
+}
+
+// printable is text with every byte that is not printable ASCII written as
+// \xNN, so that a name from a file system, which anyone who can write there
+// chooses, cannot move a terminal's cursor, clear a line or begin a line of
+// its own (docs/ACCEPTANCE.md section 9, names in messages). It is applied to
+// every message, wherever the name came from.
+func printable(text string) string {
+	var out strings.Builder
+	for i := range len(text) {
+		if c := text[i]; c >= 0x20 && c < 0x7f {
+			out.WriteByte(c)
+		} else {
+			fmt.Fprintf(&out, "\\x%02x", c)
+		}
+	}
+	return out.String()
 }

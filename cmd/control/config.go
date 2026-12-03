@@ -9,6 +9,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
 // controlConfig is what this program takes from its record 10.
@@ -20,6 +21,9 @@ type controlConfig struct {
 	issuers wire.KeySet
 	// ownKeys are the public halves of the same keys.
 	ownKeys [][]byte
+	// receiptKeys are the trusted receipt keys, each for the one collection its
+	// purpose names.
+	receiptKeys receipts.ReceiptKeys
 }
 
 // loadConfig reads the appliance file (docs/ACCEPTANCE.md section 5.4). It must
@@ -41,15 +45,27 @@ func loadConfig(path string) (controlConfig, error) {
 	if record.Role != appliance.Control {
 		return none, invalidConfig("the appliance is not a CONTROL")
 	}
+	var high, low []wire.TrustedKey
 	for _, entry := range record.Trusted {
 		if entry.Purpose != appliance.ReceiptSigningHigh && entry.Purpose != appliance.ReceiptSigningLow {
 			continue
 		}
-		if _, err := crypto.NewVerifyKey(entry.Algorithm, entry.PublicKey[:]); err != nil {
+		key, err := crypto.NewVerifyKey(entry.Algorithm, entry.PublicKey[:])
+		if err != nil {
 			return none, invalidConfig("a trusted key of %s: %v", entry.ApplianceID, err)
+		}
+		trusted := wire.TrustedKey{ApplianceID: entry.ApplianceID, Key: key}
+		if entry.Purpose == appliance.ReceiptSigningHigh {
+			high = append(high, trusted)
+		} else {
+			low = append(low, trusted)
 		}
 	}
 	config := controlConfig{applianceID: record.ApplianceID, environment: record.Environment}
+	config.receiptKeys, err = receipts.NewReceiptKeys(high, low)
+	if err != nil {
+		return none, invalidConfig("%v", err)
+	}
 	var own []wire.TrustedKey
 	for _, entry := range record.Keys {
 		if entry.Purpose != appliance.AuthorizationSigning {
