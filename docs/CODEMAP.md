@@ -1,6 +1,6 @@
 # Code map
 
-Where things are on `main`, as of 2026-12-02 (commit `2d5e788`). It describes
+Where things are on `main`, as of 2026-12-03 (commit `84854d1`). It describes
 what exists; it decides nothing. Where it disagrees with a contract
 (ARCHITECTURE, PROTOCOL, ACCEPTANCE, PROCESS, `tasks/tasks.toml`), the
 contract wins. Work in open pull requests is not listed.
@@ -15,7 +15,7 @@ contract wins. Work in open pull requests is not listed.
 | Platform code | `internal/crypto` only |
 | Platform services (`cmd/`) | None yet |
 | CDS adapter (`integration/cds/`) | None yet |
-| Acceptance tests | AT-01 to 05, 12 and 15; they need programs that do not exist yet |
+| Acceptance tests | AT-01 to 05, 09, 11 to 19, 25 and 27 to 30; they need programs that do not exist yet |
 | End-to-end demo (`tests/end-to-end/`) | None yet, so `make demo` fails |
 | Test environment | Local bench written; no live cloud run has been made |
 
@@ -63,11 +63,13 @@ They build the program under test, run it and judge it from outside.
 | --- | --- |
 | `at*_test.go` | `Test_AT_NN`, one per id |
 | `self*_test.go` | Self-tests: each body against fake programs |
-| `authz_test.go`, `cds_test.go` | Shared bodies for the two program kinds |
+| `authz`, `cds`, `gateway`, `receiver`, `promotion`, `control`, `network` `_test.go` | Shared bodies and helpers by program kind |
 | `judge/` | Runs programs under the common rules |
 | `records/` | Writes the shared records |
+| `contract/` | Record encoding for the tests, checked against golden vectors |
+| `netkit/` | Test certificates, clients and servers |
 | `cdssim/` | Builds and runs the real `clapet-sim` |
-| `fake/` | Fake programs: `authz`, `cds`, `probe` |
+| `fake/` | Fake programs: `authz`, `cds`, `gateway`, `receiver`, `promotion`, `control`, `probe`; `kit/` is shared code |
 | `unnamed/` | Helper package |
 
 ## Gate
