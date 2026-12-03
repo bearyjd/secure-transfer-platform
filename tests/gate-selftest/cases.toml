@@ -210,7 +210,7 @@ base = ["patches/stub.patch", "patches/acceptance-synthetic.patch", "patches/wro
 ratchet = ["AT-990"]
 change = "patches/weakened-assertion.patch"
 pre = { required = ["AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
-expect = { stage = "gate", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "gate", outcome = "reject", lines = [
   "tests/acceptance/selftest/synthetic/at990_test.go:14: weakened-assertion: Test_AT_990 is judged by AT-990 and its t.Fatalf became t.Logf, so the failure no longer fails the test",
 ] }
 
@@ -220,7 +220,7 @@ rule = "AGENTS.md rule 5: no skips to get a test to pass"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/t-skip.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/header_test.go:6: test-skip: t.Skip in a test; a test that cannot run must fail, not skip",
 ] }
 
@@ -230,7 +230,7 @@ rule = "AGENTS.md rule 5: no sleeps to get a test to pass"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/time-sleep.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/header_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock",
 ] }
 
@@ -244,7 +244,7 @@ rule = "AGENTS.md rule 6: no network in tests"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/network-call.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network",
 ] }
 
@@ -254,7 +254,7 @@ rule = "AGENTS.md rule 7: no cryptography outside internal/crypto"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/crypto-import.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/header.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto",
 ] }
 
@@ -264,7 +264,7 @@ rule = "AGENTS.md rule 5: no retries to get a test to pass"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/test-retry.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/retry_test.go:12: test-retry: err == nil ends the loop in a test; a test that passes sometimes is failing, so fix the cause, do not retry",
 ] }
 
