@@ -1,0 +1,9 @@
+[Unit]
+Description=Secure transfer platform: run promotion when LOW-DROP's outbox changes
+
+[Path]
+PathChanged=@ROOT@/data/drop-low/outbox
+Unit=stp-promotion.service
+
+[Install]
+WantedBy=stp.target
