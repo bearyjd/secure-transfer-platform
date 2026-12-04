@@ -27,8 +27,8 @@ func TestParseListMakesItsListOnce(t *testing.T) {
 		{"no element", `{"receipts":[]}`, 0},
 		{"one", `{"receipts":["YQ=="]}`, 1},
 		{"white space", " {\n\t\"receipts\" : [ \"YQ==\" , \"YmM=\" , \"\" ] }\r\n", 3},
-		{"the name written with an escape", `{"receipts":["YWJj",""]}`, 2},
-		{"an element written with escapes", `{"receipts":["YQ==","YQ==",""]}`, 3},
+		{"the name written with an escape", `{"\u0072ecei\u0070ts":["YWJj",""]}`, 2},
+		{"an element written with escapes", `{"receipts":["YQ\u003d\u003d","YQ=\u003D","\/\/\/\/",""]}`, 4},
 		{"1000 empty", `{"receipts":[` + strings.Repeat(`"",`, 999) + `""]}`, 1000},
 		{"100001 short", `{"receipts":[` + strings.Repeat(`"YQ==",`, 100000) + `"YmM="]}`, 100001},
 		{"262145 empty", `{"receipts":[` + strings.Repeat(`"",`, 262144) + `""]}`, 262145},
@@ -119,6 +119,7 @@ func FuzzParseListAsBefore(f *testing.F) {
 		`{"receipts":["YQ=="]}`, `{"receipts":["YQ=="],"more":["","",""]}`, `{"receipts":[""`,
 		`{"receipts":["YQ==","\"\"\"\""]}`, ` { "receipts" : [ "" , "" ] } `, `{"receipts":["",{"a":"b"}]}`,
 		`{"receipts":[]} "`, `"`, `{"receipts":["\ud800"]}`, "{\"receipts\":[\"\xff\"]}",
+		`{"\u0072eceipts":["YQ=="]}`, `{"receipts":["YQ\u003d\u003d","\/\/\/\/"]}`, `{"receipts":["YQ=\u0022"]}`,
 	} {
 		f.Add([]byte(seed))
 	}
