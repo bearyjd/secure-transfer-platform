@@ -151,6 +151,22 @@ the same way until it is there:
 mkdir -m 700 $ROOT/data/control-archive
 ```
 
+### Marking the inbox and the archive
+
+`control retire` removes only from a directory marked as an inbox, and writes
+only to one marked as an archive (`docs/ACCEPTANCE.md` section 9.6,
+provisional). `init` does not make the marks, so a person does, once, on every
+appliance, new or old, before the first `retire`:
+
+```sh
+touch $ROOT/data/control-inbox/.retire-inbox
+touch $ROOT/data/control-archive/.retire-archive
+```
+
+Until then `retire` answers `STATE_UNAVAILABLE` and changes nothing. Never mark
+anything under `data/control-state`: a marked ledger of receipts would pass as
+an inbox, and `retire` could empty it.
+
 ### Emptying CONTROL's inbox
 
 `control import` reads at most 256 entries of the inbox in one run, in the order
@@ -169,6 +185,8 @@ into `data/control-archive` and prints how many. A person runs it. No unit
 runs it, no step of the demonstration does, and `control-sync` cannot: it is
 given no archive and its program removes nothing. Never remove the inbox
 itself, never the directory: it is the mount point of the networked container.
+Leave `.retire-inbox` in it. A compromised `control-sync` can remove that mark,
+which only makes `retire` refuse.
 
 ```sh
 # No control-sync is running (no unit starts it).
@@ -183,8 +201,9 @@ $A control --root $ROOT status
 entry only where the state already holds every receipt in it. It writes the
 entry to the archive first and removes it from the inbox after, so a run that is
 stopped loses nothing, and running it again finishes. Exit status 0 means that
-nothing but unfinished writes (names that start with a dot) is left in the
-inbox. Exit status 3 means that entries were kept, each listed in `kept` by its
+nothing but its mark and unfinished writes (names that start with a dot) is left
+in the inbox. A second `retire` while one runs is a fault (exit status 1) that
+changes nothing. Exit status 3 means that entries were kept, each listed in `kept` by its
 position in the order of the names, with a code:
 
 | Code | The entry | What to do |
