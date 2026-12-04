@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
@@ -69,14 +70,18 @@ type Kept struct {
 // the inbox. Where the archive has the same bytes already, nothing is written
 // there.
 //
-// An error is a directory that is not one (a link to one included) or cannot
-// be read, the same directory given as both, a file that cannot be read,
+// An error is a directory that is not one (a link to one included, however
+// its name is written) or cannot be read, the same directory given as both, a file that cannot be read,
 // written or removed, or the error of held. Entries retired before an error
 // stay retired; retired and kept are not meaningful with one.
 func Retire(inbox, archive string, held func(envelopes [][]byte) (bool, error)) (retired int, kept []Kept, ignored int, err error) {
 	if held == nil {
 		return 0, nil, 0, errors.New("audit: retire: no way to ask what the state holds")
 	}
+	// The path that is looked at is the path that is opened: with a trailing
+	// separator or a final "." element, the system follows a link that Lstat
+	// would otherwise report as one.
+	inbox, archive = filepath.Clean(inbox), filepath.Clean(archive)
 	to, err := openArchive(inbox, archive)
 	if err != nil {
 		return 0, nil, 0, err
