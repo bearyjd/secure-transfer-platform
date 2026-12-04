@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/audit"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
@@ -354,6 +355,67 @@ func TestImportRefusesALinkWrittenWithAnEnding(t *testing.T) {
 		t.Fatalf("import: %d %q", got.status, got.stderr)
 	}
 	b.wantState(x, audit.Reconciled)
+}
+
+// A run that takes in more receipts than the line can list records them all,
+// lists as many as fit, and says how many it left out: it neither exits with a
+// fault nor prints nothing for work that is done. The exit status is the one
+// of any run: 0, since nothing was refused. The line is limited to 32 KiB,
+// not 1 MiB, so that the case does not need thousands of signatures checked
+// again by every run.
+func TestImportOfMoreReceiptsThanTheLineHolds(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	x := b.transfer("HIGH")
+	inbox := b.mkdir("inbox")
+	// Each element of accepted is over 100 bytes: these cannot fit in 32 KiB
+	// less the room that refused may take.
+	const total, limit = 300, 32 << 10
+	envelopes := make([][]byte, total)
+	for i := range uint64(total) {
+		envelopes[i] = b.receipt(x, receipts.High, func(r *receipts.Receipt) { r.ReceivedAt -= i })
+	}
+	name, data := b.batch(envelopes...)
+	if err := os.WriteFile(filepath.Join(inbox, name), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	env := environment{stdout: &stdout, stderr: &stderr, now: func() time.Time { return time.Unix(now, 0) }, random: b.random, lineLimit: limit}
+	status := run(b.importArguments(inbox, nil), env)
+	got := result{status, stdout.String(), stderr.String()}
+	if got.status != exitDone || got.stderr != "" {
+		t.Fatalf("status %d, stderr %q", got.status, got.stderr)
+	}
+	if len(got.stdout) >= limit {
+		t.Fatalf("a line of %d bytes", len(got.stdout))
+	}
+	line := line(t, got, exitDone, "accepted", "refused", "ignored", "accepted_omitted")
+	listed, ok := line["accepted"].([]any)
+	if !ok || len(listed) == 0 || len(listed) >= total {
+		t.Fatalf("%d elements listed", len(listed))
+	}
+	if left := fmt.Sprint(line["accepted_omitted"]); left != fmt.Sprint(total-len(listed)) {
+		t.Errorf("%d listed, %d recorded, %v left out", len(listed), total, left)
+	}
+	// What fits is listed: a line within the room that refused may take of the limit.
+	if len(got.stdout) < limit-20<<10 {
+		t.Errorf("a line of %d bytes with %d of %d listed", len(got.stdout), len(listed), total)
+	}
+	if want := acceptedElement(0, x, "HIGH", "COLLECTED"); !strings.Contains(got.stdout, want) {
+		t.Errorf("no element %s", want)
+	}
+	b.wantState(x, audit.Reconciled)
+
+	// All were recorded, so none is taken again, and the line is the usual one.
+	answered(t, b.run(b.importArguments(inbox, nil)), exitDone, imported(nil, nil, 0))
+
+	// A line that is within the limit has the three members and no more.
+	stdout.Reset()
+	env.lineLimit = 0
+	other := b.mkdir("other")
+	if status := run(b.importArguments(other, nil), env); status != exitDone || stdout.String() != imported(nil, nil, 0)+"\n" {
+		t.Errorf("status %d, line %q", status, stdout.String())
+	}
 }
 
 // Import reads, and does not write, the inbox, so an inbox it cannot write is
