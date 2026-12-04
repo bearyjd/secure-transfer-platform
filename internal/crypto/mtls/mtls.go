@@ -25,6 +25,9 @@
 //     nor its own key as a role's there.
 //   - No session is resumed, and a resumed one is refused, so that every
 //     connection passes every check.
+//   - Key exchange groups, cipher suites and signature algorithms are the
+//     toolchain's defaults, which a GODEBUG setting can change. A program calls
+//     CheckProcess at start, and does not run with such a setting.
 //
 // What this package does not decide:
 //
