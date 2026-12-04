@@ -1559,12 +1559,31 @@ connection and reads no signing key. It writes nothing under `--state`, records
 no receipt and judges none. No other command runs it, and `sync` takes no
 `--archive` and removes nothing (section 9).
 
-Checks on the whole run, in order: the appliance file (`CONFIG_INVALID`);
-`--state`, `--inbox` and `--archive` each an existing directory that is not a
-link, and `--archive` not the same directory as `--inbox`, as `--state` or as
-the `receipts` directory of `--state` (`STATE_UNAVAILABLE`); and then that the
+Checks on the whole run, in order: the appliance file (`CONFIG_INVALID`); the
+three directories (`STATE_UNAVAILABLE`), as below; and then that the
 authoritative state verifies, as `status` does it. A run that is refused changes
 nothing.
+
+The three directories are `--state`, `--inbox` and `--archive`. Each of these
+is refused with `STATE_UNAVAILABLE`, and where there is a doubt the run is
+refused:
+
+- one of them is not an existing directory, or is a link. A link is a link
+  however its name is written: a trailing separator or a final `.` element
+  does not make it a directory;
+- the path of one of them has a `..` element;
+- two of them are the same directory, or one lies anywhere below another. So
+  `--inbox` is never the state, its `receipts` or anything else in the state;
+  `--archive` is never in the inbox or in the state; and neither holds the
+  state or the other. The `receipts` directory of the state counts as the
+  state does, wherever a link may lead it. "The same" and "below" are judged
+  of the directories themselves, after every link on the way is followed, so a
+  path that is relative, or that reaches a directory by another way, is judged
+  as the directory it names.
+
+The ledger of the state has the layout of an inbox (section 9), so without the
+last check a `retire` given the state's `receipts` as its inbox would find
+every batch there "imported" and move the authoritative record away.
 
 The inbox is read as section 9.4 reads it: the same list, the same positions,
 names that begin with a dot counted in `ignored` and left where they are. Each
@@ -1613,6 +1632,10 @@ checked by the task's own tests **(provisional)**.
 | An archive that holds other bytes, a link or a directory under the batch's name | kept with `ARCHIVE_CONFLICT`; the inbox and the archive are as before |
 | 257 imported entries | 256 retired; one `INBOX_LIMIT`; a second run retires the last |
 | `--archive` that is not a directory, is a link, or is the directory of `--inbox`, of `--state` or of its `receipts`; `--inbox` that is a link | `STATE_UNAVAILABLE`; nothing changed |
+| `--inbox` that is the directory of `--state` or of its `receipts`, with an archive apart from both, the state holding an imported receipt | `STATE_UNAVAILABLE`; nothing changed: the state holds what it held and `status` says the same |
+| One of `--state`, `--inbox` and `--archive` below another: the inbox or the archive in a directory of the state; the archive in the inbox; the inbox in the archive; the state in the inbox or in the archive. The same where the path is relative, or reaches the directory through a link on the way | `STATE_UNAVAILABLE`; nothing changed |
+| `--state`, `--inbox` or `--archive` that is a link, written with a trailing separator or a final `.` element | `STATE_UNAVAILABLE`; nothing changed |
+| `--state`, `--inbox` or `--archive` with a `..` element in its path, whatever it names | `STATE_UNAVAILABLE`; nothing changed |
 | `retire` run a second time on an inbox it has emptied | `retired` 0; `kept` empty; status 0 |
 | `sync` run with an inbox that holds imported batches | the inbox still holds them: `sync` retires nothing |
 
