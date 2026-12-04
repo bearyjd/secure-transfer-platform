@@ -1,0 +1,9 @@
+# Makes a network that is missing and fails on one that is not as init recorded
+# it.
+[Unit]
+Description=Secure transfer platform: the appliance's two networks
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B @APPLIANCE@ networks --root @ROOT@ create

@@ -6,9 +6,11 @@ PROG=test.sh
 
 usage() {
 	cat <<'EOF'
-usage: test.sh --run RUN_ID
-       test.sh --one-shot --ttl DURATION --operator-cidr A.B.C.D/32 --confirm-create
-               [--environment NAME] [--region SLUG]
+usage: test.sh --run RUN_ID [--runs-dir DIR]
+       test.sh --one-shot --ttl DURATION --operator-cidr A.B.C.D/32
+               --expected-default-vpc ID --confirm-create
+               [--environment NAME] [--region SLUG] [--expected-droplets N]
+               [--runs-dir DIR]
 
 --run tests a run made by up.sh and leaves it up.
 --one-shot creates a run, tests it and destroys it, whether the creation or
@@ -16,7 +18,7 @@ the test failed or not. It takes the same options as up.sh.
 EOF
 }
 
-parse_args "--run --one-shot --ttl --operator-cidr --confirm-create --environment --region" "$@"
+parse_args "--run --one-shot --ttl --operator-cidr --confirm-create --environment --region --expected-default-vpc --expected-droplets --runs-dir" "$@"
 
 if [ "$ONE_SHOT" -eq 1 ]; then
 	[ -z "$RUN_ID" ] || die "refusing: --one-shot and --run do not go together"

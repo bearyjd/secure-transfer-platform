@@ -1,0 +1,17 @@
+[Unit]
+Description=Secure transfer platform: simulated HIGH-DROP receiver
+Requires=stp-networks.service
+After=stp-networks.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -B @APPLIANCE@ run --root @ROOT@ drop-high
+# podman passes SIGTERM on to the program, which then exits 0.
+KillMode=mixed
+TimeoutStopSec=60
+ExecStopPost=-/usr/bin/podman rm --force --ignore @NAME@-drop-high
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=stp.target

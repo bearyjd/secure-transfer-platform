@@ -228,6 +228,32 @@ run "three_droplets_as_designed" {
 
 # -- operator_cidr ------------------------------------------------------------
 
+run "debian_for_an_l4_run" {
+  command = plan
+
+  variables {
+    image = "debian-13-x64"
+  }
+
+  assert {
+    condition = alltrue([
+      for d in [digitalocean_droplet.bench, digitalocean_droplet.high_drop, digitalocean_droplet.low_drop] :
+      d.image == "debian-13-x64"
+    ])
+    error_message = "every droplet takes the image asked for"
+  }
+}
+
+run "refuses_another_image" {
+  command = plan
+
+  variables {
+    image = "fedora-42-x64"
+  }
+
+  expect_failures = [var.image]
+}
+
 run "narrow_range_accepted" {
   command = plan
   variables { operator_cidr = "203.0.113.0/24" }

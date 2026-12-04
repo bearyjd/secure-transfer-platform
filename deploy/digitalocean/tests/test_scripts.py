@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import select
+import shutil
 import signal
 import stat
 import subprocess
@@ -19,10 +20,34 @@ import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
-SCRIPTS = HERE.parent
+SOURCE = HERE.parent
+# The scripts that are run, in a repository of their own with one commit: they
+# resolve and archive the commit of the repository they are in, and the
+# checkout this test is in may have no repository the test can read (a work
+# tree mounted into a container, for one). Made by setUpModule.
+SCRIPTS = SOURCE
 TOKEN = "fake-token-for-offline-tests-9c4d"
 CIDR = "203.0.113.7/32"
-CREATE = ["--ttl", "2h", "--operator-cidr", CIDR, "--confirm-create"]
+VPC = "0f0e0d0c-default-vpc"
+CREATE = ["--ttl", "2h", "--operator-cidr", CIDR, "--expected-default-vpc", VPC,
+          "--confirm-create"]
+
+
+def setUpModule():
+    global SCRIPTS
+    scratch = tempfile.TemporaryDirectory(prefix="stp-vtest-tree-")
+    unittest.addModuleCleanup(scratch.cleanup)
+    tree = pathlib.Path(scratch.name) / "repo"
+    shutil.copytree(SOURCE, tree / "deploy/digitalocean",
+                    ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    shutil.copytree(SOURCE.parent.parent / "infrastructure", tree / "infrastructure",
+                    ignore=shutil.ignore_patterns(".terraform", "*.tfstate*", "__pycache__"))
+    git = ["git", "-C", str(tree), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+           "-c", "commit.gpgsign=false"]
+    env = {"PATH": os.environ["PATH"], "HOME": scratch.name}
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "scripts under test"]):
+        subprocess.run([*git, *args], env=env, check=True, capture_output=True)
+    SCRIPTS = tree / "deploy/digitalocean"
 
 
 class Case(unittest.TestCase):
@@ -38,6 +63,7 @@ class Case(unittest.TestCase):
             "ENGINE": str(HERE / "stubs/engine"),
             "STP_VTEST_RUNS": str(self.runs),
             "STP_VTEST_ACCOUNT_CHECK": str(HERE / "stubs/account-check"),
+            "STP_VTEST_INVENTORY": str(HERE / "stubs/inventory"),
             "STP_VTEST_BOOT_DEADLINE": "0",
             "STUB_LOG": str(self.log),
             "DIGITALOCEAN_TOKEN": TOKEN,
@@ -132,7 +158,7 @@ class Refusals(Case):
     def test_longest_and_shortest_lifetimes_are_accepted(self):
         for ttl in ("15m", "8h", "480m"):
             done = self.script("up.sh", "--ttl", ttl, "--operator-cidr", CIDR,
-                               "--confirm-create")
+                               "--expected-default-vpc", VPC, "--confirm-create")
             self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_without_token(self):
@@ -443,6 +469,106 @@ class Down(Case):
         other.mkdir()
         self.script("down.sh", "--run", run.name)
         self.assertEqual(self.run_dirs(), [other])
+
+
+class DownRefusesWhatIsNotARun(Case):
+    """Nothing is removed that prepare_run did not make whole, or that a live
+    process is still making."""
+
+    def down(self, run):
+        return self.script("down.sh", "--run", run.name)
+
+    def assert_untouched(self, run, done):
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(run.is_dir(), done.stdout + done.stderr)
+        self.assertNotIn("local files removed", done.stdout + done.stderr)
+        self.assertEqual(self.steps(), [])
+
+    def dead_pid(self):
+        child = subprocess.Popen(["true"])
+        child.wait()
+        return child.pid
+
+    def test_a_directory_that_is_not_a_run_is_kept(self):
+        run = self.runs / "deadbeef"
+        run.mkdir(parents=True)
+        (run / "precious.txt").write_text("not a run")
+        self.assert_untouched(run, self.down(run))
+        self.assertTrue((run / "precious.txt").exists())
+
+    def test_a_meta_file_and_an_empty_tofu_directory_are_not_a_run(self):
+        run = self.runs / "cafebabe"
+        (run / "tofu").mkdir(parents=True)
+        (run / "meta").write_text("environment=stp-vtest\nregion=nyc3\n")
+        self.assert_untouched(run, self.down(run))
+
+    def test_a_symbolic_link_is_not_followed(self):
+        target = self.scratch / "elsewhere"
+        target.mkdir()
+        (target / "precious.txt").write_text("x")
+        self.runs.mkdir()
+        link = self.runs / "deadbeef"
+        link.symlink_to(target)
+        done = self.down(link)
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue((target / "precious.txt").exists())
+
+    def test_every_file_a_run_always_has_is_required(self):
+        for missing in ("meta", "tofu/run.auto.tfvars.json", "id_ed25519", "owner"):
+            with self.subTest(missing=missing):
+                run = self.up()
+                (run / "apply-started").unlink()
+                (run / missing).unlink()
+                self.assert_untouched(run, self.down(run))
+                shutil.rmtree(run)
+
+    def test_a_run_whose_meta_names_no_valid_environment_is_kept(self):
+        run = self.up()
+        (run / "meta").write_text("environment=../x\nregion=nyc3\n")
+        self.assert_untouched(run, self.down(run))
+
+    def test_a_run_that_started_applying_without_its_files_is_kept(self):
+        run = self.up()
+        (run / "id_ed25519").unlink()
+        self.assert_untouched(run, self.down(run))
+
+    def test_a_run_a_live_process_is_still_making_is_kept(self):
+        run = self.up()
+        (run / "apply-started").unlink()
+        (run / "owner").write_text(f"{os.getpid()}\n")
+        self.assert_untouched(run, self.down(run))
+
+    def test_an_owner_file_that_names_no_process_is_kept(self):
+        run = self.up()
+        (run / "apply-started").unlink()
+        (run / "owner").write_text("not a number\n")
+        self.assert_untouched(run, self.down(run))
+
+    def test_a_run_is_marked_with_its_creator_when_it_is_made(self):
+        run = self.up()
+        self.assertRegex((run / "owner").read_text(), r"^[0-9]+\n$")
+
+    def test_a_whole_run_whose_creator_has_gone_is_removed(self):
+        run = self.up()
+        (run / "apply-started").unlink()
+        (run / "owner").write_text(f"{self.dead_pid()}\n")
+        done = self.down(run)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("apply never started", done.stdout + done.stderr)
+        self.assertEqual(self.run_dirs(), [])
+        self.assertEqual(self.steps(), [])
+
+    def test_a_one_shot_that_fails_while_making_its_run_still_removes_it(self):
+        broken = self.scratch / "broken-bin"
+        broken.mkdir()
+        tool = broken / "ssh-keygen"
+        tool.write_text("#!/bin/sh\nexit 1\n")
+        tool.chmod(0o755)
+        done = self.script("test.sh", "--one-shot", *CREATE,
+                           PATH=f"{broken}:{self.env['PATH']}")
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.run_dirs(), [])
+        self.assertEqual(self.steps(), [])
 
 
 class Test(Case):

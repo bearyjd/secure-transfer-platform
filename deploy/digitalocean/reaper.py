@@ -101,8 +101,13 @@ class Api:
                               f"{clean(exc, self._token)}") from None
 
     def pages(self, url, what, parse):
-        """Every item of a listing of `what`s, following every page."""
-        found, visited = [], set()
+        """Every item of a listing of `what`s, following every page.
+
+        A reply that carries meta.total says how many items the whole listing
+        has. A listing that ends with fewer (or more) different items than that
+        is cut short or inconsistent, and is an error, never a smaller listing.
+        """
+        found, visited, totals = {}, set(), set()
         while url:
             if url in visited or len(visited) >= MAX_PAGES:
                 raise ReaperError(f"the {what} listing does not end")
@@ -113,7 +118,14 @@ class Api:
                                   f"{clean(_message(reply.body), self._token)}")
             try:
                 page = json.loads(reply.body)
-                found += [parse(item) for item in page[f"{what}s"]]
+                for item in [parse(item) for item in page[f"{what}s"]]:
+                    found.setdefault(repr(item), item)
+                meta = page.get("meta")
+                if isinstance(meta, dict) and "total" in meta:
+                    total = meta["total"]
+                    if type(total) is not int or total < 0:
+                        raise TypeError("total is not a count")
+                    totals.add(total)
                 links = page.get("links") or {}
                 url = (links.get("pages") or {}).get("next")
                 if url is not None and not isinstance(url, str):
@@ -121,7 +133,13 @@ class Api:
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 raise ReaperError(f"listing {what}s failed: unexpected reply "
                                   f"({type(exc).__name__})") from None
-        return found
+        if len(totals) > 1:
+            raise ReaperError(f"the {what} listing is not consistent: its pages give "
+                              "different totals")
+        if totals and totals != {len(found)}:
+            raise ReaperError(f"the {what} listing is not complete: {len(found)} found, "
+                              f"the reply says {next(iter(totals))}")
+        return list(found.values())
 
     def droplets(self, tag):
         """Every droplet the API returns for a tag, following every page."""

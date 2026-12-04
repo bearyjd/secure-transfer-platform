@@ -1,0 +1,17 @@
+# Example for HIGH-DROP. Synthetic-data development only.
+#
+# The receiver reads no YAML. Each entry below is one flag of
+# "receiver serve" (docs/ACCEPTANCE.md section 7): "name: value" stands for
+# "--name value". The paths are placeholders. Keys and certificates are made
+# outside this repository; how production ones are made, rotated and revoked is
+# an open decision (D-19).
+appliance: /etc/receiver/appliance.cbor     # record 10, role HIGH-DROP
+signing-key: /etc/receiver/receipt.key      # 32-byte seed, own receipt-signing-high key
+state: /var/lib/receiver/state              # existing directory, owned by this receiver alone
+listen: "127.0.0.1:8443"                    # an IP address and a port
+tls-cert: /etc/receiver/tls.pem             # must name high-drop.synthetic.invalid and cover no LOW name, or no start
+tls-key: /etc/receiver/tls.key
+client-ca: /etc/receiver/client-ca.pem
+gateway-cert: /etc/receiver/gateway.pem
+management-cert: /etc/receiver/management.pem
+promotion-cert: /etc/receiver/promotion.pem # required for HIGH-DROP; the three role keys differ

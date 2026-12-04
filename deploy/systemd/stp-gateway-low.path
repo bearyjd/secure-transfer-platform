@@ -1,0 +1,9 @@
+[Unit]
+Description=Secure transfer platform: run the LOW gateway when its spool changes
+
+[Path]
+PathChanged=@ROOT@/data/low-side/spool
+Unit=stp-gateway-low.service
+
+[Install]
+WantedBy=stp.target
