@@ -54,7 +54,7 @@ already have one.
    id is recorded as passing yet.
 3. `python3 tools/plan.py ready --git` lists the tasks that can start.
 
-`deploy/digitalocean/l4.sh` has never been run against a cloud, so AT-20 and
-AT-21 are unproven.
+`main` records no run of `deploy/digitalocean/l4.sh` against a cloud, and
+AT-20 and AT-21 are unproven.
 
 The cross-domain device is clapet, in `clapet/`.

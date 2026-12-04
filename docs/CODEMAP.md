@@ -6,7 +6,8 @@ what exists; it decides nothing. Where it disagrees with a contract
 contract wins. Work in open pull requests is not listed.
 
 Much of the code below is marked provisional by its own task: what was left
-open or proposed is in `docs/requests/`, by task. The cryptographic code still
+open or proposed is in `docs/requests/`, one file for each task that filed
+one, and `F1.md`. The cryptographic code still
 needs a person's review. Synthetic data only.
 
 ## At a glance
@@ -23,7 +24,7 @@ needs a person's review. Synthetic data only.
 | End-to-end demonstration (`tests/end-to-end/`) | `TestMilestoneDemo`, on loopback with `clapet-sim`; `make demo` shows it |
 | Soak and fault injection (`tests/soak/`) | Short run in `make verify`; no scheduled soak has been run |
 | Single-host appliance (`deploy/podman/`, `deploy/systemd/`) | Container images, appliance definition, systemd user units |
-| Test environment | Local bench; DigitalOcean scripts. `l4.sh` has never been run against a cloud, so AT-20 and AT-21 are unproven |
+| Test environment | Local bench; DigitalOcean scripts. `main` records no run of `l4.sh` against a cloud, and AT-20 and AT-21 are unproven |
 
 ## Contracts
 
@@ -51,10 +52,10 @@ encoder).
 
 A run prints one JSON line and exits 0 when done or 3 when refused; 1 is a
 fault and 2 a usage error. `receiver serve` is a server: it prints a readiness
-line once it listens and exits 0 on SIGTERM. None reads YAML or an environment
-variable: a program's configuration is its appliance record (record 10) and
-its flags, and `config/*.example.yaml` only list those flags for a person to
-read.
+line once it listens and exits 0 on SIGTERM. None parses YAML or reads an
+environment variable: a program's configuration is its appliance record
+(record 10), its flags and the files they name. No program reads the files in
+`config/` at run time ([below](#deployment-and-test-environment)).
 
 | Path | Role | Subcommands | Built on |
 | --- | --- | --- | --- |
@@ -63,7 +64,7 @@ read.
 | `cmd/gateway` | HIGH-GATEWAY or LOW-GATEWAY, by its appliance record | `run-once`, `status` | `internal/queue`, `crypto/mtls` |
 | `cmd/receiver` | HIGH-DROP or LOW-DROP, by its appliance record | `serve` | `internal/api`, `storage`, `receipts`, `crypto/mtls` |
 | `cmd/promotion` | Beside LOW-DROP: sends eligible collected LOW packages to HIGH-DROP | `run-once` | `internal/receipts`, `crypto/mtls` |
-| `cmd/transferctl` | Development and administration tool | `dev init`, `authorization create`, `authorization verify`, `package inspect`, `receipt verify`, `config check` | `internal/authorization`, `manifest`, `policy`, `receipts` |
+| `cmd/transferctl` | Development and administration tool | `dev init`, `authorization create`, `authorization verify`, `package inspect`, `receipt verify`, `config check` | `internal/authorization`, `policy`, `provenance`, `receipts` |
 
 `control label` draws a PNG; it drives no printer. `transferctl` opens no
 connection and its interface is fixed by no contract
@@ -204,9 +205,9 @@ Start at `clapet/README.md`.
 
 | Path | What |
 | --- | --- |
-| [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance (ARCHITECTURE, profile A) for rootless podman: `Containerfile` with one image for each program and `clapet-sim`; `appliance.py` builds, initialises and runs it; `demo.py` runs the milestone demonstration in containers, with `demotool/` as its helper. Provisional (`docs/requests/T-120.md`) |
+| [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance (ARCHITECTURE, profile A) for rootless podman: `Containerfile` with one image for each of the six programs, one for `clapet-sim` and one for `demotool`; `appliance.py` builds, initialises and runs it; `demo.py` runs the milestone demonstration in containers, with `demotool/` as its helper, which no service runs. Provisional (`docs/requests/T-120.md`) |
 | [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units that start those containers; `appliance.py render-systemd` fills them in |
-| `config/*.example.yaml` | The flags of each program, for a person to read. Nothing reads these files |
+| `config/*.example.yaml` | Examples for a person to read; no program reads them at run time. `source.example.yaml` is an example release policy, in the JSON that `source --policy` takes. `control.example.yaml` describes an appliance record and the flags of each command. The gateway, receiver and promotion files list the flags of a run. Tests check three of them: `internal/policy` parses the source one, and `cmd/gateway` and `cmd/promotion` hold theirs to the program's flags |
 | [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: `clapet-sim` and stand-in appliance containers. It predates the programs and does not run them |
 | [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Create, test, destroy and reap scripts. `l4.sh` with `l4/` creates a run, deploys the programs on three hosts, probes them and destroys it; `inventory.py`, `leftovers.py`, `deadline.py` and `account.py` guard the account and the run's lifetime |
 | [`infrastructure/`](../infrastructure/README.md) | OpenTofu definition |
@@ -215,12 +216,11 @@ Start at `clapet/README.md`.
 `make verify` nor CI runs them. `make verify` does not run
 `infrastructure/check.sh` or the tests of `deploy/virtual/`. The
 DigitalOcean README records one live run of the local bench there, on
-2026-12-01, and that `l4.sh` has not been run against a cloud: nothing here
-is L4 evidence.
+2026-12-01, and no run of `l4.sh`: nothing on `main` is L4 evidence.
 
 ## Other
 
 - `docs/HANDOFF.md`: master engineering handoff.
-- `docs/requests/`: what blocked or was left provisional, by task.
+- `docs/requests/`: what blocked or was left provisional, by task; `F1.md` is the request behind D-33.
 - `hardware/BOM.md`: hardware list.
 - `renovate.json`: dependency updates, Go modules only.
