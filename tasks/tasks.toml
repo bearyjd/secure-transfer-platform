@@ -70,6 +70,15 @@ acceptance = []
 done = "docs/ACCEPTANCE.md fixes the SOURCE program, once the owner has said what separates a replay from an authorized retry and set a test policy file format."
 
 [[task]]
+id = "T-007"
+title = "Code map and a current README"
+role = "lead"
+depends = []
+paths = ["README.md", "docs/CODEMAP.md", "tests/gate-selftest/README.md", "tests/gate-selftest/cases.toml"]
+acceptance = []
+done = "docs/CODEMAP.md says where things are on main; README.md and the gate self-test notes claim nothing that main does not hold."
+
+[[task]]
 id = "T-010"
 title = "Cryptographic wrappers: Ed25519, age recipients, SHA-256"
 role = "implementer"
