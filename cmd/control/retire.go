@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/audit"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
@@ -44,8 +47,9 @@ func (r retireLine) exitStatus() int {
 //
 //	CONFIG_INVALID      the appliance file
 //	STATE_UNAVAILABLE   --state, --inbox or --archive is not an existing directory,
-//	                    or is a link; or --archive is the directory of --inbox, of
-//	                    --state or of its receipts
+//	                    is a link, or has a ".." element in its path; or two of
+//	                    them are the same directory, or one is below another
+//	                    (the receipts of the state count as the state does)
 //	STATE_INVALID       a record or a receipt in the state does not verify
 //
 // Then each entry of the inbox is retired or kept on its own (audit.Retire):
@@ -56,27 +60,39 @@ func retire(a retireArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := plainDirectory(a.state, "the state directory"); err != nil {
-		return nil, err
+	given := []*place{
+		{path: a.state, what: "the state directory"},
+		{path: a.inbox, what: "the inbox"},
+		{path: a.archive, what: "the archive"},
 	}
-	if err := plainDirectory(a.inbox, "the inbox"); err != nil {
-		return nil, err
-	}
-	if err := plainDirectory(a.archive, "the archive"); err != nil {
-		return nil, err
-	}
-	for _, other := range []struct{ path, what string }{
-		{a.inbox, "the inbox"},
-		{a.state, "the state directory"},
-		{within(a.state, receiptsDir), "the receipts of the state"},
-	} {
-		same, err := sameDirectory(a.archive, other.path)
-		if err != nil {
-			return nil, fmt.Errorf("retire: %w", err)
+	for _, g := range given {
+		// Tidying "link/.." away would name the directory beside the link, and
+		// the system the one beside what the link leads to. Retire removes
+		// files, so it does not choose between them.
+		if slices.Contains(strings.Split(filepath.ToSlash(g.path), "/"), "..") {
+			return nil, refuse(stateUnavailable, "the path of %s has a \"..\" element", g.what)
 		}
-		if same {
-			return nil, refuse(stateUnavailable, "the archive is %s", other.what)
+		// The path that is looked at is the path that is opened: with a trailing
+		// separator or a final "." element, the system follows a link that Lstat
+		// would otherwise report as one.
+		g.path = filepath.Clean(g.path)
+		if err := plainDirectory(g.path, g.what); err != nil {
+			return nil, err
 		}
+	}
+	a.state, a.inbox, a.archive = given[0].path, given[1].path, given[2].path
+	// The ledger has the layout of an inbox and holds every batch of its own:
+	// as the inbox, all of it would be moved away. Its directory counts as the
+	// state does, wherever a link may lead it. It need not be there yet.
+	places := given
+	ledgerDir := within(a.state, receiptsDir)
+	if _, err := os.Stat(ledgerDir); err == nil {
+		places = append(places, &place{path: ledgerDir, what: "the receipts of the state", of: given[0]})
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("retire: look at a directory: %w", err)
+	}
+	if err := apart(places); err != nil {
+		return nil, err
 	}
 	state, err := openStore(a.state)
 	if err != nil {
@@ -97,19 +113,62 @@ func retire(a retireArgs) (any, error) {
 	return line, nil
 }
 
-// sameDirectory reports whether two paths name one file. A second path that
-// names nothing is not the first.
-func sameDirectory(path, other string) (bool, error) {
-	first, err := os.Stat(path)
-	if err != nil {
-		return false, fmt.Errorf("look at a directory: %w", err)
+// place is a directory that a retire is given, or one that counts as a part
+// of one it is given.
+type place struct {
+	path, what string
+	// of is the place that this one is a part of, and so lies in by design.
+	of *place
+	// above is the directory and then every directory it lies in, up to the
+	// top, each after the links on the way to it were followed.
+	above []fs.FileInfo
+}
+
+// apart refuses, with STATE_UNAVAILABLE, places of which two are the same
+// directory or of which one lies anywhere below another. It judges the
+// directories and not how their paths are written: every link on the way is
+// followed, a relative path is taken from the working directory, and two
+// directories are the same where the system says they are one file. A
+// directory that cannot be found or looked at, or a parent of one, is a
+// fault: where it cannot be told, nothing is moved.
+func apart(places []*place) error {
+	for _, p := range places {
+		absolute, err := filepath.Abs(p.path)
+		if err != nil {
+			return fmt.Errorf("retire: find a directory: %w", err)
+		}
+		at, err := filepath.EvalSymlinks(absolute)
+		if err != nil {
+			return fmt.Errorf("retire: find a directory: %w", err)
+		}
+		for {
+			info, err := os.Stat(at)
+			if err != nil {
+				return fmt.Errorf("retire: look at a directory: %w", err)
+			}
+			p.above = append(p.above, info)
+			parent := filepath.Dir(at)
+			if parent == at {
+				break
+			}
+			at = parent
+		}
 	}
-	second, err := os.Stat(other)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+	for _, p := range places {
+		for _, other := range places {
+			if p == other || p.of == other || other.of == p {
+				continue
+			}
+			for depth, holder := range p.above {
+				if !os.SameFile(holder, other.above[0]) {
+					continue
+				}
+				if depth == 0 {
+					return refuse(stateUnavailable, "%s is %s", p.what, other.what)
+				}
+				return refuse(stateUnavailable, "%s is in %s", p.what, other.what)
+			}
+		}
 	}
-	if err != nil {
-		return false, fmt.Errorf("look at a directory: %w", err)
-	}
-	return os.SameFile(first, second), nil
+	return nil
 }
