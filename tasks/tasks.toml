@@ -20,7 +20,7 @@ id = "T-001"
 title = "Threat model and decision records for every provisional default"
 role = "lead"
 depends = []
-paths = ["docs/THREAT-MODEL.md", "docs/adr/", "docs/DECISIONS.md"]
+paths = ["docs/THREAT-MODEL.md", "docs/adr/", "docs/DECISIONS.md", "docs/reviews/"]
 acceptance = []
 done = "Every threat in the handoff's list has a row; every provisional decision has an ADR."
 
