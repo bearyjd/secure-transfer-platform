@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,7 +17,7 @@ func importedBench(t *testing.T) (b *bench, x transferred, inbox, archive string
 	t.Helper()
 	b = newBench(t)
 	x = b.transfer("HIGH")
-	inbox, archive = b.mkdir("inbox"), b.mkdir("archive")
+	inbox, archive = b.inboxDir(), b.archiveDir()
 	name, data := b.batch(b.receipt(x, receipts.High))
 	b.put(inbox, name, data)
 	if got := b.run(b.importArguments(inbox, nil)); got.status != exitDone {
@@ -44,6 +46,8 @@ func TestRetireRefusesTheStateAsTheInbox(t *testing.T) {
 		"the ledger by a link on a way": filepath.Join(way, "receipts"),
 	} {
 		t.Run(name, func(t *testing.T) {
+			// Marked, so that it is the check of the directories that refuses.
+			b.markFor(t, path, inboxMark)
 			b.refused(b.retireArguments(inbox, archive, flags{"--inbox": &path}), "STATE_UNAVAILABLE")
 		})
 	}
@@ -90,10 +94,31 @@ func TestRetireRefusesDirectoriesBelowEachOther(t *testing.T) {
 		"the state in the archive as given":  {"--state": value(filepath.Join(archive, "below"))},
 	} {
 		t.Run(name, func(t *testing.T) {
+			markTargets(t, b, inbox, changes)
 			b.refused(b.retireArguments(inbox, archive, changes), "STATE_UNAVAILABLE")
 		})
 	}
 	b.wantState(x, audit.Reconciled)
+}
+
+// markTargets marks the inbox or the archive that changes names, where it is
+// not marked already, so that it is the check of the directories that refuses
+// and not the check of the markers. A run that gives one directory as both
+// cannot be marked for both: either check refuses it.
+func markTargets(t *testing.T, b *bench, inbox string, changes flags) {
+	t.Helper()
+	in, to := changes["--inbox"], changes["--archive"]
+	if to != nil && *to == "inbox" || to != nil && *to == inbox {
+		return
+	}
+	for dir, mark := range map[*string]string{in: inboxMark, to: archiveMark} {
+		if dir == nil {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(*dir, mark)); errors.Is(err, fs.ErrNotExist) {
+			b.markFor(t, *dir, mark)
+		}
+	}
 }
 
 // A link is a link however its name is written, for each of the three
@@ -153,6 +178,7 @@ func TestRetireJudgesRelativePathsAsDirectories(t *testing.T) {
 		"a relative state in the inbox":      {"--state": value("state"), "--inbox": &b.dir},
 	} {
 		t.Run(name, func(t *testing.T) {
+			markTargets(t, b, inbox, changes)
 			b.refused(b.retireArguments(inbox, archive, changes), "STATE_UNAVAILABLE")
 		})
 	}

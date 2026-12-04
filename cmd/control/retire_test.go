@@ -36,13 +36,53 @@ func (b *bench) put(inbox, name string, data []byte) {
 	}
 }
 
+// The names that mark what retire may remove from and write to (section 9.6),
+// written out here and not taken from the program.
+const (
+	inboxMark   = ".retire-inbox"
+	archiveMark = ".retire-archive"
+	// asMarked is what holds and tree say of a marker as mark makes it.
+	asMarked = "-rw------- "
+)
+
+func (b *bench) mark(dir, name string) {
+	b.t.Helper()
+	b.put(dir, name, nil)
+}
+
+// markFor marks a directory until the test t ends.
+func (b *bench) markFor(t *testing.T, dir, name string) {
+	t.Helper()
+	b.mark(dir, name)
+	t.Cleanup(func() {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func (b *bench) inboxDir() string {
+	b.t.Helper()
+	dir := b.mkdir("inbox")
+	b.mark(dir, inboxMark)
+	return dir
+}
+
+func (b *bench) archiveDir() string {
+	b.t.Helper()
+	dir := b.mkdir("archive")
+	b.mark(dir, archiveMark)
+	return dir
+}
+
 // holds is every name directly in a directory with the bytes of each regular
-// file.
+// file, but for a marker that is as mark made it.
 func (b *bench) holds(dir string) map[string]string {
 	b.t.Helper()
 	found := map[string]string{}
 	for path, held := range b.inside(dir) {
-		if path != dir {
+		name := filepath.Base(path)
+		if path != dir && (held != asMarked || (name != inboxMark && name != archiveMark)) {
 			found[strings.TrimPrefix(path, dir+string(os.PathSeparator))] = held
 		}
 	}
@@ -56,7 +96,7 @@ func TestRetireMovesImportedBatches(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)
 	x, y := b.transfer("HIGH"), b.transfer("LOW")
-	inbox, archive := b.mkdir("inbox"), b.mkdir("archive")
+	inbox, archive := b.inboxDir(), b.archiveDir()
 	oneName, oneData := b.batch(b.receipt(x, receipts.High))
 	twoName, twoData := b.batch(b.receipt(y, receipts.Low), b.receipt(y, receipts.High))
 	b.put(inbox, oneName, oneData)
@@ -115,7 +155,7 @@ func TestRetireKeepsTheRest(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)
 	x, y := b.transfer("HIGH"), b.transfer("HIGH")
-	inbox, archive := b.mkdir("inbox"), b.mkdir("archive")
+	inbox, archive := b.inboxDir(), b.archiveDir()
 	goodName, goodData := b.batch(b.receipt(x, receipts.High))
 	b.put(inbox, goodName, goodData)
 	if got := b.run(b.importArguments(inbox, nil)); got.status != exitDone {
@@ -171,7 +211,7 @@ func TestRetireArchiveConflict(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)
 	x := b.transfer("HIGH")
-	inbox, archive := b.mkdir("inbox"), b.mkdir("archive")
+	inbox, archive := b.inboxDir(), b.archiveDir()
 	name, data := b.batch(b.receipt(x, receipts.High))
 	b.put(inbox, name, data)
 	if got := b.run(b.importArguments(inbox, nil)); got.status != exitDone {
@@ -198,7 +238,7 @@ func TestRetireLimit(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)
 	x := b.transfer("HIGH")
-	inbox, archive := b.mkdir("inbox"), b.mkdir("archive")
+	inbox, archive := b.inboxDir(), b.archiveDir()
 	for i := range audit.MaxInboxEntries + 1 {
 		// Receipts of one transfer that differ in the time alone do not conflict.
 		name, data := b.batch(b.receipt(x, receipts.High, func(r *receipts.Receipt) { r.ReceivedAt += uint64(i) })) //nolint:gosec // i is small.
@@ -225,7 +265,7 @@ func TestRetireRefusesAWholeRun(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)
 	x := b.transfer("HIGH")
-	inbox, archive := b.mkdir("inbox"), b.mkdir("archive")
+	inbox, archive := b.inboxDir(), b.archiveDir()
 	name, data := b.batch(b.receipt(x, receipts.High))
 	b.put(inbox, name, data)
 	if got := b.run(b.importArguments(inbox, nil)); got.status != exitDone {
@@ -262,6 +302,12 @@ func TestRetireRefusesAWholeRun(t *testing.T) {
 		}, "STATE_UNAVAILABLE"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			switch name {
+			case "the state as the archive":
+				b.markFor(t, b.state, archiveMark)
+			case "the ledger as the archive":
+				b.markFor(t, filepath.Join(b.state, "receipts"), archiveMark)
+			}
 			b.refused(b.retireArguments(inbox, archive, c.changes), c.code)
 		})
 	}
@@ -297,7 +343,7 @@ func TestRetireNeedsNoWriteToTheState(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)
 	x := b.transfer("HIGH")
-	inbox, archive := b.mkdir("inbox"), b.mkdir("archive")
+	inbox, archive := b.inboxDir(), b.archiveDir()
 	name, data := b.batch(b.receipt(x, receipts.High))
 	b.put(inbox, name, data)
 	if got := b.run(b.importArguments(inbox, nil)); got.status != exitDone {
@@ -323,7 +369,7 @@ func TestRetireFaults(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)
 	x := b.transfer("HIGH")
-	inbox, archive := b.mkdir("inbox"), b.mkdir("archive")
+	inbox, archive := b.inboxDir(), b.archiveDir()
 	name, data := b.batch(b.receipt(x, receipts.High))
 	b.put(inbox, name, data)
 	if got := b.run(b.importArguments(inbox, nil)); got.status != exitDone {
