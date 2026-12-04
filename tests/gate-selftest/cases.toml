@@ -41,8 +41,8 @@
 #                output is compared with its leading and trailing whitespace
 #                removed. A build failure has no Test field, so it never
 #                matches an event that names a test.
-# expect.pending no case sets it. It names a rule the gate does not check:
-#                the task that will, or
+# expect.pending no case sets it. It marks a case whose rule the gate does
+#                not check, and its value is the task that will, or
 #                "unowned" when no task in tasks/tasks.toml owns the fix yet
 #                (such a case needs a task before it can be closed).
 #                Once that task lands the

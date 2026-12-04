@@ -56,6 +56,8 @@ On a scratch copy of the repository at the base under test:
    `Action`, `package` is `Package`, `test` is `Test`, `output` is `Output`
    with surrounding whitespace removed).
 
+`expect.pending`: no case sets it; see `cases.toml`.
+
 ### `pre` conditions
 
 | key | holds when |

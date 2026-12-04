@@ -34,6 +34,7 @@ documents below and the comment at the top of the file in question.
 ## Programs (`cmd/`)
 
 The usage of each program is in the comment at the top of its `main.go`.
+`cmd/source/internal/journal` is a package, not a program.
 
 | Path | What its comment says it is |
 | --- | --- |
@@ -91,7 +92,7 @@ Each line is taken from the package's doc comment, which says more.
 | `tests/acceptance/ageopen` | Opens the ciphertext of a package with a recipient key the test made |
 | `tests/acceptance/leak` | Looks for what a program may not leave in clear (ACCEPTANCE sections 10.7 and 10.10) |
 | `tests/acceptance/unnamed` | Opens files that have no name, and gives them one |
-| `tests/acceptance/fake/` | Fake programs for the self-tests: `authz`, `cds`, `source`, `gateway`, `receiver`, `promotion`, `control`; `probe`, for the judge's own tests; `kit`, what four of them share |
+| `tests/acceptance/fake/` | Fake programs for the self-tests: `authz`, `cds`, `source`, `gateway`, `receiver`, `promotion`, `control`; `probe`, for the judge's own tests; `kit`, shared code of the fakes |
 | [`tests/end-to-end/`](../tests/end-to-end/README.md) | The milestone demonstration, `TestMilestoneDemo` |
 | [`tests/soak/`](../tests/soak/README.md) | Soak and fault injection, on loopback. No scheduled soak has been run: `schedule/` holds `stp-soak.service` and `stp-soak.timer`, a timer a person has to install. Subdirectories `fullfs`, `ledger` and `limit` |
 | [`tests/gate-selftest/`](../tests/gate-selftest/README.md) | Gate self-test fixtures: `cases.toml` and `patches/` |
