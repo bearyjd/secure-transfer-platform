@@ -71,9 +71,10 @@ def run(args, cwd):
 
 
 def git(root, *args):
-    # A filesystem monitor could keep an edit from status.
+    # A filesystem monitor could keep an edit from status, and ignoring case
+    # an added file.
     out = run(["git", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs",
-               "-c", "core.fsmonitor=false", *args], root)
+               "-c", "core.fsmonitor=false", "-c", "core.ignorecase=false", *args], root)
     if out.returncode != 0:
         said = out.stderr.decode("utf-8", errors="replace").strip()
         raise Refused(said or f"git {args[0]} failed with status {out.returncode}")
@@ -120,7 +121,10 @@ def differing(root, rev, paths):
         head_, path = entry.split("\t", 1)
         mode, kind, blob = head_.split(" ")
         file = root / path
-        if mode == "120000":
+        if file.parent.resolve() != file.parent:
+            # A folder above it is a link: what else is there goes unseen.
+            same = False
+        elif mode == "120000":
             same = file.is_symlink() and git(root, "cat-file", "blob", blob) == os.fsencode(os.readlink(file))
         else:
             same = (kind == "blob" and not file.is_symlink() and file.is_file() and

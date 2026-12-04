@@ -504,8 +504,54 @@ class UnitsNext(Repo):
         self.stops("uncommitted changes to files the loop depends on:  M Makefile")
         self.assertEqual(self.calls(), [])
 
-    def test_a_makefile_read_before_makefile_stops_the_loop(self):
+    def hide(self, path):
+        self.git("update-index", "--skip-worktree", path)
 
+    def test_a_file_that_is_gone_or_now_a_link_stops_the_loop(self):
+        # The link leads to the same bytes: what differs is that it is one.
+        copy = self.tmp / "copy"
+        shutil.copy(self.repo / "Makefile", copy)
+        self.hide("Makefile")
+        (self.repo / "Makefile").unlink()
+        self.stops(f"{HIDDEN}Makefile", run="gone")
+        (self.repo / "Makefile").symlink_to(copy)
+        self.stops(f"{HIDDEN}Makefile", run="link")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_link_the_tests_author_committed_is_compared_by_where_it_leads(self):
+        link = self.repo / "scripts/link"
+        link.symlink_to("unit-input.py")
+        commit = self.commit()
+        self.assertEqual(self.got(run="same", commit=commit)["outcome"], "item")
+        self.hide("scripts/link")
+        link.unlink()
+        link.symlink_to("elsewhere")
+        self.stops(f"{HIDDEN}scripts/link", commit=commit, run="other")
+        link.unlink()
+        link.write_text("unit-input.py")
+        self.stops(f"{HIDDEN}scripts/link", commit=commit, run="file")
+
+    def test_a_folder_above_what_judges_swapped_for_a_link_stops_the_loop(self):
+        self.write("tools/unitloop/x.go", "package main\n")
+        commit = self.commit()
+        shutil.move(self.repo / "tools", self.tmp / "tools")
+        (self.repo / "tools").symlink_to(self.tmp / "tools")
+        for path in self.git("ls-files", "tools").splitlines():
+            self.hide(path)
+        (self.tmp / "tools/unitloop/extra.go").write_text("package main\n")
+        self.stops(f"{HIDDEN}tools/", commit=commit)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_file_added_beside_one_that_differs_only_in_case_stops_the_loop(self):
+        self.write("tools/unitloop/main.go", "package main\n")
+        commit = self.commit()
+        self.git("config", "core.ignorecase", "true")
+        self.write("tools/unitloop/Main.go", "package main\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.stops("Main.go", commit=commit)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_makefile_read_before_makefile_stops_the_loop(self):
         for i, name in enumerate(("GNUmakefile", "makefile")):
             with self.subTest(name):
                 self.git("reset", "-q", "--hard", self.spec_commit)
