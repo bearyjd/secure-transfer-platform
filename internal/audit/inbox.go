@@ -200,6 +200,16 @@ func ReadInbox(dir string) (entries []InboxEntry, ignored int, err error) {
 // the walk. Entries passed before an error were passed. ignored is not
 // meaningful with an error.
 func WalkInbox(dir string, visit func(position int, entry InboxEntry) error) (ignored int, err error) {
+	return walkInbox(dir, func(_ *os.Root, position int, _ string, _ []byte, entry InboxEntry) error {
+		return visit(position, entry)
+	})
+}
+
+// walkInbox is WalkInbox for a caller that also acts on the inbox: visit gets
+// the opened directory, and the name and the bytes of an entry that was read.
+// The name is empty for the entry that InboxLimit refuses, and the bytes are nil
+// for an entry that was refused before it was read.
+func walkInbox(dir string, visit func(root *os.Root, position int, name string, data []byte, entry InboxEntry) error) (ignored int, err error) {
 	// The path that is looked at is the path that is opened: with a trailing
 	// separator or a final "." element, the system follows a link that Lstat
 	// would otherwise report as one.
@@ -231,14 +241,14 @@ func WalkInbox(dir string, visit func(position int, entry InboxEntry) error) (ig
 	var read int
 	for position, name := range names {
 		if position >= MaxInboxEntries || read >= MaxInboxBytes {
-			return ignored, visit(position, InboxEntry{Refused: InboxLimit})
+			return ignored, visit(root, position, "", nil, InboxEntry{Refused: InboxLimit})
 		}
-		entry, size, err := readEntry(root, name)
+		entry, data, err := readEntry(root, name)
 		if err != nil {
 			return 0, err
 		}
-		read += size
-		if err := visit(position, entry); err != nil {
+		read += len(data)
+		if err := visit(root, position, name, data, entry); err != nil {
 			return 0, err
 		}
 	}
@@ -279,20 +289,21 @@ func listNames(root *os.Root) (names []string, ignored int, err error) {
 }
 
 // readEntry applies the checks of one entry that need the file, then
-// ParseEntry's. It returns the number of bytes it read.
-func readEntry(root *os.Root, name string) (entry InboxEntry, size int, err error) {
+// ParseEntry's. It returns the bytes it read, which are nil for an entry that
+// was refused before it was read.
+func readEntry(root *os.Root, name string) (entry InboxEntry, data []byte, err error) {
 	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return InboxEntry{Refused: EntryNotRegular}, 0, nil
+		return InboxEntry{Refused: EntryNotRegular}, nil, nil
 	}
 	if err != nil {
-		return InboxEntry{}, 0, fmt.Errorf("audit: read the inbox: look at an entry: %w", err)
+		return InboxEntry{}, nil, fmt.Errorf("audit: read the inbox: look at an entry: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return InboxEntry{Refused: EntryNotRegular}, 0, nil
+		return InboxEntry{Refused: EntryNotRegular}, nil, nil
 	}
 	if !isEntryName(name) {
-		return InboxEntry{Refused: EntryName}, 0, nil
+		return InboxEntry{Refused: EntryName}, nil, nil
 	}
 	// Without O_NONBLOCK, opening a pipe nobody writes to would not return;
 	// without O_NOFOLLOW, an entry could be changed into a link after it was
@@ -303,24 +314,24 @@ func readEntry(root *os.Root, name string) (entry InboxEntry, size int, err erro
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission),
 		errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENXIO):
 		// An entry that cannot be opened to read is not taken.
-		return InboxEntry{Refused: EntryNotRegular}, 0, nil
+		return InboxEntry{Refused: EntryNotRegular}, nil, nil
 	default:
-		return InboxEntry{}, 0, fmt.Errorf("audit: read the inbox: open an entry: %w", err)
+		return InboxEntry{}, nil, fmt.Errorf("audit: read the inbox: open an entry: %w", err)
 	}
 	defer func() {
 		if closeErr := f.Close(); closeErr != nil && err == nil {
-			entry, size, err = InboxEntry{}, 0, fmt.Errorf("audit: read the inbox: %w", closeErr)
+			entry, data, err = InboxEntry{}, nil, fmt.Errorf("audit: read the inbox: %w", closeErr)
 		}
 	}()
 	opened, err := f.Stat()
 	if err != nil {
-		return InboxEntry{}, 0, fmt.Errorf("audit: read the inbox: look at an entry: %w", err)
+		return InboxEntry{}, nil, fmt.Errorf("audit: read the inbox: look at an entry: %w", err)
 	}
 	if !opened.Mode().IsRegular() {
-		return InboxEntry{Refused: EntryNotRegular}, 0, nil
+		return InboxEntry{Refused: EntryNotRegular}, nil, nil
 	}
 	if opened.Size() > MaxEntryBytes {
-		return InboxEntry{Refused: EntryTooLarge}, 0, nil
+		return InboxEntry{Refused: EntryTooLarge}, nil, nil
 	}
 	// The room is made once, for the size that was looked at and what
 	// ReadFrom needs beyond it, so that reading does not grow a buffer by
@@ -328,12 +339,12 @@ func readEntry(root *os.Root, name string) (entry InboxEntry, size int, err erro
 	var buffer bytes.Buffer
 	buffer.Grow(int(opened.Size()) + bytes.MinRead)
 	if _, err := buffer.ReadFrom(io.LimitReader(f, MaxEntryBytes+1)); err != nil {
-		return InboxEntry{}, 0, fmt.Errorf("audit: read the inbox: read an entry: %w", err)
+		return InboxEntry{}, nil, fmt.Errorf("audit: read the inbox: read an entry: %w", err)
 	}
-	data := buffer.Bytes()
+	data = buffer.Bytes()
 	envelopes, code := ParseEntry(name, data)
 	if code != "" {
-		return InboxEntry{Refused: code}, len(data), nil
+		return InboxEntry{Refused: code}, data, nil
 	}
-	return InboxEntry{Envelopes: envelopes}, len(data), nil
+	return InboxEntry{Envelopes: envelopes}, data, nil
 }
