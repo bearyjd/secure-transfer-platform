@@ -1213,5 +1213,60 @@ class InboxDocumentationTests(unittest.TestCase):
         self.assertRegex(text, r"(?i)a person must decide")
 
 
+class ContainerEngineAndKeyNoteTests(unittest.TestCase):
+    """What the README says of container engines, and the note on keys and
+    configuration (KEYS-AND-CONFIG.md), which is held to CONFIG: a table that
+    says who reads a key and differs from the definition is worse than none."""
+
+    README = HERE.parent / "README.md"
+    NOTE = HERE.parent / "KEYS-AND-CONFIG.md"
+    ROW = re.compile(r"^\| `config/([a-z-]+)` \| ([^|]*) \| ([^|]*) \|", re.M)
+    PRIVATE = (".key", ".seed")
+
+    def rows(self):
+        names = lambda cell: set(re.findall(r"`([^`]+)`", cell))  # noqa: E731
+        return {role: (names(public), names(private))
+                for role, public, private in self.ROW.findall(self.NOTE.read_text())}
+
+    def test_the_readme_promises_podman_and_not_docker(self):
+        text = " ".join(self.README.read_text().split())
+        self.assertIn("Docker: probable, not guaranteed", text)
+        self.assertRegex(text, r"(?i)docker[^.]*\bnot (been )?tested\b")
+        self.assertIn("(KEYS-AND-CONFIG.md)", text)
+
+    def test_the_note_lists_every_role_and_file_of_the_definition(self):
+        rows = self.rows()
+        self.assertEqual(set(rows), set(definition.CONFIG))
+        for role, files in definition.CONFIG.items():
+            with self.subTest(role):
+                private = {name for name in files if name.endswith(self.PRIVATE)}
+                self.assertEqual(rows[role][1], private)
+                self.assertEqual(rows[role][0], set(files) - private)
+
+    def test_a_private_key_is_one_the_definition_gives_to_one_role(self):
+        # What the note's sentence on this rests on.
+        holders = {}
+        for role, files in definition.CONFIG.items():
+            for name, source in files.items():
+                if name.endswith(self.PRIVATE):
+                    holders.setdefault(source, []).append(role)
+        self.assertEqual({source: roles for source, roles in holders.items() if len(roles) != 1}, {})
+        self.assertIn("each private key is in one directory", " ".join(self.NOTE.read_text().split()))
+
+    def test_the_note_decides_nothing(self):
+        text = " ".join(self.NOTE.read_text().split())
+        self.assertIn("PROVISIONAL", text)
+        self.assertRegex(text, r"D-19[^.]*\bopen\b")
+        self.assertRegex(text, r"(?i)a person's (cryptographic )?review")
+        self.assertIn(f"{definition.CERTIFICATE_DAYS} days", text)
+        for what in ("rotation", "podman secret", "docs/requests/T-120.md"):
+            self.assertIn(what, text)
+
+    def test_neither_text_claims_what_the_architecture_does_not(self):
+        for path in (self.README, self.NOTE):
+            with self.subTest(path.name):
+                self.assertNotRegex(path.read_text(), r"(?i)one-way|isolat|accredit")
+
+
 if __name__ == "__main__":
     unittest.main()
