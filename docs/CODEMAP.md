@@ -1,228 +1,171 @@
 # Code map
 
-Where things are on `main`, as of 2026-12-04 (commit `59791bf`). It describes
-what exists; it decides nothing. Where it disagrees with a contract
-(ARCHITECTURE, PROTOCOL, ACCEPTANCE, PROCESS, `tasks/tasks.toml`), the
-contract wins. Work in open pull requests is not listed.
+Where things are in this repository. Each line gives a path and what the file
+there says about itself, in its own words or close to them. This file decides
+nothing and describes no behaviour: for that, read the documents below and the
+comment at the top of the file in question.
 
-Much of the code below is marked provisional by its own task: what was left
-open or proposed is in `docs/requests/`, one file for each task that filed
-one, and `F1.md`. The cryptographic code still
-needs a person's review. Synthetic data only.
-
-## At a glance
-
-| Area | State |
-| --- | --- |
-| Contracts: schemas, vectors, acceptance interface | Written |
-| Gate and its self-test | Written |
-| Cross-domain device (clapet) | Simulator and seL4 target sources; see `clapet/docs/ASSURANCE.md` |
-| Platform packages (`internal/`) | Written: see [Go code](#go-code) |
-| Platform programs (`cmd/`) | `control`, `source`, `gateway`, `receiver`, `promotion`, `transferctl` |
-| CDS adapter (`integration/cds/`) | Spool client, its check program, and a mock built only with the `cdsmock` tag |
-| Acceptance tests | AT-01 to 19, 22 and 25 to 30. None for AT-20, 21, 23 or 24. `acceptance/passing.txt` is empty, and the gate requires the ids of the merged tasks instead (PROCESS section 5): today the same 26, as `python3 tools/plan.py required TASK` prints them |
-| End-to-end demonstration (`tests/end-to-end/`) | `TestMilestoneDemo`, on loopback with `clapet-sim`; `make demo` shows it |
-| Soak and fault injection (`tests/soak/`) | Short run in `make verify`; no scheduled soak has been run |
-| Single-host appliance (`deploy/podman/`, `deploy/systemd/`) | Container images, appliance definition, systemd user units |
-| Test environment | Local bench; DigitalOcean scripts. `main` records no run of `l4.sh` against a cloud, and AT-20 and AT-21 are unproven |
-
-## Contracts
+## Documents
 
 | Path | What |
 | --- | --- |
-| `docs/ARCHITECTURE.md` | Roles, data paths, trust boundaries |
-| `docs/PROTOCOL.md` | The ten records and the sealed contents (type 11): encoding, signing, verification order, error codes |
-| `docs/ACCEPTANCE.md` | What acceptance tests may call, program by program |
-| `clapet/docs/CDS-INTEGRATION.md` | The CDS spool contract, version 1 |
-| `docs/CDS-INTEGRATION.md` | How the platform uses that contract; where the two disagree, clapet's file wins |
-| `docs/DECISIONS.md`, `docs/adr/` | Decision register and records for provisional defaults |
-| `docs/THREAT-MODEL.md` | Threats |
-| `schemas/*.cddl` | One schema per record, plus `common` and `sealed` |
-| `tests/fixtures/vectors/` | Golden vectors and their `generate.py` |
-| `acceptance/matrix.toml` | Acceptance ids, 30 |
-| `acceptance/passing.txt` | Ratchet file (empty; see PROCESS section 5) |
-| `tasks/tasks.toml` | Task graph, task paths, protected paths |
+| `AGENTS.md` | Rules for agents working in this repository |
+| `docs/ARCHITECTURE.md` | Integrated architecture |
+| `docs/PROTOCOL.md` | Shared records and their encoding |
+| `docs/ACCEPTANCE.md` | Acceptance interface: the contract between the tests under `tests/acceptance/` and the code they judge |
+| `docs/PROCESS.md` | How this gets built by agents: the gate (section 4), the ratchet (5), test levels (10), the cloud test environment (11), Paseo playbooks (12) |
+| `docs/DECISIONS.md` | Decision register |
+| `docs/adr/` | Architecture decision records |
+| `docs/THREAT-MODEL.md` | Threat model |
+| `docs/CDS-INTEGRATION.md` | How the platform uses the clapet contract, `clapet/docs/CDS-INTEGRATION.md` |
+| `docs/HANDOFF.md` | The application handoff as supplied by the owner; a source of requirements |
+| `docs/requests/` | Request files, `T-NNN.md` by task, and `F1.md` |
+| `docs/spikes/` | `factory.md`, the write-up of spike T-200, and `factory/` |
+| `hardware/BOM.md` | Bill of materials |
 
-## Go code
-
-Module `github.com/bearyjd/secure-transfer-platform`. Two direct
-dependencies: `filippo.io/age` and `github.com/makiuchi-d/gozxing`, a QR code
-library: `internal/authorization/qr` encodes with it, and
-`deploy/podman/demotool` and some tests read a symbol with it.
-
-### Programs (`cmd/`)
-
-A run prints one JSON line and exits 0 when done or 3 when refused; 1 is a
-fault and 2 a usage error. `receiver serve` is a server: it prints a readiness
-line once it listens and exits 0 on SIGTERM. None parses YAML or reads an
-environment variable: a program's configuration is its appliance record
-(record 10), its flags and the files they name. No program reads the files in
-`config/` at run time ([below](#deployment-and-test-environment)).
-
-| Path | Role | Subcommands | Built on |
-| --- | --- | --- | --- |
-| `cmd/control` | CONTROL | `issue`, `label`, `sync`, `status`, `import` | `internal/authorization`, `printer`, `provenance`, `audit`, `receipts`, `crypto/mtls` |
-| `cmd/source` | SOURCE | `send`, `retry`, `status` | `internal/authorization`, `policy`, `ingestion`, `manifest`, `routing`, `integration/cds`; its state is `cmd/source/internal/journal` |
-| `cmd/gateway` | HIGH-GATEWAY or LOW-GATEWAY, by its appliance record | `run-once`, `status` | `internal/queue`, `crypto/mtls` |
-| `cmd/receiver` | HIGH-DROP or LOW-DROP, by its appliance record | `serve` | `internal/api`, `storage`, `receipts`, `crypto/mtls` |
-| `cmd/promotion` | Beside LOW-DROP: sends eligible collected LOW packages to HIGH-DROP | `run-once` | `internal/receipts`, `crypto/mtls` |
-| `cmd/transferctl` | Development and administration tool | `dev init`, `authorization create`, `authorization verify`, `package inspect`, `receipt verify`, `config check` | `internal/authorization`, `policy`, `provenance`, `receipts` |
-
-`control label` draws a PNG; it drives no printer. `transferctl` opens no
-connection and its interface is fixed by no contract
-(`docs/requests/T-110.md`). The usage and the limits of each program are in
-the comment at the top of its `main.go`.
-
-### CDS adapter (`integration/cds`)
-
-The client of the device's file spool. A package is opaque bytes to it.
+## Contract files
 
 | Path | What |
 | --- | --- |
-| `submit.go` | `Submit`, `CheckSubmissionFlow`: SOURCE's side, into a flow directory of the ingress spool |
-| `status.go` | `TransferStatus`: how far a submission got through the device |
-| `receive.go` | `Receive`: a gateway's side, from an egress spool |
-| `input.go` | `ParseRoute`, `ParseTransferID`, `ParsePackageName`, `ParseMaxPackageSize` |
-| `check/` | The check program of ACCEPTANCE section 4: `submit`, `status`, `receive` |
-| `mock/` | Stand-in for the device in unit tests; built only with the `cdsmock` tag and refuses a production configuration |
-| `internal/appliance/` | Reads the environment name from record 10, for the mock |
+| `schemas/*.cddl` | One schema per record, read together with `schemas/common.cddl` (PROTOCOL) |
+| `tests/fixtures/vectors/` | Golden vectors for the shared records, and `generate.py`, which generates and checks them |
+| `acceptance/matrix.toml` | Acceptance matrix: one entry per required behaviour |
+| `acceptance/passing.txt` | See PROCESS section 5 |
+| `tasks/tasks.toml` | Task graph: each task's role, dependencies, paths and acceptance ids, and the protected paths |
 
-### `internal/crypto`
+## Programs (`cmd/`)
 
-The only place services reach cryptography. Wraps the standard library and
-`age`; implements no primitive.
+The usage of each program is in the comment at the top of its `main.go`.
 
-| File | Entry points |
+| Path | What its comment says it is |
 | --- | --- |
-| `crypto.go` | Package rules, parser ceiling |
-| `digest.go` | `Sum`, `CheckDigest`, `KeyIDOf` |
-| `sign.go` | `NewSigningKey`, `GenerateSigningKey`, `NewVerifyKey` (Ed25519) |
-| `encrypt.go` | `NewRecipient`, `GenerateIdentity`, `ParseIdentity`, `Encrypt`, `Decrypt` (age, X25519) |
-| `random.go` | `Random`: the system's random source |
-| `mtls/` | `NewClient`, `NewServer`, `Role`: TLS 1.3 with pinned certificates on both ends (provisional, `docs/requests/T-011.md`) |
+| `cmd/control` | The program of the CONTROL appliance (ACCEPTANCE section 9) |
+| `cmd/source` | SOURCE, as ACCEPTANCE section 10 fixes it |
+| `cmd/source/internal/journal` | SOURCE's memory: the state directory |
+| `cmd/gateway` | The gateway program of ACCEPTANCE section 6 |
+| `cmd/receiver` | HIGH-DROP or LOW-DROP, by its appliance file (ACCEPTANCE section 7) |
+| `cmd/promotion` | The program that runs beside LOW-DROP (ACCEPTANCE section 8) |
+| `cmd/transferctl` | The platform's command line tool for development and administration (HANDOFF section 20) |
 
-Its tests include golden vectors (`testdata/`), fuzz tests and checks that
-keys are not printed.
+## Packages
 
-### Records
+Each line is taken from the package's doc comment, which says more.
 
 | Path | What |
 | --- | --- |
-| `internal/authorization` | Record 1: `New`, `Sign`, `VerifyRecord`, `CheckWindow`, `Verifier`; `EncodeLabel`, `DecodeLabel` for the label text |
-| `internal/authorization/wire` | The CBOR profile, the signed envelope (`OpenSigned`, `Sign`, `NewKeySet`) and the reason codes that the other record packages share |
-| `internal/authorization/appliance` | Record 10: `Parse` |
-| `internal/authorization/qr` | The label's QR symbol (provisional parameters, `docs/requests/T-020.md`) |
-| `internal/authorization/check` | The check program of ACCEPTANCE section 3: `verify` |
-| `internal/provenance` | Record 2, the five Ws |
-| `internal/manifest` | Records 3 and 4 and the sealed contents, SOURCE's side: `Sign`, `Verify`, `Build`, `Open`, `Seal`, `Unseal` |
-| `internal/queue/pkgrecord` | Records 3 and 4 as a gateway reads them: `Verify`, `VerifyManifest` |
-| `internal/receipts` | The cloud side: package and manifest (`OpenPackage`, `OpenManifest`), collection receipt (`SignReceipt`, `OpenReceipt`), promotion record and bundle (`SignPromotion`, `OpenPromotion`, `ParseBundle`, `CheckBundle`), local audit event (`EncodeLocalEvent`) |
+| `integration/cds` | The platform's client of the cross-domain device's file spool |
+| `integration/cds/check` | Command: drives that spool client from the command line, as ACCEPTANCE section 4 says |
+| `integration/cds/mock` | Command: stands in for the cross-domain device in unit tests of other packages |
+| `integration/cds/internal/appliance` | Reads the environment that record 10 names, for a test-only component of the CDS integration |
+| `internal/crypto` | The only place the services reach cryptography: Ed25519 signatures, age encryption to X25519 recipients, and SHA-256 |
+| `internal/crypto/mtls` | The mutual TLS of the network programs (ACCEPTANCE section 5) |
+| `internal/authorization` | Record 1 of PROTOCOL, the transfer authorization that CONTROL signs and SOURCE verifies |
+| `internal/authorization/wire` | The rules of PROTOCOL that every shared record has in common |
+| `internal/authorization/appliance` | Reads record 10 of PROTOCOL: an appliance's identity and configuration |
+| `internal/authorization/qr` | Makes the QR symbol of a transfer authorization label |
+| `internal/authorization/check` | Command: the authorization check program of ACCEPTANCE section 3 |
+| `internal/authorization/internal/authztest` | What the tests of `internal/authorization` and the packages under it share |
+| `internal/provenance` | Record 2 of PROTOCOL, the five Ws of a transfer |
+| `internal/manifest` | The records a SOURCE makes for a package: records 3, 4 and 11 of PROTOCOL |
+| `internal/policy` | SOURCE's own release authority: the release policy file of ACCEPTANCE section 10.3 |
+| `internal/ingestion` | Takes one collected file from SOURCE's ingest directory (ACCEPTANCE section 10.4) |
+| `internal/routing` | Keeps a transfer on its route |
+| `internal/printer` | Draws the label of a transfer authorization as an image. It drives no printer |
+| `internal/audit` | CONTROL's accountability (ACCEPTANCE sections 9.2 and 9.3) |
+| `internal/queue` | A gateway's persistent queue (ACCEPTANCE section 6) |
+| `internal/queue/pkgrecord` | Reads records 3 and 4 of PROTOCOL |
+| `internal/api` | The HTTP interface of a receiver, HIGH-DROP or LOW-DROP (ACCEPTANCE section 7) |
+| `internal/storage` | Keeps what a receiver must remember, in files (ACCEPTANCE sections 7.2 and 7.6) |
+| `internal/receipts` | Reads and writes the records of PROTOCOL that the cloud side works with: records 3, 4, 7, 8 and 9 |
+| `internal/receipts/receiptstest` | Makes synthetic packages and keys for tests |
 
-### Services' parts
-
-| Path | Used by | What |
-| --- | --- | --- |
-| `internal/policy` | SOURCE | The release policy file, a synthetic test format: `Parse`, `Release` |
-| `internal/ingestion` | SOURCE | Takes one file from the ingest directory: `MayTake`, `Take` |
-| `internal/routing` | SOURCE | A route's flow directory and recipient keys: `Flow`, `OpenFlow`, `Look`, `ReadKeys`, `Select` |
-| `cmd/source/internal/journal` | SOURCE | The state directory: one record and one package for each transfer id |
-| `internal/printer` | CONTROL | Draws the label picture: `Render` |
-| `internal/audit` | CONTROL | Judges the receipts a drop serves and keeps them: `ParseList`, `Check`, `ReadInbox`, `Open` (the ledger), `State`. It writes no audit event (`docs/requests/T-100.md`) |
-| `internal/queue` | Gateways | Intake from the egress spool, the persistent queue, one upload attempt for each queued package a run: `Run`, `Status`, `ParseAnswer` |
-| `internal/api` | Receivers | The HTTP interface behind `crypto/mtls`: `New` |
-| `internal/storage` | Receivers | Collected and held packages, signed receipts, audit records, LOW-DROP's promotion outbox: `Open`, `Commit`, `Hold`, `OpenOutbox` |
-
-## Acceptance tests (`tests/acceptance/`)
-
-They build the program under test, run it and judge it from outside; nothing
-there imports the code under test.
-
-| Path | What |
-| --- | --- |
-| `at*_test.go` | `Test_AT_NN`, one per id |
-| `self*_test.go` | Self-tests: each body against fake programs |
-| `authz`, `cds`, `source`, `opened`, `gateway`, `receiver`, `promotion`, `control`, `network` `_test.go` | Shared bodies and helpers by program kind |
-| `judge/` | Runs programs under the common rules |
-| `records/` | Writes the shared records |
-| `contract/` | Reads and verifies the shared records, for the tests and the fake programs; checked against golden vectors |
-| `netkit/` | Test certificates, clients and servers |
-| `cdssim/` | Builds and runs the real `clapet-sim` |
-| `agehead/`, `ageopen/` | Read the header of a package's ciphertext; open one with a key the test made (`filippo.io/age`) |
-| `leak/` | Looks for content or provenance left in clear |
-| `fake/` | Fake programs: `authz`, `cds`, `source`, `gateway`, `receiver`, `promotion`, `control`, `probe`; `kit/` is shared code |
-| `unnamed/` | Helper package |
-
-## Other tests
+## Tests
 
 | Path | What |
 | --- | --- |
-| `tests/end-to-end/` | `TestMilestoneDemo`: the sixteen steps of HANDOFF section 30 for one HIGH and one LOW transfer, then two rejection cases, with the real programs and `clapet-sim` on loopback. Its README lists what it does not show |
-| `tests/soak/` | `TestSoak`: faults, canaries and mixed rounds against the real programs, reporting transfers lost or duplicated. `run.sh` and `schedule/` are the scheduled run, which a person has to install; `limit/`, `fullfs/` and `ledger/` are its helpers |
+| `tests/acceptance/` | The acceptance tests: one `Test_AT_NN` function for each acceptance id (`doc.go`) |
+| `tests/acceptance/judge` | Runs a program from outside and decides whether it kept the common rules of ACCEPTANCE section 2 |
+| `tests/acceptance/records` | Writes the shared records the tests give to programs under test |
+| `tests/acceptance/contract` | Reads and verifies the shared records of PROTOCOL, for the acceptance tests and their fake programs |
+| `tests/acceptance/netkit` | The judge's side of the network of ACCEPTANCE section 5 |
+| `tests/acceptance/cdssim` | Builds and runs the real `clapet-sim` (ACCEPTANCE section 4.5) |
+| `tests/acceptance/agehead` | Reads the header of a package's ciphertext |
+| `tests/acceptance/ageopen` | Opens the ciphertext of a package with a recipient key the test made |
+| `tests/acceptance/leak` | Looks for what a program may not leave in clear (ACCEPTANCE sections 10.7 and 10.10) |
+| `tests/acceptance/unnamed` | Opens files that have no name, and gives them one |
+| `tests/acceptance/fake/` | Fake programs for the self-tests: `authz`, `cds`, `source`, `gateway`, `receiver`, `promotion`, `control`; `probe`, for the judge's own tests; `kit`, what four of them share |
+| [`tests/end-to-end/`](../tests/end-to-end/README.md) | The milestone demonstration, `TestMilestoneDemo` |
+| [`tests/soak/`](../tests/soak/README.md) | Soak and fault injection: level L5 of PROCESS section 10. `run.sh` is the scheduled run; `schedule/` holds `stp-soak.service` and `stp-soak.timer`; `fullfs/`, `ledger/` and `limit/` are packages of the suite |
+| [`tests/gate-selftest/`](../tests/gate-selftest/README.md) | Gate self-test fixtures: `cases.toml` and `patches/` |
+| `tests/fixtures/vectors/` | See [Contract files](#contract-files) |
 
-`make verify` runs both among the other tests, the soak as its short run.
+## Gate and tools
 
-## Gate
+`scripts/gate.sh TASK_ID BASE_REF` is the gate (PROCESS section 4).
+`.github/workflows/gate.yml` and `.github/CODEOWNERS` are in `.github/`.
 
-`scripts/gate.sh TASK BASE` is the entry point; CI runs it from
-`.github/workflows/gate.yml`. Order and rules: PROCESS section 4.
+The `Makefile` lists its targets at its top, as follows:
 
-| Path | What |
+| Target | The Makefile's note |
 | --- | --- |
-| `Makefile` | `verify`, `verify-acceptance`, `verify-repeat`, `verify-judged`, `verify-red`, `gate-selftest`, `demo`, `dev-shell` |
-| `tools/plan.py` | Plan checks, task paths, ready tasks, task briefs (`test_plan.py` tests it) |
-| `tools/refdecode.py` | Reference decoder in Python that cross-checks the golden vectors (`test_refdecode.py` tests it) |
-| `tools/rulecheck/` | AGENTS.md rules 3, 5, 6 and 7 as checks: `lint` (no skip, sleep, retry or network in tests; no crypto import outside `internal/crypto`) and `judged` (a judged acceptance test that lost a failing check). Nothing here checks rule 4 |
-| `tools/verifyred/` | New tests must fail on base and pass on the branch |
-| `scripts/check-*.py` | Acceptance results, read-only mounts, vulnerability snapshot age |
-| `scripts/export-*.py` | Trees taken from git objects for the judged and red-first steps |
-| `scripts/dev-*` | Toolchain image identity |
-| `scripts/gate-selftest*.py` | Runs the fixtures and checks the runner |
-| `scripts/run-task.sh` | Starts one agent on one task without the plugin |
-| `tests/gate-selftest/` | Fixtures: `cases.toml` and `patches/` |
-| `deploy/dev/` | Pinned toolchain image, lint config, vulnerability database fetch |
+| `make verify` | format, vet, lint, vulnerability scan, tests, golden vector cross-check |
+| `make verify-acceptance IDS="AT-01 AT-02"` | |
+| `make verify-repeat BASE=origin/main` | |
+| `make verify-judged BASE=origin/main IDS="AT-01 AT-02"` | |
+| `make verify-red BASE=origin/main` | new tests fail on base and pass on the branch |
+| `make dev-shell` | a shell inside the image |
+| `make dev-image-refresh` | rebuild the image, new vulnerability snapshot |
+| `make gate-selftest` | every gate self-test fixture gets its verdict |
+| `make demo` | the milestone demonstration, with its output |
 
-`make verify` also runs clapet's tests, `tools/refdecode.py`, and the Python
-tests of `deploy/podman/` and `deploy/digitalocean/` through the
-`definition_test.go` of each. Those start no container and reach no cloud.
+| Path | What its header says |
+| --- | --- |
+| `tools/plan.py` | Check the plan, and check a change against the task that claims it (`test_plan.py`: its tests) |
+| `tools/refdecode.py` | Reference decoder for the shared records: cross-checks the golden vectors (`test_refdecode.py`: its tests) |
+| `tools/rulecheck/` | Command: mechanizes AGENTS.md rules 3 to 7 |
+| `tools/verifyred/` | Command: checks that the tests a change adds are red first |
+| `scripts/gate.sh` | The gate |
+| `scripts/check-acceptance.py` | Check that every required acceptance test ran and passed |
+| `scripts/check-readonly-mounts.py` | Fail unless each given path is a mount point mounted read-only, and so is every mount below it |
+| `scripts/check-vulndb-snapshot.py` | Check that the vulnerability database snapshot is well formed and fresh |
+| `scripts/dev-image-id.sh` | The toolchain image record; used by the Makefile |
+| `scripts/dev-inputs.py` | Print the SHA-256 that identifies a toolchain image build context |
+| `scripts/export-base-tests.py` | Write a commit's `tests/acceptance/` into an empty directory, for `make verify-judged` |
+| `scripts/export-tree.py` | Write the whole trees of commits to standard output as one tar stream, for `make verify-red` |
+| `scripts/gate-selftest.py` | Gate self-test: apply every fixture to a scratch copy and judge the result |
+| `scripts/gate-selftest-check.py` | Checks of the gate self-test runner itself |
+| `scripts/run-task.sh` | Start one agent on one task in its own worktree, through Paseo |
+| `deploy/dev/` | `Containerfile`, the pinned toolchain image; `golangci.yml`; `fetch-vulndb.py`, which fetches a snapshot of the Go vulnerability database |
+| `renovate.json` | Renovate configuration |
 
 ## Agent workflow (`.paseo/plugins/playbooks/`)
 
-`task.yaml` runs one task and `milestone.yaml` the ready ones; `roles/` holds
-implementer, reviewer, planner and integrator. `spike_*.yaml` are the T-200
-experiments, written up in `docs/spikes/`. See PROCESS section 12.
+`task.yaml`, `milestone.yaml`, `roles/` (`implementer`, `reviewer`, `planner`,
+`integrator`), `scripts/`, `defaults/main.yaml` and five `spike_*.yaml`
+files. PROCESS section 12 has a table of them, the spike files aside.
 
 ## Cross-domain device (`clapet/`)
 
-| Path | What |
-| --- | --- |
-| `core/` | Guard, chunking, ring, SHA-256 and policy headers (C) |
-| `sim/` | `clapet-sim`: ingress, guard, egress and audit processes |
-| `target/microkit/` | seL4 Microkit protection domains |
-| `policy/`, `tools/` | Example policy, policy compiler, system generator |
-| `tests/` | Core, policy, end-to-end, ring model and seL4 checks |
+Start at [`clapet/README.md`](../clapet/README.md), which gives the status of
+each part.
 
-Start at `clapet/README.md`.
+| Path | What clapet's README or the file calls it |
+| --- | --- |
+| `clapet/core/` | Core: ring, transfer framing, guard, SHA-256 (freestanding C11) |
+| `clapet/sim/` | Linux appliance: every component its own process (`clapet-sim`) |
+| `clapet/target/microkit/` | seL4 image (Microkit) |
+| `clapet/tools/` | `policyc.py`, the policy compiler, and `sysgen.py` |
+| `clapet/policy/` | `example.toml` |
+| `clapet/tests/` | `test_core.c`, `test_readonly.c`, `test_policyc.py`, `e2e.py`, `model_ring.py`, `sel4_check.py` |
+| `clapet/docs/` | `CDS-INTEGRATION.md` (integration contract), `DESIGN.md` (software design), `ASSURANCE.md` (what is and is not guaranteed) |
 
 ## Deployment and test environment
 
-| Path | What |
+| Path | What its README or header calls it |
 | --- | --- |
-| [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance (ARCHITECTURE, profile A) for rootless podman: `Containerfile` with one image for each of the six programs, one for `clapet-sim` and one for `demotool`; `appliance.py` builds, initialises and runs it; `demo.py` runs the milestone demonstration in containers, with `demotool/` as its helper, which no service runs. Provisional (`docs/requests/T-120.md`) |
-| [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units that start those containers; `appliance.py render-systemd` fills them in |
-| `config/*.example.yaml` | Examples for a person to read; no program reads them at run time. `source.example.yaml` is an example release policy, in the JSON that `source --policy` takes. `control.example.yaml` describes an appliance record and the flags of `control issue` and `control label`; it does not list `sync`, `status` or `import`. The gateway, receiver and promotion files each list the flags of one command (`gateway run-once`, `receiver serve`, `promotion run-once`). Tests read four of the seven: `internal/policy` parses the source one, `cmd/gateway` holds both gateway files to the program's flags, and `cmd/promotion` does the same for its one. No test reads the control file or the two receiver files |
-| [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: `clapet-sim` and stand-in appliance containers. It predates the programs and does not run them |
-| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Create, test, destroy and reap scripts. `l4.sh` with `l4/` creates a run, deploys the programs on three hosts, probes them and destroys it; `inventory.py`, `leftovers.py`, `deadline.py` and `account.py` guard the account and the run's lifetime |
-| [`infrastructure/`](../infrastructure/README.md) | OpenTofu definition |
-
-`deploy/podman/demo.py` and the local bench start containers, so neither
-`make verify` nor CI runs them. `make verify` does not run
-`infrastructure/check.sh` or the tests of `deploy/virtual/`. The
-DigitalOcean README records one live run of the local bench there, on
-2026-12-01, and no run of `l4.sh`: nothing on `main` is L4 evidence.
-
-## Other
-
-- `docs/HANDOFF.md`: master engineering handoff.
-- `docs/requests/`: what blocked or was left provisional, by task; `F1.md` is the request behind D-33.
-- `hardware/BOM.md`: hardware list.
-- `renovate.json`: dependency updates, Go modules only.
+| [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance: every service and `clapet-sim` as a container of its own, on one machine, with rootless podman. `demotool/` is a command for `demo.py` |
+| [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units of the single-host appliance |
+| [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: the first slice of the virtual test environment |
+| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean |
+| [`infrastructure/`](../infrastructure/README.md) | OpenTofu for the virtual test environment |
+| `config/*.example.yaml` | Seven example files, for CONTROL, SOURCE, the two gateways, the two receivers and promotion; each starts with a comment on what it is, except `source.example.yaml`, which has none |

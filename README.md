@@ -12,8 +12,7 @@ to cloud collection points, and signed receipts close the loop.
 An agent-built implementation in progress. It holds the plan, the contracts,
 the machinery that judges the work, clapet, the platform's programs
 (`cmd/`), a single-host appliance of containers and a test environment.
-Much of it is provisional, and the cryptographic code still needs a
-person's review. [docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
+[docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
 
 | What | Where |
 | --- | --- |
@@ -29,7 +28,7 @@ person's review. [docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
 | Single-host appliance | [deploy/podman/](deploy/podman/README.md), [deploy/systemd/](deploy/systemd/README.md) |
 | Test environment | [local bench](deploy/virtual/README.md), [DigitalOcean](deploy/digitalocean/README.md) |
 | Hardware | [hardware/BOM.md](hardware/BOM.md) |
-| Acceptance ids, 30 | [acceptance/matrix.toml](acceptance/matrix.toml) |
+| Acceptance matrix | [acceptance/matrix.toml](acceptance/matrix.toml) |
 | Tasks | [tasks/tasks.toml](tasks/tasks.toml) |
 | Paseo playbooks that run the workflow | [.paseo/plugins/playbooks/](.paseo/plugins/playbooks/) |
 
@@ -37,26 +36,12 @@ person's review. [docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
 
 ```sh
 python3 tools/plan.py check                      # the plan is consistent
-python3 tools/plan.py ready --git                # tasks whose dependencies are on origin/main
+python3 tools/plan.py ready --git                # tasks whose dependencies are done, read from commit subjects on origin/main
 python3 tools/plan.py prompt T-030               # the brief an agent receives
-make verify                                      # the gate's verify step (format, vet, lint, vulnerability scan, tests); needs podman or docker
-make demo                                        # the milestone demonstration, on loopback
+make verify                                      # format, vet, lint, vulnerability scan, tests; needs podman or docker
+make demo                                        # the milestone demonstration, with its output
 ```
 
-`ready --git` does not know about open pull requests: a task it lists may
-already have one.
-
-## Next
-
-1. A person reviews `docs/DECISIONS.md`, `docs/requests/` and the
-   cryptographic code.
-2. `acceptance/passing.txt` is empty, because no step calls
-   `tools/plan.py promote`. The gate still requires acceptance tests: the
-   ids of every merged task, 26 today (`docs/PROCESS.md` section 5;
-   `python3 tools/plan.py required TASK` prints them).
-3. `python3 tools/plan.py ready --git` lists the tasks that can start.
-
-`main` records no run of `deploy/digitalocean/l4.sh` against a cloud, and
-AT-20 and AT-21 are unproven.
+What a person still does is in [docs/PROCESS.md](docs/PROCESS.md), section 14.
 
 The cross-domain device is clapet, in `clapet/`.
