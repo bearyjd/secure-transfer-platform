@@ -72,6 +72,11 @@ def tampered(root, task, spec_commit):
     dirty = lib.uncommitted(root, guarded)
     if dirty:
         return f"uncommitted changes to files the loop depends on: {', '.join(dirty)}"
+    # git status trusts what git has cached of a file; make and Python read it.
+    hidden = lib.differing(root, spec_commit, guarded)
+    if hidden:
+        return ("differs on disk from the tests author's commit, though git reports no change: "
+                f"{', '.join(hidden)}")
     return None
 
 

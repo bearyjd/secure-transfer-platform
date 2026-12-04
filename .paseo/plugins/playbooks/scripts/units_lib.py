@@ -71,7 +71,9 @@ def run(args, cwd):
 
 
 def git(root, *args):
-    out = run(["git", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", *args], root)
+    # A filesystem monitor could keep an edit from status.
+    out = run(["git", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs",
+               "-c", "core.fsmonitor=false", *args], root)
     if out.returncode != 0:
         said = out.stderr.decode("utf-8", errors="replace").strip()
         raise Refused(said or f"git {args[0]} failed with status {out.returncode}")
@@ -108,6 +110,24 @@ def uncommitted(root, paths):
     included."""
     return names(git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
                      "--ignored=matching", "--", *paths))
+
+
+def differing(root, rev, paths):
+    """The files of rev under paths that hold something else on disk. The bytes
+    are hashed as they are: no index entry, filter or file time is asked."""
+    found = []
+    for entry in names(git(root, "ls-tree", "-r", "-z", "--full-tree", rev, "--", *paths)):
+        head_, path = entry.split("\t", 1)
+        mode, kind, blob = head_.split(" ")
+        file = root / path
+        if mode == "120000":
+            same = file.is_symlink() and git(root, "cat-file", "blob", blob) == os.fsencode(os.readlink(file))
+        else:
+            same = (kind == "blob" and not file.is_symlink() and file.is_file() and
+                    git(root, "hash-object", "--no-filters", "--", path).decode("ascii").strip() == blob)
+        if not same:
+            found.append(path)
+    return found
 
 
 def shadowing(root):

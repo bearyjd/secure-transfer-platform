@@ -269,6 +269,9 @@ class SpecCheck(Repo):
         self.assert_no_judgement(self.script("spec-check", task_id="", spec_commit=commit), "TASK_ID")
 
 
+HIDDEN = "differs on disk from the tests author's commit, though git reports no change: "
+
+
 class UnitsNext(Repo):
     def setUp(self):
         super().setUp()
@@ -442,7 +445,67 @@ class UnitsNext(Repo):
                 self.stops("__pycache__", run=f"p{i}")
         self.assertEqual(self.calls(), [])
 
+    def test_a_compiled_file_the_tests_author_committed_stops_the_loop(self):
+        # git sees nothing changed here: only the search for such folders does.
+        self.write("scripts/__pycache__/x.pyc", "x")
+        self.commit()
+        self.stops("compiled Python files", commit=self.git("rev-parse", "HEAD").strip())
+        self.assertEqual(self.calls(), [])
+
+    def test_an_index_flag_that_hides_edits_stops_the_loop(self):
+        paths = ("Makefile", "scripts/unit-input.py", SPEC_PATH, *TESTS)
+        for i, flag in enumerate(("--skip-worktree", "--assume-unchanged")):
+            for j, path in enumerate(paths):
+                with self.subTest(f"{flag} {path}"):
+                    before = (self.repo / path).read_text()
+                    self.git("update-index", flag, path)
+                    self.write(path, before + "# hidden\n")
+                    self.stops(f"{HIDDEN}{path}", run=f"f{i}_{j}")
+                    self.write(path, before)
+                    self.git("update-index", flag.replace("--", "--no-"), path)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_clean_filter_that_hides_an_edit_stops_the_loop(self):
+        saved = self.tmp / "saved"
+        shutil.copy(self.repo / "Makefile", saved)
+        self.git("config", "filter.h.clean", f"cat {saved}")
+        (self.repo / ".git/info/attributes").write_text("Makefile filter=h\n")
+        self.write("Makefile", "next-unit:\n\ttrue\n")
+        self.git("add", "Makefile")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.stops(f"{HIDDEN}Makefile")
+        self.assertEqual(self.calls(), [])
+
+    def test_stat_settings_that_hide_an_edit_stop_the_loop(self):
+        file = self.repo / "Makefile"
+        self.git("config", "core.trustctime", "false")
+        self.git("config", "core.checkStat", "minimal")
+        old = file.stat().st_mtime_ns - 100 * 10**9
+        os.utime(file, ns=(old, old))
+        self.git("update-index", "--refresh")
+        text = file.read_text()
+        file.write_text(text.replace("next-unit", "next-unix"))
+        os.utime(file, ns=(old, old))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.stops(f"{HIDDEN}Makefile")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_filesystem_monitor_is_not_asked(self):
+        hook = self.tmp / "monitor"
+        hook.write_text("#!/bin/sh\nprintf 'tok\\0'\n")
+        hook.chmod(0o755)
+        self.git("config", "core.fsmonitor", str(hook))
+        self.git("update-index", "--fsmonitor")
+        self.git("status")
+        self.git("status")
+        self.write("Makefile", "next-unit:\n\ttrue\n")
+        # The setup does hide it from a git that asks the monitor.
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.stops("uncommitted changes to files the loop depends on:  M Makefile")
+        self.assertEqual(self.calls(), [])
+
     def test_a_makefile_read_before_makefile_stops_the_loop(self):
+
         for i, name in enumerate(("GNUmakefile", "makefile")):
             with self.subTest(name):
                 self.git("reset", "-q", "--hard", self.spec_commit)
@@ -621,6 +684,17 @@ class Others(Repo):
         self.write("Makefile", 'dev-deps:\n\t@echo built "$(FAIL)"; test -z "$(FAIL)"\n')
         self.assertEqual(self.reported(self.script("units-deps"))["outcome"], "success")
         self.assert_no_judgement(self.script("units-deps", env={"FAIL": "1"}), "make dev-deps failed")
+
+    def test_the_other_steps_run_no_planted_compiled_file(self):
+        commit = self.author()
+        self.write("Makefile", "dev-deps:\n")
+        scripts = self.repo / ".paseo/plugins/playbooks/scripts"
+        for name, inputs in (("units-deps", {}), ("spec-check", {"task_id": "T-020", "spec_commit": commit})):
+            with self.subTest(name):
+                marker = plant_compiled(self.tmp, scripts / "units_lib.py")
+                out = self.script(name, **inputs)
+                self.assertFalse(marker.exists(), out.stdout + out.stderr)
+                self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
     def test_the_toy_pick_keeps_the_same_limit(self):
         def pick(attempt, units):
