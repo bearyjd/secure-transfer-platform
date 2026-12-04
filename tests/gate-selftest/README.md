@@ -11,8 +11,8 @@ them in this repository. They only become code on a scratch copy.
 The fixture code goes in packages of its own, `internal/printer/selftestprint/`
 and `internal/authorization/selftestauth/`. They sit inside T-060's and
 T-020's paths, so the path checks judge the changes as those tasks' code, but
-no patch creates a file at a name those tasks will use, so the patches still
-apply once T-060 and T-020 have landed. No case ratchets a real acceptance id:
+no patch creates a file at a name those tasks use, now that both have
+landed. No case ratchets a real acceptance id:
 the stand-in tests are `Test_AT_990` and `Test_AT_991`, for ids the self-test
 owns, so no fixture test can report a real id as passing.
 

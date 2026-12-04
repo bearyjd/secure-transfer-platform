@@ -1,18 +1,19 @@
 # secure-transfer-platform (working name)
 
 A data collection, transfer, routing and accountability platform: an
-operator authorizes a transfer on one appliance, an isolated appliance
-packages and routes it across a one-way device, gateways deliver it to cloud
-collection points, and signed receipts close the loop.
+operator authorizes a transfer on one appliance, an appliance with no network
+packages it and routes it through the cross-domain device, gateways upload it
+to cloud collection points, and signed receipts close the loop.
 
 **Synthetic data only.** Nothing here is accredited or assessed.
 
 ## State of this repository
 
 An agent-built implementation in progress. It holds the plan, the contracts,
-the machinery that judges the work, clapet, a local test bench and the
-cryptographic wrappers (`internal/crypto`). There are no platform services
-yet. [docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
+the machinery that judges the work, clapet, the platform's programs
+(`cmd/`), a single-host appliance of containers and a test environment.
+Much of it is provisional, and the cryptographic code still needs a
+person's review. [docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
 
 | What | Where |
 | --- | --- |
@@ -25,6 +26,7 @@ yet. [docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
 | Decisions: decided, provisional, open | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | How agents build this | [docs/PROCESS.md](docs/PROCESS.md) |
 | Rules for agents | [AGENTS.md](AGENTS.md) |
+| Single-host appliance | [deploy/podman/](deploy/podman/README.md), [deploy/systemd/](deploy/systemd/README.md) |
 | Test environment | [local bench](deploy/virtual/README.md), [DigitalOcean](deploy/digitalocean/README.md) |
 | Hardware | [hardware/BOM.md](hardware/BOM.md) |
 | Acceptance ids, 30 | [acceptance/matrix.toml](acceptance/matrix.toml) |
@@ -38,6 +40,7 @@ python3 tools/plan.py check                      # the plan is consistent
 python3 tools/plan.py ready --git                # tasks whose dependencies are on origin/main
 python3 tools/plan.py prompt T-030               # the brief an agent receives
 make verify                                      # the gate's checks; needs podman or docker
+make demo                                        # the milestone demonstration, on loopback
 ```
 
 `ready --git` does not know about open pull requests: a task it lists may
@@ -45,10 +48,13 @@ already have one.
 
 ## Next
 
-1. A person reviews `docs/DECISIONS.md` and `docs/requests/`.
-2. The remaining tests tasks write failing acceptance tests.
-3. Implementation tasks turn them green.
+1. A person reviews `docs/DECISIONS.md`, `docs/requests/` and the
+   cryptographic code.
+2. The acceptance ratchet (`acceptance/passing.txt`) is empty: no acceptance
+   id is recorded as passing yet.
+3. `python3 tools/plan.py ready --git` lists the tasks that can start.
 
-No cloud (L4) run has been made, so AT-20 and AT-21 are unproven.
+`deploy/digitalocean/l4.sh` has never been run against a cloud, so AT-20 and
+AT-21 are unproven.
 
 The cross-domain device is clapet, in `clapet/`.
