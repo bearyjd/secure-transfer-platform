@@ -90,6 +90,18 @@ type environment struct {
 	// connect makes what sync asks for receipts. Where it is nil, nothing is
 	// asked.
 	connect func(syncArgs) (drop, error)
+	// lineLimit is the longest line of an answer. Where it is zero, it is
+	// maxLine: only a test sets it, to try the cases that need an answer of
+	// that size without making one.
+	lineLimit int
+}
+
+// limit is the longest line that this run may write.
+func (e environment) limit() int {
+	if e.lineLimit == 0 {
+		return maxLine
+	}
+	return e.lineLimit
 }
 
 func main() {
@@ -203,7 +215,7 @@ func command(args []string, env environment) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return importReceipts(a)
+		return importReceipts(a, env)
 	}
 	return nil, badUsage("an unknown subcommand")
 }
@@ -212,7 +224,7 @@ func command(args []string, env environment) (any, error) {
 // be written is a fault.
 func answer(env environment, status int, line any) int {
 	data, err := json.Marshal(line)
-	if err == nil && len(data) >= maxLine {
+	if err == nil && len(data) >= env.limit() {
 		err = errors.New("the answer is over 1 MiB; what the run recorded stays recorded")
 	}
 	if err == nil {

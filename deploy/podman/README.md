@@ -8,6 +8,20 @@ decided yet are in [docs/requests/T-120.md](../../docs/requests/T-120.md).
 Needs Linux, rootless podman 5, Python 3.11 or newer, and `make` for the Go
 modules. The only image pulled is the toolchain's base, pinned by digest.
 
+**Docker: probable, not guaranteed.** Rootless podman 5 is the requirement and
+the one engine this has been run on. Docker has not been tested with any of it,
+and nothing here promises it. The images are ordinary OCI images, each holding
+one static program, so another engine will probably run them. `appliance.py`
+and `demo.py` will not run on Docker as they are: they call `podman` by name and
+pass options of podman's own (`--userns=keep-id`, `--replace`,
+`--read-only-tmpfs`, `--http-proxy`, an address given with `--network`, and
+`--volume` and `--ignorefile` for the build).
+
+How the keys and configuration files reach each container, who can read them,
+and what a release in containers still lacks (rotation among it) is in
+[KEYS-AND-CONFIG.md](KEYS-AND-CONFIG.md). It is a design note and decides
+nothing.
+
 ## Try it
 
 ```sh

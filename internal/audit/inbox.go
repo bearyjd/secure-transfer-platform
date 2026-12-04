@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -199,6 +200,10 @@ func ReadInbox(dir string) (entries []InboxEntry, ignored int, err error) {
 // the walk. Entries passed before an error were passed. ignored is not
 // meaningful with an error.
 func WalkInbox(dir string, visit func(position int, entry InboxEntry) error) (ignored int, err error) {
+	// The path that is looked at is the path that is opened: with a trailing
+	// separator or a final "." element, the system follows a link that Lstat
+	// would otherwise report as one.
+	dir = filepath.Clean(dir)
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return 0, fmt.Errorf("audit: read the inbox: %w", err)

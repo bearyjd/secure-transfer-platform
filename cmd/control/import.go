@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/audit"
 )
@@ -17,6 +19,25 @@ type importLine struct {
 	Accepted []acceptedReceipt `json:"accepted"`
 	Refused  []refusedReceipt  `json:"refused"`
 	Ignored  int               `json:"ignored"`
+	// AcceptedOmitted is the number of receipts that were recorded and are not
+	// in Accepted, because the line must stay under maxLine. It is in the line
+	// only where it is not zero (docs/requests/T-100.md, provisional).
+	AcceptedOmitted int `json:"accepted_omitted,omitempty"`
+}
+
+// The elements of accepted may take as many bytes as the line may, less what
+// the rest of the line can take at most: audit.MaxInboxEntries+1 entries are
+// refused, none of them with an element longer than refusedElementBound, and
+// the rest of the line is short.
+const (
+	refusedElementBound = 64
+	lineOverhead        = 256
+)
+
+// acceptedBudget is the number of bytes that the elements of accepted may take,
+// so that the line stays under limit.
+func acceptedBudget(limit int) int {
+	return limit - (audit.MaxInboxEntries+1)*(refusedElementBound+1) - lineOverhead
 }
 
 // exitStatus is 3 if any entry was refused.
@@ -40,11 +61,15 @@ func (i importLine) exitStatus() int {
 // and Ledger.RecordAll). A refused entry changes nothing and does not make the
 // state invalid. An error after some entries were recorded leaves them
 // recorded.
-func importReceipts(a importArgs) (any, error) {
+func importReceipts(a importArgs, env environment) (any, error) {
 	config, err := loadConfig(a.appliance)
 	if err != nil {
 		return nil, err
 	}
+	// The path that is looked at is the path that is opened: with a trailing
+	// separator or a final "." element, the system follows a link that Lstat
+	// would otherwise report as one.
+	a.state, a.inbox = filepath.Clean(a.state), filepath.Clean(a.inbox)
 	if err := plainDirectory(a.state, "the state directory"); err != nil {
 		return nil, err
 	}
@@ -60,6 +85,8 @@ func importReceipts(a importArgs) (any, error) {
 		return nil, err
 	}
 	line := importLine{Accepted: []acceptedReceipt{}, Refused: []refusedReceipt{}}
+	budget := acceptedBudget(env.limit())
+	var listed int // the bytes that the elements of line.Accepted take, commas included
 	// One entry at a time: what an entry holds is dropped before the next is read.
 	line.Ignored, err = audit.WalkInbox(a.inbox, func(position int, entry audit.InboxEntry) error {
 		code := entry.Refused
@@ -71,12 +98,23 @@ func importReceipts(a importArgs) (any, error) {
 			code = refusedWith
 			for _, v := range verdicts {
 				if v.New {
-					line.Accepted = append(line.Accepted, acceptedReceipt{
+					element := acceptedReceipt{
 						Position:   position,
 						TransferID: v.Receipt.TransferID.String(),
 						Collection: v.Receipt.Collection,
 						Outcome:    v.Receipt.Outcome,
-					})
+					}
+					size, err := elementSize(element)
+					if err != nil {
+						return err
+					}
+					// A prefix is listed: once one element is left out, so is each later one.
+					if line.AcceptedOmitted > 0 || listed+size > budget {
+						line.AcceptedOmitted++
+						continue
+					}
+					listed += size
+					line.Accepted = append(line.Accepted, element)
 				}
 			}
 		}
@@ -89,6 +127,15 @@ func importReceipts(a importArgs) (any, error) {
 		return nil, fmt.Errorf("import: %w", err)
 	}
 	return line, nil
+}
+
+// elementSize is the bytes that an element takes in the line, with its comma.
+func elementSize(element acceptedReceipt) (int, error) {
+	data, err := json.Marshal(element)
+	if err != nil {
+		return 0, fmt.Errorf("size an element of the line: %w", err)
+	}
+	return len(data) + 1, nil
 }
 
 // plainDirectory refuses, with STATE_UNAVAILABLE, a path that is not an

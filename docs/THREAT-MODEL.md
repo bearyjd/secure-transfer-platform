@@ -85,10 +85,11 @@ designed yet.
 
 | ID | Threat | Mitigation | Test | Residual | Decision |
 | --- | --- | --- | --- | --- | --- |
-| TM-21 | A LOW credential reads HIGH content | Separate identities and endpoints; HIGH private keys stay off Internet-facing services | AT-20 | Cloud provider is commercial and unauthorized for real data | D-20 |
-| TM-22 | A path that exports HIGH content outward | Promotion is upload-only on a dedicated endpoint; LOW can add but not list, read, change or delete | AT-21 | Logical control only, not physically enforced | D-15 |
+| TM-21 | A LOW credential reads HIGH content | Separate identities and endpoints; HIGH private keys stay off Internet-facing services | AT-20 | Cloud provider is commercial and unauthorized for real data; the record of the cloud run that would show this is not authenticated (TM-38) | D-20 |
+| TM-22 | A path that exports HIGH content outward | Promotion is upload-only on a dedicated endpoint; LOW can add but not list, read, change or delete | AT-21 | Logical control only, not physically enforced; the record of the cloud run that would show this is not authenticated (TM-38) | D-15 |
 | TM-23 | Promotion drops or forges provenance | Provenance fields are signed by SOURCE and checked by HIGH-DROP | AT-19 | none known | D-16, D-17 |
 | TM-24 | A compromised LOW-DROP pushes hostile content into HIGH by promotion | HIGH-DROP treats promoted content as untrusted; verifies SOURCE signature, size and format | AT-19, AT-22 | Automatic promotion has no human review | D-17 |
+| TM-38 | The record of a cloud run (today the log of the L4 suite) is forged, altered, or written by a suite that was changed to expect less, and is read as proof of AT-20 or AT-21 | **Not covered.** PROVISIONAL (requests/T-130.md, choice 1): the suite in `deploy/digitalocean/l4/` judges its own probes and prints a log, and nothing signs or authenticates what it writes. Trust comes from who ran the suite and where the record is kept. A person reads `suite.py` and `probe.py` at the commit that ran, and checks the run against the two account listings `l4.sh` keeps beside the log and against the cloud account's own records. No signature is added: that would be cryptography, and whether and with which key is a person's choice (AGENTS.md rule 7) | none | A record cannot be told from a file that someone wrote. A log is not proof, so AT-20 and AT-21 stay unproven whatever a run printed. A later verifier of a report could check its form and contents, not that a run produced it. Whoever holds the operator's machine or the cloud token can write a record of a run that did not happen, and the account listings are files beside it with the same weakness | D-19, D-20 |
 
 ### Keys and the human loop
 
@@ -144,7 +145,7 @@ here does that; see open item 3.
 ## Open items
 
 1. Rows with Test `none`: TM-08, TM-17, TM-18, TM-20, TM-25, TM-26, TM-27,
-   TM-28, TM-32, TM-33, TM-34, TM-36. Each needs an acceptance test or a
+   TM-28, TM-32, TM-33, TM-34, TM-36, TM-38. Each needs an acceptance test or a
    recorded reason one is not possible. Adding tests changes
    `acceptance/matrix.toml`, which is a contract and outside this task.
 2. TM-05, TM-06 and TM-07 cannot be closed by software tests alone (AT-23
