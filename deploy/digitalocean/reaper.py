@@ -36,6 +36,9 @@ MAX_PAGES = 100
 ENVIRONMENT = re.compile(r"[a-z][a-z0-9-]{1,22}[a-z0-9]")
 EXPIRY_PREFIX = "stp-expires"
 EXPIRY = re.compile(r"stp-expires:([0-9]{8}T[0-9]{6}Z)")
+# A token that starts like this is one the offline tests made up (lib.sh has the
+# same prefix). Any other token is real.
+TEST_TOKEN_PREFIX = "fake-token-for-offline-tests-"
 NOT_CLEANED = ("reaper: removes droplets only; VPCs, firewalls, tags, SSH keys and "
                "local state stay behind")
 
@@ -106,7 +109,12 @@ class Api:
         A reply that carries meta.total says how many items the whole listing
         has. A listing that ends with fewer (or more) different items than that
         is cut short or inconsistent, and is an error, never a smaller listing.
+
+        With a real token every page must carry meta.total: a reply without one
+        cannot be checked, and is refused. Only under the token of the offline
+        tests may a stand-in leave it out.
         """
+        real = not self._token.startswith(TEST_TOKEN_PREFIX)
         found, visited, totals = {}, set(), set()
         while url:
             if url in visited or len(visited) >= MAX_PAGES:
@@ -126,6 +134,9 @@ class Api:
                     if type(total) is not int or total < 0:
                         raise TypeError("total is not a count")
                     totals.add(total)
+                elif real:
+                    raise ReaperError(f"the {what} listing cannot be checked: a reply "
+                                      "carries no meta.total")
                 links = page.get("links") or {}
                 url = (links.get("pages") or {}).get("next")
                 if url is not None and not isinstance(url, str):
