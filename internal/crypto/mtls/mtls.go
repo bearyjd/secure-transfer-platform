@@ -20,7 +20,9 @@
 //     signed itself.
 //   - A client sends a request only to a server that asked for its certificate,
 //     and a server answers one only to a client that showed a role certificate.
-//   - A server starts only with a certificate that names its own drop alone.
+//   - A server starts only with a certificate that names its own drop alone,
+//     and with no key that this process has under the other drop as a server's,
+//     nor its own key as a role's there.
 //   - No session is resumed, and a resumed one is refused, so that every
 //     connection passes every check.
 //

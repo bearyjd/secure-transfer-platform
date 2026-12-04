@@ -56,8 +56,18 @@ type Server struct {
 // authority's certificate, no role at all, a role without a name, a role with
 // the server's key, and two roles with one key are ErrConfig. Whether a
 // certificate is trusted is judged at each connection, not here.
+//
+// A key is not under both drops, also across calls: a server's key that an
+// earlier call of this process took for a server of the other drop, or for a
+// role there, is ErrConfig, and so is a role's key that an earlier call took
+// for a server of the other drop. Only a call that returns a server counts.
+// This tells nothing of another process or host: there the keys are kept apart
+// by provisioning. One key as a role at both drops is still taken, because a
+// role certificate says nothing of a route (docs/requests/T-011.md, "One key
+// under both drops").
 func NewServer(drop DropName, files ServerFiles) (*Server, error) {
-	if _, ok := drop.other(); !ok {
+	other, ok := drop.other()
+	if !ok {
 		return nil, fmt.Errorf("mtls: drop name: not the name of a drop: %w", ErrConfig)
 	}
 	identity, err := loadIdentity(files.Certificate, files.Key)
@@ -96,6 +106,10 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 		}
 		seen = append(seen, certificate)
 		roles[string(certificate.Raw)] = name
+	}
+
+	if err := configured.claim(drop, other, identity.Leaf, seen); err != nil {
+		return nil, err
 	}
 
 	// role names the holder of a verified connection, from which certificate it
