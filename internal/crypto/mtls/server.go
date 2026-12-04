@@ -16,12 +16,16 @@ import (
 )
 
 const (
-	// headerTimeout bounds a connection's handshake and, after it, the header
-	// of its request.
+	// headerTimeout bounds the header of a request, once the handshake of its
+	// connection is done (see handshakeTimeout).
 	headerTimeout = 30 * time.Second
 	// shutdownGrace is how long Serve waits, once told to stop, for the
 	// requests it is answering.
 	shutdownGrace = 30 * time.Second
+	// handshakeTimeout is how long a connection may take to finish its TLS
+	// handshake, and maxHandshakes how many may be taking it at once.
+	handshakeTimeout = 10 * time.Second
+	maxHandshakes    = 128
 )
 
 // ServerFiles is the content of a server program's TLS files
@@ -43,6 +47,10 @@ type Server struct {
 	// configuration holds the private key.
 	config func() *tls.Config
 	role   func(tls.ConnectionState) (string, bool)
+	// The limits on connections that have not authenticated. Fields so that
+	// tests can set smaller ones.
+	maxHandshakes    int
+	handshakeTimeout time.Duration
 }
 
 // NewServer returns the server of a drop, with the given identity and roles.
@@ -127,7 +135,10 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 			return nil
 		},
 	}
-	return &Server{config: config.Clone, role: role}, nil
+	return &Server{
+		config: config.Clone, role: role,
+		maxHandshakes: maxHandshakes, handshakeTimeout: handshakeTimeout,
+	}, nil
 }
 
 // Serve answers the connections of inner with handler until ctx ends, and then
@@ -139,6 +150,12 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 // inner gives plain connections, from net.Listen; TLS is added here. A client
 // that does not complete the handshake with a role certificate gets no HTTP
 // answer, and handler is not called. In handler, Role names the client's role.
+//
+// The handshakes are finished here, not by net/http: at most maxHandshakes
+// connections are taken from inner while their handshakes are unfinished, and
+// each is closed if its handshake takes longer than handshakeTimeout. Further
+// connections wait in inner's queue. There is no limit per source address, and
+// none on connections that have authenticated.
 //
 // Each connection carries one request, so that every request has passed every
 // check of the certificate. "OPTIONS *" reaches handler like any other
@@ -167,7 +184,11 @@ func (s *Server) Serve(ctx context.Context, inner net.Listener, handler http.Han
 	}
 	server.SetKeepAlivesEnabled(false)
 
-	listener := tls.NewListener(recordListener{inner}, s.config())
+	// The handshake is the gate's, with the limits of the server.
+	listener := newGate(inner, s.config(), s.maxHandshakes, s.handshakeTimeout)
+	// net/http closes only a listener it has begun to serve; the first of its
+	// closes and this one reports a failure to close.
+	defer func() { _ = listener.Close() }()
 	stopped := make(chan error, 1)
 	go func() { stopped <- server.Serve(listener) }()
 
@@ -183,6 +204,7 @@ func (s *Server) Serve(ctx context.Context, inner net.Listener, handler http.Han
 	if err != nil {
 		err = errors.Join(err, server.Close())
 	}
+	err = errors.Join(err, listener.Close())
 	// The listener may have failed just as ctx ended.
 	if serving := <-stopped; !errors.Is(serving, http.ErrServerClosed) {
 		err = errors.Join(err, serving)
@@ -223,20 +245,9 @@ func Role(r *http.Request) (name string, ok bool) {
 	return name, ok
 }
 
-// recordListener keeps unprotected bytes off a connection. To a client that
-// speaks plain HTTP, net/http writes a plain "400 Bad Request" beneath TLS,
-// but a client that has not authenticated gets no HTTP answer.
-type recordListener struct{ net.Listener }
-
-func (l recordListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err // as it is: net/http looks at its type
-	}
-	return recordConn{conn}, nil
-}
-
-// recordConn writes only TLS records.
+// recordConn keeps unprotected bytes off a connection. To a client that speaks
+// plain HTTP, net/http writes a plain "400 Bad Request" beneath TLS, but a
+// client that has not authenticated gets no HTTP answer.
 type recordConn struct{ net.Conn }
 
 // The content types a TLS record can begin with (RFC 8446, section 5.1):
