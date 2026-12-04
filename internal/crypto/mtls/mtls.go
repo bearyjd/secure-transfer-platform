@@ -23,6 +23,9 @@
 //   - A server starts only with a certificate that names its own drop alone.
 //   - No session is resumed, and a resumed one is refused, so that every
 //     connection passes every check.
+//   - Key exchange groups, cipher suites and signature algorithms are the
+//     toolchain's defaults, which a GODEBUG setting can change. A program calls
+//     CheckProcess at start, and does not run with such a setting.
 //
 // What this package does not decide:
 //
