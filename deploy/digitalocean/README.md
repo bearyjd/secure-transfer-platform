@@ -263,7 +263,10 @@ RUNS/RUN_ID.after.json`, with `--tolerate-run-tags` for `up.sh`, `test.sh
 --one-shot` and `down.sh`), with the same token; nothing retries by itself.
 `down.sh` cannot be used for this: after a clean destroy the run's directory is
 gone and it says `no local run`. A listing that holds fewer items than the
-`meta.total` of its own reply is an error, not a shorter listing. The two lists
+`meta.total` of its own reply is an error, not a shorter listing. With a real
+token a listing reply that carries no `meta.total` is an error too, in every
+program that lists the account (the inventory, the account check, the leftover
+check and the reaper): it cannot be told from one cut short. The two lists
 sit beside the run's log because the run's own directory is removed after a
 successful destroy. They hold names and ids: do not commit them.
 

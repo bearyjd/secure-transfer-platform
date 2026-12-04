@@ -1,6 +1,7 @@
 # Architecture decision records
 
 One record per **provisional** decision in [../DECISIONS.md](../DECISIONS.md).
+A record stays after its decision is confirmed.
 A provisional decision is a default for synthetic-data development that a
 person must confirm before real use.
 
@@ -24,6 +25,7 @@ files `docs/requests/<task>.md`.
 | [0012](0012-changed-line-coverage.md) | 90% coverage of changed lines | D-28 |
 | [0013](0013-mutation-kill-ratio.md) | 70% mutation kill ratio | D-29 |
 | [0014](0014-unit-loop-budgets.md) | Unit loop budgets | D-30 |
+| [0015](0015-planning-volume.md) | Planning figure for daily volume | D-09 |
 
 ## Template
 
