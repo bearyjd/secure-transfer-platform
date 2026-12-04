@@ -39,7 +39,7 @@ person's review. [docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
 python3 tools/plan.py check                      # the plan is consistent
 python3 tools/plan.py ready --git                # tasks whose dependencies are on origin/main
 python3 tools/plan.py prompt T-030               # the brief an agent receives
-make verify                                      # the gate's checks; needs podman or docker
+make verify                                      # the gate's verify step (format, vet, lint, vulnerability scan, tests); needs podman or docker
 make demo                                        # the milestone demonstration, on loopback
 ```
 

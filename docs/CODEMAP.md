@@ -33,7 +33,8 @@ needs a person's review. Synthetic data only.
 | `docs/ARCHITECTURE.md` | Roles, data paths, trust boundaries |
 | `docs/PROTOCOL.md` | The ten records and the sealed contents (type 11): encoding, signing, verification order, error codes |
 | `docs/ACCEPTANCE.md` | What acceptance tests may call, program by program |
-| `docs/CDS-INTEGRATION.md` | The CDS spool contract |
+| `clapet/docs/CDS-INTEGRATION.md` | The CDS spool contract, version 1 |
+| `docs/CDS-INTEGRATION.md` | How the platform uses that contract; where the two disagree, clapet's file wins |
 | `docs/DECISIONS.md`, `docs/adr/` | Decision register and records for provisional defaults |
 | `docs/THREAT-MODEL.md` | Threats |
 | `schemas/*.cddl` | One schema per record, plus `common` and `sealed` |
@@ -142,7 +143,7 @@ there imports the code under test.
 | `authz`, `cds`, `source`, `opened`, `gateway`, `receiver`, `promotion`, `control`, `network` `_test.go` | Shared bodies and helpers by program kind |
 | `judge/` | Runs programs under the common rules |
 | `records/` | Writes the shared records |
-| `contract/` | Record encoding for the tests, checked against golden vectors |
+| `contract/` | Reads and verifies the shared records, for the tests and the fake programs; checked against golden vectors |
 | `netkit/` | Test certificates, clients and servers |
 | `cdssim/` | Builds and runs the real `clapet-sim` |
 | `agehead/`, `ageopen/` | Read the header of a package's ciphertext; open one with a key the test made (`filippo.io/age`) |
@@ -207,7 +208,7 @@ Start at `clapet/README.md`.
 | --- | --- |
 | [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance (ARCHITECTURE, profile A) for rootless podman: `Containerfile` with one image for each of the six programs, one for `clapet-sim` and one for `demotool`; `appliance.py` builds, initialises and runs it; `demo.py` runs the milestone demonstration in containers, with `demotool/` as its helper, which no service runs. Provisional (`docs/requests/T-120.md`) |
 | [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units that start those containers; `appliance.py render-systemd` fills them in |
-| `config/*.example.yaml` | Examples for a person to read; no program reads them at run time. `source.example.yaml` is an example release policy, in the JSON that `source --policy` takes. `control.example.yaml` describes an appliance record and the flags of each command. The gateway, receiver and promotion files list the flags of a run. Tests check three of them: `internal/policy` parses the source one, and `cmd/gateway` and `cmd/promotion` hold theirs to the program's flags |
+| `config/*.example.yaml` | Examples for a person to read; no program reads them at run time. `source.example.yaml` is an example release policy, in the JSON that `source --policy` takes. `control.example.yaml` describes an appliance record and the flags of each command. The gateway, receiver and promotion files each list the flags of one command (`gateway run-once`, `receiver serve`, `promotion run-once`). Tests read four of the seven: `internal/policy` parses the source one, `cmd/gateway` holds both gateway files to the program's flags, and `cmd/promotion` does the same for its one. No test reads the control file or the two receiver files |
 | [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: `clapet-sim` and stand-in appliance containers. It predates the programs and does not run them |
 | [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Create, test, destroy and reap scripts. `l4.sh` with `l4/` creates a run, deploys the programs on three hosts, probes them and destroys it; `inventory.py`, `leftovers.py`, `deadline.py` and `account.py` guard the account and the run's lifetime |
 | [`infrastructure/`](../infrastructure/README.md) | OpenTofu definition |
