@@ -47,7 +47,13 @@ func ParseList(body []byte) ([][]byte, error) {
 	if !is(json.Delim('{')) || !is(listMember) || !is(json.Delim('[')) {
 		return refuse(`not an object that begins with the array "receipts"`)
 	}
-	list := [][]byte{}
+	// The list is made once, so that reading a long answer leaves no smaller
+	// lists behind. A string that is not refused below is written with no
+	// quotation mark inside it, and the member's name is one more string: a
+	// body that is accepted has two marks for each element and two for the
+	// name. A body that is refused may have more, and then the room is for no
+	// more than half of its marks, as for the longest list of its size.
+	list := make([][]byte, 0, max(bytes.Count(body, []byte{'"'})/2-1, 0))
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
