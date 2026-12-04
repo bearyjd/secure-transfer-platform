@@ -7,10 +7,15 @@ The command runs in a session of its own. When SECONDS have passed, its whole
 group is sent SIGTERM, and SIGKILL after --kill-after seconds (default 30). A
 SIGINT, SIGTERM or SIGHUP sent to this program is passed to that group too.
 Whatever the command left running is removed when it has ended, so that nothing
-of it holds on to the pipes it shared.
+of it holds on to the pipes it shared. A killed process takes a moment to stop
+(a large one, to give back its memory), so this program returns only when no
+process of the group is running any more, or after SETTLE seconds, which it then
+reports. A process that has ended but not yet been collected by its parent is not
+running. Where /proc is not there, the group is killed but not watched.
 
 Exit status: the command's, or 128 plus the signal that ended it; 124 if the
-deadline was reached; 2 if it could not be started or the arguments are wrong.
+deadline was reached; 2 if it could not be started, the arguments are wrong, or
+a process of the group was still running after SETTLE seconds.
 Standard input, output and error are the command's.
 """
 import os
@@ -22,6 +27,10 @@ import time
 DEADLINE_STATUS = 124
 MAX_SECONDS = 7 * 24 * 3600
 POLL = 0.05
+# How long to wait, after SIGKILL, for the group to stop running. A SIGKILLed
+# process that does not stop within this is stuck in the kernel, not slow.
+SETTLE = 10.0
+SETTLE_POLL = 0.005
 
 
 def _kill_group(group, number):
@@ -29,6 +38,39 @@ def _kill_group(group, number):
         os.killpg(group, number)
     except ProcessLookupError:
         pass
+
+
+def _running_in_group(group):
+    """The processes of the group that are still running. Ended ones that nobody
+    has collected yet (zombies) are not."""
+    found = []
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return found
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat") as stat:
+                # The fields follow the command name, which may itself contain ")".
+                fields = stat.read().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue  # gone since it was listed
+        if int(fields[2]) == group and fields[0] not in ("Z", "X"):
+            found.append(int(name))
+    return found
+
+
+def _settle(group):
+    """Wait until nothing of the group runs. Returns what still does."""
+    end = time.monotonic() + SETTLE
+    while True:
+        left = _running_in_group(group)
+        if not left or time.monotonic() >= end:
+            return left
+        _kill_group(group, signal.SIGKILL)
+        time.sleep(SETTLE_POLL)
 
 
 def run(seconds, kill_after, command):
@@ -68,6 +110,13 @@ def run(seconds, kill_after, command):
         time.sleep(POLL)
     _kill_group(child.pid, signal.SIGKILL)
     _, status = os.waitpid(child.pid, 0)
+    # The child is collected, but its number cannot be reused while a process of
+    # its group exists, so the group can be watched by it.
+    left = _settle(child.pid)
+    if left:
+        print(f"deadline: {len(left)} process(es) of {command[0]} still running after "
+              f"{SETTLE:g} seconds of SIGKILL", file=sys.stderr)
+        return 2
     if timed_out:
         return DEADLINE_STATUS
     if received and os.WIFSIGNALED(status):
