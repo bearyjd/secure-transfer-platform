@@ -105,6 +105,7 @@ new privileges, no published port, and as one unprivileged user.
 | `control label` | none | `config/control` ro, `data/control-state` ro, `data/control-exchange` |
 | `control status` | none | `config/control` ro, `data/control-state` ro |
 | `control import` | none | `config/control` ro, `data/control-state`, `data/control-inbox` ro; memory limit 1 GiB, no swap |
+| `control retire` | none | `config/control` ro, `data/control-state` ro, `data/control-inbox`, `data/control-archive`; memory limit 1 GiB, no swap |
 | `control-sync` | high | `config/control-sync` ro, `data/control-state` ro, `data/control-inbox` over `/state/receipts` |
 | `gateway-high` | high | `config/gateway-high` ro, `data/high-side` |
 | `gateway-low` | low | `config/gateway-low` ro, `data/low-side` |
@@ -131,9 +132,9 @@ checked by `import` as `sync` checks it, entry by entry
 
 This does not stop it from withholding a receipt before `import`, from filling
 the inbox with junk (which stops later `control-sync` runs until a person
-empties the inbox; nothing here removes anything from it) or from filling the
-disk. An appliance made before this change has none of the new directories, and
-`appliance.py` refuses to run until they are there:
+removes the junk; `control retire`, below, moves only what `import` took) or
+from filling the disk. An appliance made before this change has none of the new
+directories, and `appliance.py` refuses to run until they are there:
 
 ```sh
 mkdir -m 700 $ROOT/data/control-inbox $ROOT/data/control-state/issued \
@@ -143,42 +144,71 @@ mkdir -m 700 $ROOT/data/control-inbox $ROOT/data/control-state/issued \
 (Records that `sync` already wrote into `control-state/receipts` stay where they
 are and are part of CONTROL's state.)
 
+An appliance made before `control retire` lacks its archive, and is refused in
+the same way until it is there:
+
+```sh
+mkdir -m 700 $ROOT/data/control-archive
+```
+
 ### Emptying CONTROL's inbox
 
 `control import` reads at most 256 entries of the inbox in one run, in the order
 of their names, which are the SHA-256 of what they hold and so say nothing of
-age. It refuses the first entry past that, and every one after it, with
-`INBOX_LIMIT` and exit status 3, and it takes nothing from them. A transfer whose
-receipt is in one of those stays AWAITING_RECEIPT, and `status` does not say
-why. `control-sync` leaves one entry in each run that brings a receipt the inbox
-does not hold yet. Nothing in this appliance does anything about that: no unit,
-command or step of the demonstration empties or counts the inbox. A person must
-empty the inbox, before it holds 256 entries and best at 200 (`ls
-$ROOT/data/control-inbox | wc -l`). The limit is `docs/ACCEPTANCE.md` section
-9.4's and is not changed here.
+age. It refuses the first entry past that with `INBOX_LIMIT` and exit status 3,
+and takes nothing from it or from any entry after it. A transfer whose receipt
+is in one of those stays AWAITING_RECEIPT, and `status` does not say why.
+`control-sync` leaves one entry in each run that brings a receipt the inbox does
+not hold yet. So the inbox must be emptied before it holds 256 entries, best at
+200 (`ls $ROOT/data/control-inbox | wc -l`). The limit is `docs/ACCEPTANCE.md`
+section 9.4's and is not changed here.
 
-Move the entries out. Do not delete them, and never the directory: it is the
-mount point of the networked container.
+`control retire` (`docs/ACCEPTANCE.md` section 9.6, provisional) does the
+emptying: it moves each entry that `import` took out of `data/control-inbox`
+into `data/control-archive` and prints how many. A person runs it. No unit
+runs it, no step of the demonstration does, and `control-sync` cannot: it is
+given no archive and its program removes nothing. Never remove the inbox
+itself, never the directory: it is the mount point of the networked container.
 
 ```sh
 # No control-sync is running (no unit starts it).
 $A control --root $ROOT import         # take what can be taken first
-mkdir -p -m 700 $HOME/stp-archive/control-inbox       # outside $ROOT/data and $ROOT/config
-mv $ROOT/data/control-inbox/* $HOME/stp-archive/control-inbox/
+$A control --root $ROOT retire         # {"retired":N,"kept":[...],"ignored":N}
 $A run --root $ROOT control-sync
 $A control --root $ROOT import
 $A control --root $ROOT status
 ```
 
-What `import` took stays taken: CONTROL's state does not need the entries. The
-glob leaves names that start with a dot, which are unfinished writes of a
-running `control-sync`. HIGH-DROP serves its whole history of receipts to every
-`control-sync` run, and `sync` leaves in the inbox what the inbox does not hold,
-so the first run after the move writes all of it again as one entry. `import`
-finds what it already holds, and takes only the receipts that an earlier run had
-refused with `INBOX_LIMIT`. Whether the appliance should do this itself, for example with a
-command that moves entries that `import` took into CONTROL's state, is not
-decided here (docs/requests/T-120.md section 8).
+`retire` has no network, reads CONTROL's state without writing it, and moves an
+entry only where the state already holds every receipt in it. It writes the
+entry to the archive first and removes it from the inbox after, so a run that is
+stopped loses nothing, and running it again finishes. Exit status 0 means that
+nothing but unfinished writes (names that start with a dot) is left in the
+inbox. Exit status 3 means that entries were kept, each listed in `kept` by its
+position in the order of the names, with a code:
+
+| Code | The entry | What to do |
+| --- | --- | --- |
+| `NOT_IMPORTED` | A batch with a receipt that the state does not hold | Run `import`, then `retire` again. If `import` refuses it, it stays |
+| `INBOX_LIMIT` | The first entry after the 256 that one run reads | Run `retire` again |
+| `ENTRY_NOT_REGULAR`, `ENTRY_NAME`, `ENTRY_TOO_LARGE`, `ENTRY_DIGEST`, `ENTRY_MALFORMED` | Not a batch | `retire` never moves it. A person removes it, after looking at why it is there |
+| `ARCHIVE_CONFLICT` | The archive has something else under the entry's name | Look at both files; `retire` replaces nothing |
+
+What `import` took stays taken: CONTROL's state does not need the entries, and
+nothing reads the archive as evidence. What this does not do:
+
+- It removes no junk. An entry that `import` refuses stays until a person
+  removes it, and can still crowd good entries out of the 256.
+- It does not show that a receipt is missing.
+- Nothing prunes the archive. HIGH-DROP serves its whole history of receipts to
+  every `control-sync` run, and `sync` leaves in the inbox what the inbox does
+  not hold, so the first run after a `retire` writes all of it again as one
+  entry. `import` takes from it only what it does not hold yet, and the next
+  `retire` moves it. Each round of the steps above therefore adds one copy of
+  the receipts served to `data/control-archive`, which is on the same disk as
+  everything else (retention is D-26, open).
+- It was not tried while a `control-sync` or an `import` was running. Run it
+  when neither is.
 
 `high` and `low` are two podman `--internal` networks without name resolution.
 A gateway and its spool share one mount because it moves packages by renaming.
@@ -194,8 +224,9 @@ A gateway and its spool share one mount because it moves packages by renaming.
 - Nothing removes old packages, quarantined files or receipts (D-26, open).
 - CONTROL's state and its inbox are under one host user and one disk. A
   compromised `control-sync` cannot write the state, but nothing here limits the
-  size of the inbox or empties it (see above: `import` stops reading at 256
-  entries), and rolling the whole state back is not noticed.
+  size of the inbox or of the archive, and nothing but a person's `control
+  retire` can empty the inbox (see above: `import` stops reading at 256
+  entries). Rolling the whole state back is not noticed.
 - `clapet-sim` is the CDS here. This says nothing about a physical cross-domain
   device.
 
