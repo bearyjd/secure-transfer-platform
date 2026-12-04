@@ -167,6 +167,22 @@ func parseImport(args []string) (importArgs, error) {
 	return importArgs{appliance: values["--appliance"], state: values["--state"], inbox: values["--inbox"]}, nil
 }
 
+// retireArgs are the flags of retire.
+type retireArgs struct {
+	appliance, state, inbox, archive string
+}
+
+func parseRetire(args []string) (retireArgs, error) {
+	values, err := parseFlags(args, flagSet{paths: []string{"--appliance", "--state", "--inbox", "--archive"}})
+	if err != nil {
+		return retireArgs{}, err
+	}
+	return retireArgs{
+		appliance: values["--appliance"], state: values["--state"],
+		inbox: values["--inbox"], archive: values["--archive"],
+	}, nil
+}
+
 // parseNow reads --now: nil where it is not given, and a usage error where it
 // is not a time of the contract in plain decimal.
 func parseNow(values map[string]string) (*time.Time, error) {

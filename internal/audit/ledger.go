@@ -301,6 +301,25 @@ func (l *Ledger) commit(batch []any, fresh map[crypto.Digest]receipts.Receipt) e
 	return nil
 }
 
+// Holds reports whether the ledger holds every one of these envelopes: the
+// same signed bytes, each recorded by this ledger or read by its Open. It
+// judges no receipt and writes nothing. No envelopes are not held.
+func (l *Ledger) Holds(envelopes [][]byte) (bool, error) {
+	if l == nil || l.recorded == nil {
+		return false, errors.New("audit: the ledger was not opened")
+	}
+	for position, envelope := range envelopes {
+		digest, err := crypto.Sum(envelope)
+		if err != nil {
+			return false, fmt.Errorf("audit: receipt %d: %w", position, err)
+		}
+		if !l.recorded[digest] {
+			return false, nil
+		}
+	}
+	return len(envelopes) > 0, nil
+}
+
 // State returns what the recorded receipts show of a transfer. It reports false
 // for an id that has no authorization, which has no state.
 func (l *Ledger) State(id receipts.ID) (State, bool) {
