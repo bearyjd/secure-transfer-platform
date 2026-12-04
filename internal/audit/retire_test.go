@@ -303,6 +303,42 @@ func TestRetireRefusesDirectories(t *testing.T) {
 	}
 }
 
+// A link is not taken as the archive it leads to, however its name is written:
+// a trailing separator or a final "." element makes the system follow it.
+func TestRetireRefusesAnArchiveLinkWrittenWithAnEnding(t *testing.T) {
+	t.Parallel()
+	name, data := plainBatch(t, 1)
+	dir, archive := inbox(t, map[string][]byte{name: data}), t.TempDir()
+	scratch := t.TempDir()
+	inboxLink, archiveLink := filepath.Join(scratch, "inbox-link"), filepath.Join(scratch, "archive-link")
+	if err := os.Symlink(dir, inboxLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(archive, archiveLink); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(os.PathSeparator)
+	for _, ending := range []string{sep, sep + ".", sep + sep, sep + "." + sep, sep + "." + sep + "."} {
+		for why, c := range map[string][2]string{
+			"an archive that is a link": {dir, archiveLink + ending},
+			"an inbox that is a link":   {inboxLink + ending, archive},
+			"the inbox as the archive":  {dir, dir + ending},
+		} {
+			retired, kept, _, err := Retire(c[0], c[1], held)
+			if err == nil || retired != 0 || kept != nil {
+				t.Errorf("%s, ending %q: retired %d, kept %v, %v", why, ending, retired, kept, err)
+			}
+		}
+	}
+	if len(snapshot(t, dir)) != 1 || len(snapshot(t, archive)) != 0 {
+		t.Error("a refused run changed a file")
+	}
+	// The same directories written with such an ending are used.
+	if retired, kept, _, err := Retire(dir+sep+".", archive+sep, held); err != nil || retired != 1 || kept != nil {
+		t.Errorf("directories written with an ending: retired %d, kept %v, %v", retired, kept, err)
+	}
+}
+
 // A fault stops the run. What the archive got stays there, the entry stays in
 // the inbox, and the next run finishes.
 func TestRetireFaults(t *testing.T) {
