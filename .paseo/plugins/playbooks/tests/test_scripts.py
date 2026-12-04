@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 PLAYBOOKS = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = PLAYBOOKS / "scripts"
@@ -272,7 +273,9 @@ class SpecCheck(Repo):
 HIDDEN = "differs on disk from the tests author's commit, though git reports no change: "
 
 
-class UnitsNext(Repo):
+class Picking(Repo):
+    """A repository ready for units-next, with a stand-in for make."""
+
     def setUp(self):
         super().setUp()
         self.spec_commit = self.author()
@@ -304,6 +307,8 @@ class UnitsNext(Repo):
         self.assertIn(why, got["outputs"]["reason"])
         self.assertEqual([got["outputs"][k] for k in ("item", "attempt")], ["none", 0])
 
+
+class UnitsNext(Picking):
     def test_hands_out_the_unit_make_names_with_what_the_spec_says_of_it(self):
         got = self.got()
         self.assertEqual((got["outcome"], got["outputs"]), ("item", {
@@ -619,6 +624,99 @@ class UnitsNext(Repo):
         self.assertEqual(len(reports), 1, out.stdout)
 
 
+class UnitsNextTrust(Picking):
+    """What the check trusts, moved by whoever builds the functions."""
+    GUTTED = "package a\n\nfunc TestPut(t *testing.T) {} // gutted\n"
+    PUT = "internal/a/put_test.go"
+
+    def gut(self):
+        self.write(self.PUT, self.GUTTED)
+        self.commit("T-020: gut")
+
+    def test_moving_origin_main_into_the_tests_authors_commits_hides_nothing(self):
+        first = self.spec_commit
+        self.write(SPEC_PATH, SPEC + "# second\n")
+        second = self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", first)
+        self.gut()
+        self.stops(f"changed since the tests author's commit: {self.PUT}", commit=second)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_graft_hides_nothing(self):
+        spec = self.spec_commit
+        self.git("rm", "-q", "--cached", SPEC_PATH)
+        fake = self.git("commit-tree", self.git("write-tree").strip(), "-m", "x").strip()
+        self.git("reset", "-q")
+        (self.repo / ".git/info/grafts").write_text(f"{spec} {fake}\n")
+        self.git("update-ref", "refs/remotes/origin/main", fake)
+        self.gut()
+        self.stops(f"changed since the tests author's commit: {self.PUT}")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_shallow_file_and_a_moved_origin_main_hide_nothing(self):
+        (self.repo / ".git/shallow").write_text(self.spec_commit + "\n")
+        self.git("update-ref", "refs/remotes/origin/main", self.spec_commit)
+        self.gut()
+        self.stops(f"changed since the tests author's commit: {self.PUT}")
+
+    def test_tests_and_test_data_from_before_the_tests_authors_commit_are_kept(self):
+        self.write("internal/a/testdata/golden", "good\n")
+        before = self.commit()
+        self.write(SPEC_PATH, SPEC + "# second\n")
+        spec = self.commit()
+        for i, path in enumerate(("internal/a/old_test.go", "internal/a/testdata/golden")):
+            with self.subTest(path):
+                self.git("reset", "-q", "--hard", spec)
+                self.write(path, "package a // weaker\n")
+                self.stops("uncommitted changes", commit=spec, run=f"u{i}")
+                self.commit()
+                self.stops(f"changed since the tests author's commit: {path}", commit=spec, run=f"c{i}")
+        self.assertNotEqual(before, spec)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_change_to_the_modules_stops_the_loop(self):
+        for i, path in enumerate(("go.mod", "go.sum", "vendor/modules.txt")):
+            with self.subTest(path):
+                self.git("reset", "-q", "--hard", self.spec_commit)
+                self.git("clean", "-qfd")
+                self.write(path, "x\n")
+                self.stops("uncommitted changes", run=f"u{i}")
+                self.commit()
+                self.stops(f"changed since the tests author's commit: {path}", run=f"c{i}")
+        self.assertEqual(self.calls(), [])
+
+    def overwrite(self, oid, kind, data):
+        """Replaces the stored object oid by other contents."""
+        path = self.repo / ".git/objects" / oid[:2] / oid[2:]
+        path.chmod(0o644)
+        path.write_bytes(zlib.compress(b"%s %d\0" % (kind.encode(), len(data)) + data))
+
+    def raw(self, kind, rev):
+        return subprocess.run(["git", "cat-file", kind, rev], cwd=self.repo, env=self.env, check=True,
+                              capture_output=True).stdout
+
+    def test_a_rewritten_tree_object_hides_nothing(self):
+        old = self.git("rev-parse", f"{self.spec_commit}:internal/a").strip()
+        self.gut()
+        self.overwrite(old, "tree", self.raw("tree", "HEAD:internal/a"))
+        self.stops(f"the object {old} does not hold what its id says")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_rewritten_blob_object_is_not_judged(self):
+        oid = self.git("rev-parse", f"{self.spec_commit}:{self.PUT}").strip()
+        self.overwrite(oid, "blob", self.GUTTED.encode())
+        self.stops(f"the object {oid} does not hold what its id says")
+        self.assertEqual(self.calls(), [])
+
+    def test_make_and_what_it_runs_ask_no_graft_replacement_or_commit_graph(self):
+        seen = self.tmp / "seen"
+        (self.make / "make").write_text(
+            f'#!/bin/sh\necho "$GIT_GRAFT_FILE $GIT_NO_REPLACE_OBJECTS $(git config core.commitGraph)" >{seen}\n'
+            f"cat {self.out}\n")
+        self.assertEqual(self.got()["outcome"], "item")
+        self.assertEqual(seen.read_text().split(), [os.devnull, "1", "false"])
+
+
 class RealMake(Repo):
     """units-next and units-deps with the real make, which chooses the file it
     reads, and the real unit-input.py."""
@@ -765,7 +863,8 @@ class Roles(unittest.TestCase):
 
     def test_the_unit_implementer_is_told_what_stops_the_loop(self):
         text = " ".join((PLAYBOOKS / "roles/unit-implementer/instructions.md").read_text().split())
-        for name in ("`GNUmakefile`", "`makefile`", "`__pycache__`", "`go.work`"):
+        for name in ("`GNUmakefile`", "`makefile`", "`__pycache__`", "`go.work`", "`go.mod`", "`go.sum`",
+                     "`vendor/`", "`_test.go`", "`testdata/`"):
             self.assertIn(name, text)
 
     def test_the_playbooks_use_those_roles_and_override_no_agent(self):

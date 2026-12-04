@@ -6,9 +6,11 @@ it). Outcomes:
 
   item   build the function named by the outputs
   empty  make next-unit finds every unit finished (feedback, not the gate)
-  stop   no function is handed out: D-30's attempts are spent, a file the tests
-         author committed or a file that judges the loop was changed, or
-         make next-unit gave no judgement. The reason output says which.
+  stop   no function is handed out: D-30's attempts are spent; the unit spec,
+         a test file or test data of the tests author's commit, or a file that
+         judges the loop was changed; a stored object it reads does not match
+         its id; or make next-unit gave no judgement. The reason output says
+         which.
 """
 import importlib.util
 import json
@@ -26,8 +28,10 @@ lib = importlib.util.module_from_spec(_found)
 _found.loader.exec_module(lib)
 
 # What judges the loop: the playbooks and their scripts, make next-unit and all
-# it runs. A change to any of these after the tests author's commit stops it.
-JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.work")
+# it runs, and what says which code go builds the tests with. A change to any of
+# these after the tests author's commit stops it.
+JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.work", "go.mod", "go.sum",
+         "vendor")
 
 
 def stop(reason):
@@ -47,6 +51,18 @@ def compiled(root):
     return sorted(found)
 
 
+def judges(path):
+    return any(path == top or path.startswith(top + "/") for top in JUDGE)
+
+
+def guarded_files(files, spec):
+    """The files of the tests author's commit that must stay as they are: the
+    unit spec, every test file and all test data in its tree, whoever wrote them,
+    and what judges the loop."""
+    return {path: entry for path, entry in files.items()
+            if path == spec or path.endswith("_test.go") or "testdata" in path.split("/") or judges(path)}
+
+
 def tampered(root, task, spec_commit):
     """Why the loop can no longer be trusted to judge, or None."""
     now = lib.head(root)
@@ -59,21 +75,28 @@ def tampered(root, task, spec_commit):
     caches = compiled(root)
     if caches:
         return f"compiled Python files among what judges the loop, to be deleted: {', '.join(caches)}"
-    request = lib.REQUEST.format(task)
-    authored = [p for _, p in lib.changed(root, lib.fork_point(root, spec_commit), spec_commit) if p != request]
-    if lib.UNIT_SPEC.format(task) not in authored:
-        return f"the tests author's commit does not add {lib.UNIT_SPEC.format(task)}"
-    guarded = [*authored, *JUDGE]
-    different = lib.names(lib.git(root, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
-                                  spec_commit, now, "--", *guarded))
-    if different:
-        return f"changed since the tests author's commit: {' '.join(different)}"
-    # Ignored files too: go builds them.
-    dirty = lib.uncommitted(root, guarded)
-    if dirty:
-        return f"uncommitted changes to files the loop depends on: {', '.join(dirty)}"
-    # git status trusts what git has cached of a file; make and Python read it.
-    hidden = lib.differing(root, spec_commit, guarded)
+    # Nothing here is taken from a ref or from history: what is guarded and what
+    # it must hold follow from spec_commit's id alone.
+    try:
+        then, current = lib.tree_files(root, spec_commit), lib.tree_files(root, now)
+        spec = lib.UNIT_SPEC.format(task)
+        if spec not in then:
+            return f"the tests author's commit does not add {spec}"
+        guarded = guarded_files(then, spec)
+        # A file added to what judges the loop counts; an added test file does not.
+        different = sorted(path for path in guarded.keys() | {p for p in current if judges(p)}
+                           if guarded.get(path) != current.get(path))
+        if different:
+            return f"changed since the tests author's commit: {' '.join(different)}"
+        paths = [*guarded, *JUDGE]
+        # Ignored files too: go builds them.
+        dirty = lib.uncommitted(root, paths)
+        if dirty:
+            return f"uncommitted changes to files the loop depends on: {', '.join(dirty)}"
+        # git status trusts what git has cached of a file; make and Python read it.
+        hidden = lib.differing(root, guarded)
+    except lib.Refused as e:
+        return str(e)
     if hidden:
         return ("differs on disk from the tests author's commit, though git reports no change: "
                 f"{', '.join(hidden)}")

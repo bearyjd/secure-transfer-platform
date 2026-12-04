@@ -5,6 +5,7 @@ Every script reads its inputs from PLAYBOOK_* variables and ends with one report
 line (docs/spikes/factory.md). A script exits 0 only when it prints a report;
 Refused, raised when no judgement can be made, ends it with status 1.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -34,6 +35,13 @@ MAKE = ("make", "-r", "-f", "Makefile")
 SHADOWS = ("GNUmakefile", "makefile")
 
 
+# For every git this process starts, and those make and the scripts it runs
+# start: no graft, no replaced object and no commit-graph, each of which can give
+# a commit another history or tree than its own bytes name.
+GIT_ENV = {"GIT_GRAFT_FILE": os.devnull, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CONFIG_COUNT": "1",
+           "GIT_CONFIG_KEY_0": "core.commitGraph", "GIT_CONFIG_VALUE_0": "false"}
+
+
 class Refused(Exception):
     pass
 
@@ -59,6 +67,7 @@ def main(step):
     """Run a script's step function and turn Refused into a failed step."""
     # No script may leave compiled files in the checkout.
     sys.dont_write_bytecode = True
+    os.environ.update(GIT_ENV)
     try:
         step()
     except (Refused, OSError, UnicodeError) as e:
@@ -113,24 +122,71 @@ def uncommitted(root, paths):
                      "--ignored=matching", "--", *paths))
 
 
-def differing(root, rev, paths):
-    """The files of rev under paths that hold something else on disk. The bytes
-    are hashed as they are: no index entry, filter or file time is asked."""
+def object_id(kind, data, like):
+    """The id git gives an object, with the hash that made the id like."""
+    algorithm = "sha1" if len(like) == 40 else "sha256"
+    return hashlib.new(algorithm, b"%s %d\0" % (kind.encode("ascii"), len(data)) + data).hexdigest()
+
+
+def read_object(root, kind, oid):
+    """The contents of an object, only if they are what its id names: git does
+    not check that of a stored object when it reads one."""
+    data = git(root, "cat-file", kind, oid)
+    if object_id(kind, data, oid) != oid:
+        raise Refused(f"the object {oid} does not hold what its id says")
+    return data
+
+
+def tree_files(root, commit):
+    """{path: (mode, id)} of every entry of commit's tree that is not a folder.
+    The commit and each tree are checked against their ids, so the answer follows
+    from the id of the commit and from nothing that can be moved or rewritten."""
+    first = read_object(root, "commit", commit).split(b"\n", 1)[0].split(b" ")
+    if len(first) != 2 or first[0] != b"tree":
+        raise Refused(f"cannot read the commit {commit}")
+    found, folders, size = {}, [("", first[1].decode("ascii"))], len(commit) // 2
+    while folders:
+        prefix, oid = folders.pop()
+        data, at, here = read_object(root, "tree", oid), 0, set()
+        while at < len(data):
+            # mode, a space, the name, a zero byte, the id in binary.
+            end = data.find(b"\0", at)
+            mode, space, name = data[at:end].partition(b" ")
+            entry = data[end + 1:end + 1 + size]
+            if end < 0 or not space or not name or b"/" in name or name in here or len(entry) != size:
+                raise Refused(f"cannot read the tree {oid}")
+            here.add(name)
+            at = end + 1 + size
+            path = prefix + os.fsdecode(name)
+            if mode == b"40000":
+                folders.append((path + "/", entry.hex()))
+            else:
+                found[path] = (mode.decode("ascii"), entry.hex())
+    return found
+
+
+def differing(root, files):
+    """The paths of files ({path: (mode, id)}, as tree_files gives them) that
+    hold something else on disk. The bytes are hashed as they are: no index
+    entry, filter or file time is asked. The stored object of each file is
+    checked too, since make next-unit is given what is stored, not what is on
+    disk."""
     found = []
-    for entry in names(git(root, "ls-tree", "-r", "-z", "--full-tree", rev, "--", *paths)):
-        head_, path = entry.split("\t", 1)
-        mode, kind, blob = head_.split(" ")
+    for path, (mode, blob) in sorted(files.items()):
         file = root / path
         if file.parent.resolve() != file.parent:
             # A folder above it is a link: what else is there goes unseen.
-            same = False
+            data = None
         elif mode == "120000":
-            same = file.is_symlink() and git(root, "cat-file", "blob", blob) == os.fsencode(os.readlink(file))
+            data = os.fsencode(os.readlink(file)) if file.is_symlink() else None
+        elif mode in ("100644", "100755"):
+            data = file.read_bytes() if not file.is_symlink() and file.is_file() else None
         else:
-            same = (kind == "blob" and not file.is_symlink() and file.is_file() and
-                    git(root, "hash-object", "--no-filters", "--", path).decode("ascii").strip() == blob)
-        if not same:
+            data = None
+        if data is None or object_id("blob", data, blob) != blob:
             found.append(path)
+        else:
+            read_object(root, "blob", blob)
     return found
 
 
