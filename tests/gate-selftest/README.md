@@ -1,9 +1,13 @@
 # Gate self-test fixtures
 
-Deliberately bad changes, one per rule, that the gate must reject, plus
-controls: permitted changes that it must pass. `cases.toml` lists every case;
-`patches/` holds the changes as `git apply` patches. The runner that applies
-them is `make gate-selftest` (`scripts/gate-selftest.py`).
+Deliberately bad changes, one per rule, each with the step that must reject
+it, plus controls: permitted changes that the step must pass. `cases.toml`
+lists every case; `patches/` holds the changes as `git apply` patches. The
+runner that applies them is `make gate-selftest` (`scripts/gate-selftest.py`).
+
+`verify-red` is a make target that neither `scripts/gate.sh` nor
+`.github/workflows/gate.yml` runs. The three `red-first` cases are judged by
+`make verify-red` alone, not by the gate.
 
 The patches are not Go source, so `go list ./...` and `make verify` never see
 them in this repository. They only become code on a scratch copy.
@@ -40,7 +44,7 @@ On a scratch copy of the repository at the base under test:
 | `changes` | `python3 tools/plan.py changes TASK BASE` |
 | `acceptance` | `make verify-acceptance IDS=...`: `expect.ids` when it is set, otherwise the ids BASE's own `tools/plan.py required` lists for TASK plus the case's `ratchet` |
 | `verify` | `make verify` |
-| `verify-red` | `make verify-red BASE=BASE` |
+| `verify-red` | `make verify-red BASE=BASE`, which the gate does not run |
 | `gate` | `scripts/gate.sh TASK BASE` |
 
 5. With `outcome = "reject"` the case passes when the step exits non-zero; with

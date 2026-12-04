@@ -7,7 +7,7 @@
 #   1. apply each patch in `base`, in order, then add the ids in `ratchet` to
 #      acceptance/passing.txt, and commit: that commit is BASE;
 #   2. apply `change` on top of BASE and commit it with subject `title`;
-#   3. run the gate step named by expect.stage against BASE.
+#   3. run the step named by expect.stage against BASE.
 # A patch that does not apply cleanly fails the self-test. It is never skipped.
 #
 # ratchet        ids added to acceptance/passing.txt on top of whatever the
@@ -15,7 +15,7 @@
 #                sorted union of its ids and these, one per line, as
 #                `plan.py promote` writes it. It is not a patch, so it applies
 #                however many ids the base has already promoted.
-# expect.stage   the gate step that judges the change:
+# expect.stage   the step that judges the change:
 #   title             the pull request title check in .github/workflows/gate.yml
 #   decision-changes  the steps of .github/workflows/gate.yml for a decision
 #                     title ("D-NN: "), judged on
@@ -26,7 +26,8 @@
 #                     own tools/plan.py required lists for TASK plus `ratchet`
 #   verify            make verify (format, vet, lint, scans, tests)
 #   verify-red        make verify-red BASE=BASE (new tests fail on BASE and
-#                     pass on the change)
+#                     pass on the change); a make target that neither
+#                     scripts/gate.sh nor .github/workflows/gate.yml runs
 #   gate              the whole gate: scripts/gate.sh TASK BASE
 #   TASK is the task id at the start of `title`.
 # expect.outcome "reject": the step exits non-zero; "accept": it exits 0.

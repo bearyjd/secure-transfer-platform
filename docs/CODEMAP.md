@@ -1,9 +1,7 @@
 # Code map
 
-Where things are in this repository. Each line gives a path and what the file
-there says about itself, in its own words or close to them. This file decides
-nothing and describes no behaviour: for that, read the documents below and the
-comment at the top of the file in question.
+Where things are in this repository. This file decides nothing: read the
+documents below and the comment at the top of the file in question.
 
 ## Documents
 
@@ -95,7 +93,7 @@ Each line is taken from the package's doc comment, which says more.
 | `tests/acceptance/unnamed` | Opens files that have no name, and gives them one |
 | `tests/acceptance/fake/` | Fake programs for the self-tests: `authz`, `cds`, `source`, `gateway`, `receiver`, `promotion`, `control`; `probe`, for the judge's own tests; `kit`, what four of them share |
 | [`tests/end-to-end/`](../tests/end-to-end/README.md) | The milestone demonstration, `TestMilestoneDemo` |
-| [`tests/soak/`](../tests/soak/README.md) | Soak and fault injection: level L5 of PROCESS section 10. `run.sh` is the scheduled run; `schedule/` holds `stp-soak.service` and `stp-soak.timer` |
+| [`tests/soak/`](../tests/soak/README.md) | Soak and fault injection, on loopback. No scheduled soak has been run: `schedule/` holds `stp-soak.service` and `stp-soak.timer`, a timer a person has to install. Subdirectories `fullfs`, `ledger` and `limit` |
 | [`tests/gate-selftest/`](../tests/gate-selftest/README.md) | Gate self-test fixtures: `cases.toml` and `patches/` |
 | `tests/fixtures/vectors/` | See [Contract files](#contract-files) |
 
@@ -163,9 +161,9 @@ each part.
 
 | Path | What its README or header calls it |
 | --- | --- |
-| [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance: every service and `clapet-sim` as a container of its own, on one machine, with rootless podman. `demotool/` is a command for `demo.py` |
+| [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance: every service and `clapet-sim` as a container of its own, on one machine, with rootless podman. `demotool/` is a command for `demo.py`; `definition_test.go` runs the Python tests of the appliance definition |
 | [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units of the single-host appliance |
 | [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: the first slice of the virtual test environment |
-| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean |
-| [`infrastructure/`](../infrastructure/README.md) | OpenTofu for the virtual test environment |
+| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean. Its README: "`l4.sh` has never been run against a cloud". `definition_test.go` runs the Python tests under `tests/` |
+| [`infrastructure/`](../infrastructure/README.md) | OpenTofu for the virtual test environment. Its README: "Nothing here has been applied to a real account" |
 | `config/*.example.yaml` | Seven example files, for CONTROL, SOURCE, the two gateways, the two receivers and promotion; each starts with a comment on what it is, except `source.example.yaml`, which has none |

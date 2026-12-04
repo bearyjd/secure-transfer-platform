@@ -11,7 +11,8 @@ to cloud collection points, and signed receipts close the loop.
 
 An agent-built implementation in progress. It holds the plan, the contracts,
 the machinery that judges the work, clapet, the platform's programs
-(`cmd/`), a single-host appliance of containers and a test environment.
+(`cmd/`), and the definitions of a single-host appliance of containers and
+of a test environment.
 [docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
 
 | What | Where |
@@ -26,7 +27,7 @@ the machinery that judges the work, clapet, the platform's programs
 | How agents build this | [docs/PROCESS.md](docs/PROCESS.md) |
 | Rules for agents | [AGENTS.md](AGENTS.md) |
 | Single-host appliance | [deploy/podman/](deploy/podman/README.md), [deploy/systemd/](deploy/systemd/README.md) |
-| Test environment | [local bench](deploy/virtual/README.md), [DigitalOcean](deploy/digitalocean/README.md) |
+| Test environment definitions | [local bench](deploy/virtual/README.md), [DigitalOcean](deploy/digitalocean/README.md) |
 | Hardware | [hardware/BOM.md](hardware/BOM.md) |
 | Acceptance matrix | [acceptance/matrix.toml](acceptance/matrix.toml) |
 | Tasks | [tasks/tasks.toml](tasks/tasks.toml) |
