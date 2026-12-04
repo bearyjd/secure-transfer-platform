@@ -71,7 +71,7 @@ func refusedHeads(b *dropBench) {
 			kind   string
 			length int64 // -1: none declared, -2: the body's
 			extra  []string
-			status int
+			answer int
 			code   string
 		}{
 			{"no declared length", e.kind, -1, []string{chunked}, 411, "LENGTH_REQUIRED"},
@@ -90,22 +90,22 @@ func refusedHeads(b *dropBench) {
 		} {
 			label := b.name() + ": " + e.a.who + ": " + c.label
 			body := e.body(label)
-			length, send := c.length, c.length == -2
-			if send {
+			length, withBody := c.length, c.length == -2
+			if withBody {
 				length = int64(len(body))
 			}
 			conn := b.client(e.a.identity).Dial(b.t)
 			if err := conn.Head("POST", e.path, c.kind, length, c.extra...); err != nil {
 				b.t.Fatalf("%s: sending the head: %v", label, err)
 			}
-			if send {
+			if withBody {
 				// A receiver may answer, and stop reading, before the body is
 				// written; a write that fails says nothing.
 				_ = conn.Write(body)
 			}
 			response, err := conn.Response()
 			conn.Disconnect()
-			answerIs(b.t, label, response, err, c.status, map[string]any{"code": c.code})
+			answerIs(b.t, label, response, err, c.answer, map[string]any{"code": c.code})
 			b.unchanged(label)
 			e.a.good(label + ": then its own request")
 		}
