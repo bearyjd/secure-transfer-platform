@@ -1494,7 +1494,10 @@ verifies, as `status` does it. A run that is refused changes nothing.
 The inbox is read as a list of entries directly in it, sorted by name as bytes,
 with the first entry at position 0. Nothing below an entry is read. Names that
 begin with a dot are unfinished writes of `sync`: they are counted in `ignored`
-and take no position. Each entry is taken or refused on its own, in order. The
+and take no position. The two names `.retire-inbox` and `.retire-archive` mark a
+directory for `retire` (section 9.6): they are not counted and take no position
+either **(provisional**, requests/T-005.md, item 24**)**. Each entry is taken or
+refused on its own, in order. The
 first check that fails gives the code, and a refused entry changes nothing and
 does not make the state invalid:
 
@@ -1560,7 +1563,8 @@ no receipt and judges none. No other command runs it, and `sync` takes no
 `--archive` and removes nothing (section 9).
 
 Checks on the whole run, in order: the appliance file (`CONFIG_INVALID`); the
-three directories (`STATE_UNAVAILABLE`), as below; and then that the
+three directories (`STATE_UNAVAILABLE`), as below, their markers included; and
+then that the
 authoritative state verifies, as `status` does it. A run that is refused changes
 nothing.
 
@@ -1585,8 +1589,29 @@ The ledger of the state has the layout of an inbox (section 9), so without the
 last check a `retire` given the state's `receipts` as its inbox would find
 every batch there "imported" and move the authoritative record away.
 
+That check knows only the state it is given. A `retire` given an older copy of
+the state, with the live `receipts` as its inbox, would find the batches there
+"imported" as well. So what `retire` may remove from and write to is also marked
+**(provisional**, requests/T-005.md, item 24**)**:
+
+- `--inbox` must hold directly a regular file, not a link, named
+  `.retire-inbox`, and must hold nothing named `.retire-archive`;
+- `--archive` must hold directly a regular file, not a link, named
+  `.retire-archive`, and must hold nothing named `.retire-inbox`.
+
+Otherwise the run is refused with `STATE_UNAVAILABLE` and nothing is changed, in
+the same step as the checks of the three directories above. A directory in which
+the names cannot be looked at is a fault. What a marker holds is not read. No
+command of `control` makes a marker: a person does, or the program that makes
+the deployment. A ledger of receipts is never marked. The check does not hold
+against a person who marks a ledger by hand.
+
+One `retire` at a time uses an archive. A second one that is given the same
+archive while the first runs is a fault (status 1) and changes nothing.
+
 The inbox is read as section 9.4 reads it: the same list, the same positions,
-names that begin with a dot counted in `ignored` and left where they are. Each
+names that begin with a dot counted in `ignored`, but for the two markers, and
+left where they are. Each
 entry is retired or kept on its own, in order. The first check that fails gives
 the code, and an entry that is kept is not changed:
 
@@ -1598,8 +1623,10 @@ the code, and an entry that is kept is not changed:
 | 4 | The archive has nothing under the entry's name, or has a regular file there, not a link, with exactly the entry's bytes | `ARCHIVE_CONFLICT` |
 
 An entry that passes is retired: the bytes that were checked are written durably
-to the archive under the entry's name, where they appear complete or not at
-all, and only then is the entry's name removed from the inbox. A run that is
+to the archive under the entry's name, where they appear complete or not at all,
+and only then is the entry's name removed from the inbox. The name is removed
+only after the archive's file under it was read again, found identical to those
+bytes and put on storage, whoever wrote that file. A run that is
 stopped between the two leaves the entry in both places, and the next run
 removes it. Names that begin with a dot in the archive are unfinished writes of
 `retire`. Nothing reads the archive as evidence: what CONTROL trusts and shows
@@ -1638,6 +1665,11 @@ checked by the task's own tests **(provisional)**.
 | `--state`, `--inbox` or `--archive` with a `..` element in its path, whatever it names | `STATE_UNAVAILABLE`; nothing changed |
 | `retire` run a second time on an inbox it has emptied | `retired` 0; `kept` empty; status 0 |
 | `sync` run with an inbox that holds imported batches | the inbox still holds them: `sync` retires nothing |
+| `--state` that is an older copy of the state, with the live `receipts` as `--inbox` | `STATE_UNAVAILABLE`; nothing changed: the live state holds what it held |
+| Another state's `receipts` as `--inbox`, or as `--archive` | `STATE_UNAVAILABLE`; nothing changed |
+| `--inbox` or `--archive` without its marker; with a marker that is a link or a directory; with both markers; inbox and archive each given as the other | `STATE_UNAVAILABLE`; nothing changed |
+| An archive that another `retire` holds | status 1; nothing changed |
+| `import` and `retire` on an inbox that holds markers | the markers are not in `ignored` |
 
 ## 10. SOURCE
 
