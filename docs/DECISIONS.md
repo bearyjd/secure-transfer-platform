@@ -4,6 +4,10 @@ The handoff listed 26 unresolved decisions; D-27 was added after T-003, D-28 to 
 **decided**, **provisional** (a default for synthetic-data development that
 a person must confirm before real use), or **open**.
 
+D-40 comes from `docs/requests/D-40.md`. D-34 to D-38 are kept for the owner's
+answers of 2026-12-02 to 2026-12-04, and D-39 for the request in pull request
+90; none of them is recorded here yet.
+
 Agents never change a status. To propose a change, write
 `docs/requests/<task>.md`.
 
@@ -42,3 +46,4 @@ Agents never change a status. To propose a change, write
 | D-31 | Network use before checks run | Decided | Network is allowed for the setup steps only: building the pinned dev image, fetching the vulnerability database (D-27) and downloading the modules in go.sum. Checks then run with no network. Whether the gate already enforces this has not been verified |
 | D-32 | How the gate learns an acceptance test's result | Decided | Judge results from outside the change's process: a harness taken from the base branch drives the change's built programs, and the code under test is isolated from the results. Not yet built. Until it is, a passing gate finds mistakes, not forgery, and a person reviews every change |
 | D-33 | Separating CONTROL's networked sync from its records | Decided | Option C of `docs/requests/F1.md`: sync writes only an inbox, and an offline import verifies receipts into records that sync cannot write. Signed receipt counts (option D) are not decided; without them a withheld receipt is not detected |
+| D-40 | Which system design gives the user one crypto box, and whether a HIGH transfer may be sent on purpose through LOW infrastructure, as ciphertext | Open | Not decided. Today a HIGH transfer never travels on a LOW path (AGENTS.md rule 8, TM-14, AT-08 to AT-10), and that stays the rule until a person decides otherwise. The owner's goal is one crypto box attached to transport only through a diode; no diode exists (D-03) and the wire leg is not built (D-05). Nothing is built, specified or reviewed. Seven designs, what each costs and a recommendation, which is not a decision: `docs/requests/D-40.md` |
