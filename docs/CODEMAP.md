@@ -83,7 +83,7 @@ Each line is taken from the package's doc comment, which says more.
 
 | Path | What |
 | --- | --- |
-| `tests/acceptance/` | The acceptance tests: one `Test_AT_NN` function for each acceptance id (`doc.go`) |
+| `tests/acceptance/` | The acceptance tests: `Test_AT_NN` functions (`doc.go`) |
 | `tests/acceptance/judge` | Runs a program from outside and decides whether it kept the common rules of ACCEPTANCE section 2 |
 | `tests/acceptance/records` | Writes the shared records the tests give to programs under test |
 | `tests/acceptance/contract` | Reads and verifies the shared records of PROTOCOL, for the acceptance tests and their fake programs |
@@ -95,7 +95,7 @@ Each line is taken from the package's doc comment, which says more.
 | `tests/acceptance/unnamed` | Opens files that have no name, and gives them one |
 | `tests/acceptance/fake/` | Fake programs for the self-tests: `authz`, `cds`, `source`, `gateway`, `receiver`, `promotion`, `control`; `probe`, for the judge's own tests; `kit`, what four of them share |
 | [`tests/end-to-end/`](../tests/end-to-end/README.md) | The milestone demonstration, `TestMilestoneDemo` |
-| [`tests/soak/`](../tests/soak/README.md) | Soak and fault injection: level L5 of PROCESS section 10. `run.sh` is the scheduled run; `schedule/` holds `stp-soak.service` and `stp-soak.timer`; `fullfs/`, `ledger/` and `limit/` are packages of the suite |
+| [`tests/soak/`](../tests/soak/README.md) | Soak and fault injection: level L5 of PROCESS section 10. `run.sh` is the scheduled run; `schedule/` holds `stp-soak.service` and `stp-soak.timer` |
 | [`tests/gate-selftest/`](../tests/gate-selftest/README.md) | Gate self-test fixtures: `cases.toml` and `patches/` |
 | `tests/fixtures/vectors/` | See [Contract files](#contract-files) |
 
@@ -142,7 +142,7 @@ The `Makefile` lists its targets at its top, as follows:
 
 `task.yaml`, `milestone.yaml`, `roles/` (`implementer`, `reviewer`, `planner`,
 `integrator`), `scripts/`, `defaults/main.yaml` and five `spike_*.yaml`
-files. PROCESS section 12 has a table of them, the spike files aside.
+files.
 
 ## Cross-domain device (`clapet/`)
 

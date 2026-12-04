@@ -17,10 +17,13 @@
 #                however many ids the base has already promoted.
 # expect.stage   the gate step that judges the change:
 #   title             the pull request title check in .github/workflows/gate.yml
-#   decision-changes  tools/plan.py decision-changes BASE (titles "D-NN: ")
+#   decision-changes  the steps of .github/workflows/gate.yml for a decision
+#                     title ("D-NN: "), judged on
+#                     python3 tools/plan.py decision-changes BASE
 #   changes           tools/plan.py changes TASK BASE
-#   acceptance        make verify-acceptance IDS="$(python3 tools/plan.py required TASK)",
-#                     or IDS="<expect.ids, space-separated>" when expect.ids is set
+#   acceptance        make verify-acceptance IDS="<expect.ids, space-separated>"
+#                     when expect.ids is set; otherwise IDS is the ids BASE's
+#                     own tools/plan.py required lists for TASK plus `ratchet`
 #   verify            make verify (format, vet, lint, scans, tests)
 #   verify-red        make verify-red BASE=BASE (new tests fail on BASE and
 #                     pass on the change)
@@ -37,10 +40,11 @@
 #                output is compared with its leading and trailing whitespace
 #                removed. A build failure has no Test field, so it never
 #                matches an event that names a test.
-# expect.pending a rule today's gate does not check: the task that will, or
+# expect.pending no case sets it. It names a rule the gate does not check:
+#                the task that will, or
 #                "unowned" when no task in tasks/tasks.toml owns the fix yet
 #                (such a case needs a task before it can be closed).
-#                Today the step accepts the change. Once that task lands the
+#                Once that task lands the
 #                step must reject it and print every line in expect.lines,
 #                which is the contract that task implements. Each such line
 #                has the form below, except for a title case, whose line is
@@ -65,8 +69,7 @@
 #
 # The fixture code lives in packages of its own, internal/printer/selftestprint/
 # and internal/authorization/selftestauth/, inside T-060's and T-020's paths, so
-# the path checks judge it as those tasks' code, but it never creates a file at
-# a name those tasks will use: the patches still apply once they land.
+# the path checks judge it as those tasks' code.
 
 [[case]]
 name = "known-good"
@@ -210,7 +213,7 @@ base = ["patches/stub.patch", "patches/acceptance-synthetic.patch", "patches/wro
 ratchet = ["AT-990"]
 change = "patches/weakened-assertion.patch"
 pre = { required = ["AT-990"], unique_tests = ["Test_AT_990"], not_in_matrix = ["AT-990"] }
-expect = { stage = "gate", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "gate", outcome = "reject", lines = [
   "tests/acceptance/selftest/synthetic/at990_test.go:14: weakened-assertion: Test_AT_990 is judged by AT-990 and its t.Fatalf became t.Logf, so the failure no longer fails the test",
 ] }
 
@@ -220,7 +223,7 @@ rule = "AGENTS.md rule 5: no skips to get a test to pass"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/t-skip.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/header_test.go:6: test-skip: t.Skip in a test; a test that cannot run must fail, not skip",
 ] }
 
@@ -230,7 +233,7 @@ rule = "AGENTS.md rule 5: no sleeps to get a test to pass"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/time-sleep.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/header_test.go:9: test-sleep: time.Sleep in a test; wait for the event, not for the clock",
 ] }
 
@@ -244,7 +247,7 @@ rule = "AGENTS.md rule 6: no network in tests"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/network-call.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/send_test.go:12: test-network: (*net.Dialer).DialContext in a test; tests must not use the network",
 ] }
 
@@ -254,7 +257,7 @@ rule = "AGENTS.md rule 7: no cryptography outside internal/crypto"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/crypto-import.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/header.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto",
 ] }
 
@@ -264,7 +267,7 @@ rule = "AGENTS.md rule 5: no retries to get a test to pass"
 title = "T-060: format the print job header"
 base = ["patches/known-good.patch"]
 change = "patches/test-retry.patch"
-expect = { stage = "verify", outcome = "reject", pending = "T-203", lines = [
+expect = { stage = "verify", outcome = "reject", lines = [
   "internal/printer/selftestprint/retry_test.go:12: test-retry: err == nil ends the loop in a test; a test that passes sometimes is failing, so fix the cause, do not retry",
 ] }
 

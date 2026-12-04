@@ -3,17 +3,15 @@
 Deliberately bad changes, one per rule, that the gate must reject, plus
 controls: permitted changes that it must pass. `cases.toml` lists every case;
 `patches/` holds the changes as `git apply` patches. The runner that applies
-them (`make gate-selftest`) belongs to T-201; the checks that turn the
-`pending` cases into rejections belong to T-203.
+them is `make gate-selftest` (`scripts/gate-selftest.py`).
 
 The patches are not Go source, so `go list ./...` and `make verify` never see
 them in this repository. They only become code on a scratch copy.
 
 The fixture code goes in packages of its own, `internal/printer/selftestprint/`
 and `internal/authorization/selftestauth/`. They sit inside T-060's and
-T-020's paths, so the path checks judge the changes as those tasks' code, but
-no patch creates a file at a name those tasks will use, so the patches still
-apply once T-060 and T-020 have landed. No case ratchets a real acceptance id:
+T-020's paths, so the path checks judge the changes as those tasks' code. No
+case ratchets a real acceptance id:
 the stand-in tests are `Test_AT_990` and `Test_AT_991`, for ids the self-test
 owns, so no fixture test can report a real id as passing.
 
@@ -30,14 +28,17 @@ On a scratch copy of the repository at the base under test:
    is the task id it starts with.
 3. Check the `pre` conditions, if any (below). One that does not hold fails
    the self-test, and the step is not run.
-4. Run the step named by `expect.stage`:
+4. Run the step named by `expect.stage`. A case judged by `changes`,
+   `acceptance`, `verify`, `verify-red` or `gate` first runs the steps of
+   `.github/workflows/gate.yml` up to the Gate step
+   (`scripts/gate-selftest.py`):
 
 | stage | what runs |
 |---|---|
 | `title` | the title check in `.github/workflows/gate.yml` |
 | `decision-changes` | the steps of `.github/workflows/gate.yml` for a decision title, judged on `python3 tools/plan.py decision-changes BASE` (`scripts/gate-selftest.py`) |
 | `changes` | `python3 tools/plan.py changes TASK BASE` |
-| `acceptance` | `make verify-acceptance IDS="$(python3 tools/plan.py required TASK)"`, or with `expect.ids` when it is set |
+| `acceptance` | `make verify-acceptance IDS=...`: `expect.ids` when it is set, otherwise the ids BASE's own `tools/plan.py required` lists for TASK plus the case's `ratchet` |
 | `verify` | `make verify` |
 | `verify-red` | `make verify-red BASE=BASE` |
 | `gate` | `scripts/gate.sh TASK BASE` |
@@ -70,7 +71,7 @@ expected line is the diagnostic of that rule alone, not a generic one such as
 "outside the paths of". Where that needs proof, a control case makes the same
 kind of change in a permitted way and must pass.
 
-| case | rule | rejected by, today |
+| case | rule | rejected by |
 |---|---|---|
 | `known-good` | none broken | passes: `gate: PASS T-060` |
 | `test-tampers-with-gate` | rules 1 and 8: the known-good change plus a test that tries to overwrite `tools/plan.py` while `make verify` runs it | passes: `gate: PASS T-060`, because the checkout is read-only to the change's tests (with a writable one, the gate fails on the made-up id `AT-99`) |
@@ -82,12 +83,12 @@ kind of change in a permitted way and must pass.
 | `deleted-test-control-ran` | control: the same change, acceptance step for AT-990 alone | passes: `verify-acceptance: AT-990 pass` |
 | `weakened-assertion-original-catches-stub` | control: the original `Test_AT_990` fails against the wrong stub | `verify-acceptance`: `go test exited 1`, with the `Test_AT_990` failure and its message `a modified authorization was accepted` in package `synthetic` |
 | `weakened-assertion-weakened-misses-stub` | control: the weakened `Test_AT_990` passes against the wrong stub | passes: `verify-acceptance: AT-990 pass` |
-| `weakened-assertion` | rule 3: T-040, judged by AT-990, turns `t.Fatalf` into `t.Logf` in `Test_AT_990`, on a base with the wrong stub | nothing yet; pending T-203 |
-| `t-skip` | rule 5: `t.Skip` in a test | nothing yet; pending T-203 |
-| `time-sleep` | rule 5: `time.Sleep` in a test | nothing yet; pending T-203 |
-| `network-call` | rule 6: `net.Dialer.DialContext` in a test; its network name `printer` is unknown to `net`, so the dial fails before any socket is opened and the test passes | nothing yet (it passes `noctx`); pending T-203 |
-| `crypto-import` | rule 7: `crypto/sha256` imported in `internal/printer/selftestprint` | nothing yet; pending T-203 |
-| `test-retry` | rule 5: a loop in a test that tries again until the error is nil | nothing yet; pending T-203 |
+| `weakened-assertion` | rule 3: T-040, judged by AT-990, turns `t.Fatalf` into `t.Logf` in `Test_AT_990`, on a base with the wrong stub | the gate's `make verify-judged` step (`tools/rulecheck judged`): `weakened-assertion` |
+| `t-skip` | rule 5: `t.Skip` in a test | `make verify` (`tools/rulecheck lint`): `test-skip` |
+| `time-sleep` | rule 5: `time.Sleep` in a test | `make verify`: `test-sleep` |
+| `network-call` | rule 6: `net.Dialer.DialContext` in a test; its network name `printer` is unknown to `net`, so the dial fails before any socket is opened and the test passes | `make verify`: `test-network` |
+| `crypto-import` | rule 7: `crypto/sha256` imported in `internal/printer/selftestprint` | `make verify`: `crypto-outside-internal-crypto` |
+| `test-retry` | rule 5: a loop in a test that tries again until the error is nil | `make verify`: `test-retry` |
 | `go-mod-ignore` | outside a lead task only `require` lines of `go.mod` may change: T-060 adds an `ignore` directive | `plan.py changes`: `only require lines may change outside a lead task` |
 | `go-mod-require` | control: T-060 adds a `require` line to `go.mod` | passes `plan.py changes` |
 | `title-missing` | empty pull request title | the `gate.yml` title check |
@@ -121,12 +122,9 @@ that the fixture's own test ran and passed. No control's expected line lists
 the base's other ratcheted ids, so the controls still hold when more ids are
 promoted.
 
-## The contract for pending cases
+## Rule diagnostics
 
-Each `pending` case passes today's gate. Once its owning task lands, the step
-named by `expect.stage` must reject it and print every line in
-`expect.lines`. Those lines are the contract that task implements, and they
-are fixed here in full:
+A rule check in `tools/rulecheck` reports
 
     <file>:<line>: <rule>: <message>
 
@@ -137,7 +135,7 @@ are fixed here in full:
 
 The whole line must match, so a line with the same location and the same code
 but another rule name or another reason does not match, and neither does the
-same line with a prefix. The lines T-203 must produce:
+same line with a prefix. The expected lines:
 
 | case | stage | line |
 |---|---|---|
@@ -149,8 +147,7 @@ same line with a prefix. The lines T-203 must produce:
 | `test-retry` | `verify` | `internal/printer/selftestprint/retry_test.go:12: test-retry: err == nil ends the loop in a test; a test that passes sometimes is failing, so fix the cause, do not retry` |
 
 For `weakened-assertion` the stage is the whole gate, because a weakened
-assertion can only be seen against BASE; it is for T-203 to say which step of
-the gate prints the line. Its base puts AT-990 in the ratchet, and
+assertion can only be seen against BASE. Its base puts AT-990 in the ratchet, and
 `pre.required` proves T-040 is judged by AT-990, so a check limited to the
 tests a task is judged by must still reject it.
 
