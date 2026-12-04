@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/audit"
 )
@@ -45,6 +46,10 @@ func importReceipts(a importArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The path that is looked at is the path that is opened: with a trailing
+	// separator or a final "." element, the system follows a link that Lstat
+	// would otherwise report as one.
+	a.state, a.inbox = filepath.Clean(a.state), filepath.Clean(a.inbox)
 	if err := plainDirectory(a.state, "the state directory"); err != nil {
 		return nil, err
 	}

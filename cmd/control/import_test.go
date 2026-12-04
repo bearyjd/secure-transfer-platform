@@ -318,6 +318,44 @@ func TestImportRefusesAWholeRun(t *testing.T) {
 	}
 }
 
+// A link is a link however its name is written: a trailing separator or a final
+// "." element makes the system follow it, and the rule of section 9.4 must hold
+// all the same. Nothing is changed, and nothing behind the link is read.
+func TestImportRefusesALinkWrittenWithAnEnding(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	x := b.transfer("HIGH")
+	inbox := b.mkdir("inbox")
+	name, data := b.batch(b.receipt(x, receipts.High))
+	if err := os.WriteFile(filepath.Join(inbox, name), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inboxLink, stateLink := b.path("inbox-link"), b.path("state-link")
+	if err := os.Symlink(inbox, inboxLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b.state, stateLink); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(os.PathSeparator)
+	for _, ending := range []string{sep, sep + ".", sep + sep, sep + "." + sep, sep + "." + sep + "."} {
+		t.Run("inbox "+ending, func(t *testing.T) {
+			b.refused(b.importArguments(inbox, flags{"--inbox": value(inboxLink + ending)}), "STATE_UNAVAILABLE")
+		})
+		t.Run("state "+ending, func(t *testing.T) {
+			b.refused(b.importArguments(inbox, flags{"--state": value(stateLink + ending)}), "STATE_UNAVAILABLE")
+		})
+	}
+	b.wantState(x, audit.AwaitingReceipt)
+
+	// The real directories, written with such an ending, are accepted.
+	got := b.run(b.importArguments(inbox, flags{"--inbox": value(inbox + sep + "."), "--state": value(b.state + sep)}))
+	if got.status != exitDone {
+		t.Fatalf("import: %d %q", got.status, got.stderr)
+	}
+	b.wantState(x, audit.Reconciled)
+}
+
 // Import reads, and does not write, the inbox, so an inbox it cannot write is
 // read as well.
 func TestImportNeedsNoWriteToTheInbox(t *testing.T) {

@@ -352,6 +352,31 @@ func TestReadInboxNeedsADirectory(t *testing.T) {
 	}
 }
 
+// A link is not read as the directory it leads to, however its name is written:
+// a trailing separator or a final "." element makes the system follow it.
+func TestReadInboxRefusesALinkWrittenWithAnEnding(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(os.PathSeparator)
+	for _, path := range []string{link + sep, link + sep + ".", link + sep + sep, link + sep + "." + sep, link + sep + "." + sep + "."} {
+		if entries, _, err := ReadInbox(path); err == nil || entries != nil {
+			t.Errorf("%q: %v, %v", path, entries, err)
+		}
+	}
+	// The same directory written with such an ending is read.
+	if _, _, err := ReadInbox(real + sep + "."); err != nil {
+		t.Errorf("a directory written with an ending: %v", err)
+	}
+}
+
 // Whatever one entry holds, reading it gives no more than a refusal or the
 // envelopes of its array, and leaves the inbox as it was.
 func FuzzReadInbox(f *testing.F) {
