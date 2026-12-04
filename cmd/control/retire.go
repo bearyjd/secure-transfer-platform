@@ -49,12 +49,15 @@ func (r retireLine) exitStatus() int {
 //	STATE_UNAVAILABLE   --state, --inbox or --archive is not an existing directory,
 //	                    is a link, or has a ".." element in its path; or two of
 //	                    them are the same directory, or one is below another
-//	                    (the receipts of the state count as the state does)
+//	                    (the receipts of the state count as the state does); or
+//	                    the inbox or the archive is not marked for its use
+//	                    (audit.CheckMarkers)
 //	STATE_INVALID       a record or a receipt in the state does not verify
 //
 // Then each entry of the inbox is retired or kept on its own (audit.Retire):
 // one goes only where it is a batch of which the state holds every receipt.
-// An error after some entries were retired leaves them retired.
+// An error after some entries were retired leaves them retired. A second retire
+// of the same archive while one runs is such an error, and retires nothing.
 func retire(a retireArgs) (any, error) {
 	config, err := loadConfig(a.appliance)
 	if err != nil {
@@ -94,6 +97,11 @@ func retire(a retireArgs) (any, error) {
 	if err := apart(places); err != nil {
 		return nil, err
 	}
+	// The directories are apart from the state that was given, which says
+	// nothing of any other ledger: each must be marked for its use.
+	if err := audit.CheckMarkers(a.inbox, a.archive); err != nil {
+		return nil, unmarked(err)
+	}
 	state, err := openStore(a.state)
 	if err != nil {
 		return nil, err
@@ -104,13 +112,22 @@ func retire(a retireArgs) (any, error) {
 	}
 	retired, kept, ignored, err := audit.Retire(a.inbox, a.archive, ledger.Holds)
 	if err != nil {
-		return nil, fmt.Errorf("retire: %w", err)
+		return nil, unmarked(err)
 	}
 	line := retireLine{Retired: retired, Kept: make([]keptEntry, 0, len(kept)), Ignored: ignored}
 	for _, k := range kept {
 		line.Kept = append(line.Kept, keptEntry{Position: k.Position, Code: k.Code})
 	}
 	return line, nil
+}
+
+// unmarked is the refusal of a directory that is not marked, and a fault for
+// any other error.
+func unmarked(err error) error {
+	if errors.Is(err, audit.ErrNotMarked) {
+		return refuse(stateUnavailable, "the inbox or the archive is not marked for its use by retire")
+	}
+	return fmt.Errorf("retire: %w", err)
 }
 
 // place is a directory that a retire is given, or one that counts as a part

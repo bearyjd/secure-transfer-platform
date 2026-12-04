@@ -26,7 +26,7 @@ import (
 // Each file is the bytes of one batch as they were read from the inbox and
 // checked, under the name it had there. A file appears under that name only
 // when it is complete, and is never rewritten. Names beginning with a dot are
-// unfinished writes and mean nothing.
+// unfinished writes and mean nothing, but for ArchiveMarker.
 
 // The codes of an inbox entry that is kept, beside those of an entry that is
 // not a batch.
@@ -63,9 +63,14 @@ type Kept struct {
 // of the positions. ignored counts the names beginning with a dot, which are
 // left alone.
 //
+// The inbox must be marked with InboxMarker alone and the archive with
+// ArchiveMarker alone (ErrNotMarked). The archive is locked for the whole run:
+// a second run on it is an error.
+//
 // An entry is moved in two steps. The bytes that were read and checked are
 // written to the archive under the entry's name, complete or not at all, and
-// put on storage; then the name is removed from the inbox. A run that stops
+// put on storage; the archive's file under the name is read again, found to be
+// those bytes and put on storage; then the name is removed from the inbox. A run that stops
 // between the two leaves the batch in both, and the next run removes it from
 // the inbox. Where the archive has the same bytes already, nothing is written
 // there.
@@ -91,7 +96,29 @@ func Retire(inbox, archive string, held func(envelopes [][]byte) (bool, error)) 
 			retired, kept, ignored, err = 0, nil, 0, fmt.Errorf("audit: retire: %w", closeErr)
 		}
 	}()
-	ignored, err = walkInbox(inbox, func(root *os.Root, position int, name string, data []byte, entry InboxEntry) error {
+	from, err := openInbox(inbox)
+	if err != nil {
+		return 0, nil, 0, err
+	}
+	defer func() {
+		if closeErr := from.Close(); closeErr != nil && err == nil {
+			retired, kept, ignored, err = 0, nil, 0, fmt.Errorf("audit: retire: %w", closeErr)
+		}
+	}()
+	// What is checked is what is acted on: the directories that are open.
+	if err := checkMarkers(from, to); err != nil {
+		return 0, nil, 0, fmt.Errorf("audit: retire: %w", err)
+	}
+	lock, err := lockDirectory(to)
+	if err != nil {
+		return 0, nil, 0, fmt.Errorf("audit: retire: lock the archive: %w", err)
+	}
+	defer func() {
+		if closeErr := lock.Close(); closeErr != nil && err == nil {
+			retired, kept, ignored, err = 0, nil, 0, fmt.Errorf("audit: retire: %w", closeErr)
+		}
+	}()
+	ignored, err = walkRoot(from, func(root *os.Root, position int, name string, data []byte, entry InboxEntry) error {
 		code := entry.Refused
 		if code == "" {
 			has, err := held(entry.Envelopes)
@@ -164,9 +191,24 @@ func openArchive(inbox, archive string) (*os.Root, error) {
 	return root, nil
 }
 
+// lockDirectory takes the lock of an opened directory, which closing what it
+// returns gives up. It does not wait: where another has the lock, it is an
+// error.
+func lockDirectory(dir *os.Root) (*os.File, error) {
+	d, err := dir.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // A descriptor fits.
+		return nil, errors.Join(fmt.Errorf("another run may hold it: %w", err), d.Close())
+	}
+	return d, nil
+}
+
 // store has the archive hold data under name, on storage, and returns only
-// when it does. Where the archive has those bytes under the name already, that
-// file is left as it is. Where it has anything else there, store returns
+// when it does: whoever wrote the file under the name, it is read again, found
+// to be data and put on storage. Where the archive has those bytes under the
+// name already, that file is left as it is. Where it has anything else there, store returns
 // ArchiveConflict and has changed nothing.
 func store(archive *os.Root, name string, data []byte) (code wire.Code, err error) {
 	// What a run that stopped left behind is not a batch.
@@ -194,26 +236,24 @@ func store(archive *os.Root, name string, data []byte) (code wire.Code, err erro
 		return "", err
 	}
 	// A link, unlike a rename, fails where the name is taken.
-	if err := archive.Link(temp, name); err != nil {
-		if !errors.Is(err, fs.ErrExist) {
-			return "", err
-		}
-		// The name is taken. It counts only if what has it is the batch, as a
-		// run that stopped leaves it.
-		same, err := archived(archive, name, data)
-		if err != nil {
-			return "", err
-		}
-		if !same {
-			return ArchiveConflict, nil
-		}
+	if err := archive.Link(temp, name); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	// The name counts only if what has it is the batch: what this run linked
+	// there, or what was there before, as a run that stopped leaves it.
+	same, err := archived(archive, name, data)
+	if err != nil {
+		return "", err
+	}
+	if !same {
+		return ArchiveConflict, nil
 	}
 	return "", syncRoot(archive)
 }
 
 // archived reports whether the archive has a regular file under name, not a
-// link, that holds exactly data. It follows no link and reads no more than
-// data is long, and one byte.
+// link, that holds exactly data, and has such a file put on storage. It follows
+// no link and reads no more than data is long, and one byte.
 func archived(archive *os.Root, name string, data []byte) (same bool, err error) {
 	info, err := archive.Lstat(name)
 	if err != nil {
@@ -248,7 +288,14 @@ func archived(archive *os.Root, name string, data []byte) (same bool, err error)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(there, data), nil
+	if !bytes.Equal(there, data) {
+		return false, nil
+	}
+	// A file that another wrote, by hand for one, may not be on storage yet.
+	if err := f.Sync(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // syncRoot has the names in an opened directory put on storage.
