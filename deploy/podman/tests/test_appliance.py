@@ -1255,6 +1255,18 @@ class InboxDocumentationTests(unittest.TestCase):
         # The steps by hand that the command replaces are gone.
         self.assertNotIn("mv $ROOT/data/control-inbox/*", text)
 
+    def test_the_readme_has_a_person_mark_the_inbox_and_the_archive(self):
+        """retire removes from and writes to marked directories alone
+        (docs/ACCEPTANCE.md section 9.6). The ledger of the state is never
+        marked."""
+        text = self.texts()["deploy/podman/README.md"]
+        for step in ("mkdir -m 700 $ROOT/data/control-archive",
+                     "touch $ROOT/data/control-inbox/.retire-inbox",
+                     "touch $ROOT/data/control-archive/.retire-archive"):
+            self.assertIn(step, text)
+        self.assertNotRegex(text, r"control-state\S*/\.retire")
+        self.assertRegex(text, r"(?i)never\s+mark\s+anything\s+under\s+`data/control-state`")
+
     def test_the_request_records_the_command_and_what_is_left_to_a_person(self):
         text = self.texts()["docs/requests/T-120.md"]
         self.assertRegex(text, r"(?i)owner answer 36")
