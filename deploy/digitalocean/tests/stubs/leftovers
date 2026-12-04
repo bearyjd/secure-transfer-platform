@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Stands in for leftovers.py in test_l4_script.py. Asks nobody, records what it
+was asked."""
+import json
+import os
+import sys
+
+with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"program": "leftovers", "argv": sys.argv[1:],
+                          "token_in_env": "DIGITALOCEAN_TOKEN" in os.environ}) + "\n")
+status = int(os.environ.get("STUB_LEFTOVERS_EXIT", "0"))
+print("stub leftovers: " + ("something is left" if status else "nothing is left"), flush=True)
+sys.exit(status)

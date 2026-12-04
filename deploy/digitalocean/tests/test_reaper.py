@@ -48,8 +48,9 @@ def droplet(number, *tags, name=None):
 class FakeApi:
     """Serves droplet pages and records every request."""
 
-    def __init__(self, *pages, deletes=None, next_links=None, list_replies=None):
+    def __init__(self, *pages, deletes=None, next_links=None, list_replies=None, total=None):
         self.pages = pages or ([],)
+        self.total = total
         self.deletes = deletes or {}
         self.next_links = next_links or {}
         self.list_replies = list_replies or {}
@@ -81,6 +82,8 @@ class FakeApi:
             links = {"pages": {"next":
                      f"{reaper.DROPLETS}?page={number + 1}&per_page=200&tag_name={ENV}"}}
         body = {"droplets": self.pages[number - 1], "links": links}
+        if self.total is not None:
+            body["meta"] = {"total": self.total}
         return reaper.Response(200, json.dumps(body).encode())
 
     @property
@@ -211,6 +214,20 @@ class Pagination(Case):
         self.assertEqual(status, 0, text)
         self.assertEqual([m for m, _, _ in api.requests],
                          ["GET", "GET", "GET", "DELETE", "DELETE"])
+        self.assertEqual(api.deleted, [1, 3])
+
+    def test_a_listing_shorter_than_its_total_deletes_nothing(self):
+        api = FakeApi([droplet(1, ENV, PAST)], [droplet(2, ENV, PAST)], total=5)
+        status, text = self.run_reaper(api, "--apply")
+        self.assertEqual(status, 1, text)
+        self.assertEqual(api.deleted, [])
+        self.assertIn("nothing deleted", text)
+
+    def test_a_listing_that_matches_its_total_is_used_once_duplicates_are_gone(self):
+        api = FakeApi([droplet(1, ENV, PAST)], [droplet(3, ENV, PAST), droplet(1, ENV, PAST)],
+                      total=2)
+        status, text = self.run_reaper(api, "--apply")
+        self.assertEqual(status, 0, text)
         self.assertEqual(api.deleted, [1, 3])
 
     def test_refuses_a_next_page_anywhere_else(self):
