@@ -20,7 +20,7 @@ needs a person's review. Synthetic data only.
 | Platform packages (`internal/`) | Written: see [Go code](#go-code) |
 | Platform programs (`cmd/`) | `control`, `source`, `gateway`, `receiver`, `promotion`, `transferctl` |
 | CDS adapter (`integration/cds/`) | Spool client, its check program, and a mock built only with the `cdsmock` tag |
-| Acceptance tests | AT-01 to 19, 22 and 25 to 30. None for AT-20, 21, 23 or 24. `acceptance/passing.txt` is empty: no id is ratcheted |
+| Acceptance tests | AT-01 to 19, 22 and 25 to 30. None for AT-20, 21, 23 or 24. `acceptance/passing.txt` is empty, and the gate requires the ids of the merged tasks instead (PROCESS section 5): today the same 26, as `python3 tools/plan.py required TASK` prints them |
 | End-to-end demonstration (`tests/end-to-end/`) | `TestMilestoneDemo`, on loopback with `clapet-sim`; `make demo` shows it |
 | Soak and fault injection (`tests/soak/`) | Short run in `make verify`; no scheduled soak has been run |
 | Single-host appliance (`deploy/podman/`, `deploy/systemd/`) | Container images, appliance definition, systemd user units |
@@ -46,8 +46,9 @@ needs a person's review. Synthetic data only.
 ## Go code
 
 Module `github.com/bearyjd/secure-transfer-platform`. Two direct
-dependencies: `filippo.io/age` and `github.com/makiuchi-d/gozxing` (the QR
-encoder).
+dependencies: `filippo.io/age` and `github.com/makiuchi-d/gozxing`, a QR code
+library: `internal/authorization/qr` encodes with it, and
+`deploy/podman/demotool` and some tests read a symbol with it.
 
 ### Programs (`cmd/`)
 
@@ -170,7 +171,7 @@ there imports the code under test.
 | `Makefile` | `verify`, `verify-acceptance`, `verify-repeat`, `verify-judged`, `verify-red`, `gate-selftest`, `demo`, `dev-shell` |
 | `tools/plan.py` | Plan checks, task paths, ready tasks, task briefs (`test_plan.py` tests it) |
 | `tools/refdecode.py` | Reference decoder in Python that cross-checks the golden vectors (`test_refdecode.py` tests it) |
-| `tools/rulecheck/` | AGENTS.md rules 3 to 7 as checks |
+| `tools/rulecheck/` | AGENTS.md rules 3, 5, 6 and 7 as checks: `lint` (no skip, sleep, retry or network in tests; no crypto import outside `internal/crypto`) and `judged` (a judged acceptance test that lost a failing check). Nothing here checks rule 4 |
 | `tools/verifyred/` | New tests must fail on base and pass on the branch |
 | `scripts/check-*.py` | Acceptance results, read-only mounts, vulnerability snapshot age |
 | `scripts/export-*.py` | Trees taken from git objects for the judged and red-first steps |
@@ -208,7 +209,7 @@ Start at `clapet/README.md`.
 | --- | --- |
 | [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance (ARCHITECTURE, profile A) for rootless podman: `Containerfile` with one image for each of the six programs, one for `clapet-sim` and one for `demotool`; `appliance.py` builds, initialises and runs it; `demo.py` runs the milestone demonstration in containers, with `demotool/` as its helper, which no service runs. Provisional (`docs/requests/T-120.md`) |
 | [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units that start those containers; `appliance.py render-systemd` fills them in |
-| `config/*.example.yaml` | Examples for a person to read; no program reads them at run time. `source.example.yaml` is an example release policy, in the JSON that `source --policy` takes. `control.example.yaml` describes an appliance record and the flags of each command. The gateway, receiver and promotion files each list the flags of one command (`gateway run-once`, `receiver serve`, `promotion run-once`). Tests read four of the seven: `internal/policy` parses the source one, `cmd/gateway` holds both gateway files to the program's flags, and `cmd/promotion` does the same for its one. No test reads the control file or the two receiver files |
+| `config/*.example.yaml` | Examples for a person to read; no program reads them at run time. `source.example.yaml` is an example release policy, in the JSON that `source --policy` takes. `control.example.yaml` describes an appliance record and the flags of `control issue` and `control label`; it does not list `sync`, `status` or `import`. The gateway, receiver and promotion files each list the flags of one command (`gateway run-once`, `receiver serve`, `promotion run-once`). Tests read four of the seven: `internal/policy` parses the source one, `cmd/gateway` holds both gateway files to the program's flags, and `cmd/promotion` does the same for its one. No test reads the control file or the two receiver files |
 | [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: `clapet-sim` and stand-in appliance containers. It predates the programs and does not run them |
 | [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Create, test, destroy and reap scripts. `l4.sh` with `l4/` creates a run, deploys the programs on three hosts, probes them and destroys it; `inventory.py`, `leftovers.py`, `deadline.py` and `account.py` guard the account and the run's lifetime |
 | [`infrastructure/`](../infrastructure/README.md) | OpenTofu definition |

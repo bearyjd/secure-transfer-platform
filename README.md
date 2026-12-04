@@ -50,8 +50,10 @@ already have one.
 
 1. A person reviews `docs/DECISIONS.md`, `docs/requests/` and the
    cryptographic code.
-2. The acceptance ratchet (`acceptance/passing.txt`) is empty: no acceptance
-   id is recorded as passing yet.
+2. `acceptance/passing.txt` is empty, because no step calls
+   `tools/plan.py promote`. The gate still requires acceptance tests: the
+   ids of every merged task, 26 today (`docs/PROCESS.md` section 5;
+   `python3 tools/plan.py required TASK` prints them).
 3. `python3 tools/plan.py ready --git` lists the tasks that can start.
 
 `main` records no run of `deploy/digitalocean/l4.sh` against a cloud, and

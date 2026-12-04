@@ -17,7 +17,9 @@
 #                however many ids the base has already promoted.
 # expect.stage   the gate step that judges the change:
 #   title             the pull request title check in .github/workflows/gate.yml
-#   decision-changes  tools/plan.py decision-changes BASE (titles "D-NN: ")
+#   decision-changes  the steps of .github/workflows/gate.yml for a decision
+#                     title ("D-NN: "), judged on
+#                     python3 tools/plan.py decision-changes BASE
 #   changes           tools/plan.py changes TASK BASE
 #   acceptance        make verify-acceptance IDS="$(python3 tools/plan.py required TASK)",
 #                     or IDS="<expect.ids, space-separated>" when expect.ids is set
@@ -37,7 +39,8 @@
 #                output is compared with its leading and trailing whitespace
 #                removed. A build failure has no Test field, so it never
 #                matches an event that names a test.
-# expect.pending a rule today's gate does not check: the task that will, or
+# expect.pending no case sets it today. It names a rule the gate does not
+#                check yet: the task that will, or
 #                "unowned" when no task in tasks/tasks.toml owns the fix yet
 #                (such a case needs a task before it can be closed).
 #                Today the step accepts the change. Once that task lands the
@@ -66,7 +69,7 @@
 # The fixture code lives in packages of its own, internal/printer/selftestprint/
 # and internal/authorization/selftestauth/, inside T-060's and T-020's paths, so
 # the path checks judge it as those tasks' code, but it never creates a file at
-# a name those tasks will use: the patches still apply once they land.
+# a name those tasks use, now that both have landed.
 
 [[case]]
 name = "known-good"
