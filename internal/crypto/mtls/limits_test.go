@@ -31,7 +31,13 @@ func serveServer(t *testing.T, s *Server, handler http.Handler) *memory {
 // is still open when patience runs out.
 func untilClosed(t *testing.T, c net.Conn) {
 	t.Helper()
-	if err := c.SetReadDeadline(time.Now().Add(patience)); err != nil {
+	// The server may have closed the connection already, which is what is
+	// waited for here; a pipe closed that way takes no deadline.
+	err := c.SetReadDeadline(time.Now().Add(patience))
+	if errors.Is(err, io.ErrClosedPipe) {
+		return
+	}
+	if err != nil {
 		t.Fatalf("deadline: %v", err)
 	}
 	if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
