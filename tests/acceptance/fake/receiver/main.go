@@ -406,11 +406,22 @@ func (r *receiver) body(request *http.Request, kind string, ceiling int64) ([]by
 		o := refusal(status, code)
 		return nil, &o
 	}
+	wrongKind := (request.Header.Get("Content-Type") != kind && !kit.Faulty("any-type")) ||
+		(request.Header.Get("Content-Encoding") != "" && !kit.Faulty("any-encoding"))
 	switch {
-	case request.ContentLength < 0:
-		return refuse(http.StatusLengthRequired, "LENGTH_REQUIRED")
-	case request.Header.Get("Content-Type") != kind || request.Header.Get("Content-Encoding") != "":
+	// The faults type-first and ceiling-first make a check of a later step first.
+	case kit.Faulty("type-first") && wrongKind:
 		return refuse(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE")
+	case kit.Faulty("ceiling-first") && request.ContentLength > ceiling:
+		return refuse(http.StatusRequestEntityTooLarge, "TOO_LARGE")
+	case request.ContentLength < 0 && !kit.Faulty("no-length-check"):
+		return refuse(http.StatusLengthRequired, "LENGTH_REQUIRED")
+	case wrongKind:
+		return refuse(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE")
+	case request.ContentLength < 0:
+		// A receiver that takes a body of no declared length, which here is
+		// none: it answers at once, not waiting for one.
+		return refuse(http.StatusBadRequest, "INCOMPLETE")
 	case request.ContentLength > ceiling && !kit.Faulty("ignores-ceiling"):
 		return refuse(http.StatusRequestEntityTooLarge, "TOO_LARGE")
 	case request.ContentLength > ceiling:
