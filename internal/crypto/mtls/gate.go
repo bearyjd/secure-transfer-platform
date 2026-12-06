@@ -31,7 +31,8 @@ type gate struct {
 	results chan accepted
 	workers sync.WaitGroup
 
-	closing sync.Once
+	closing  sync.Once
+	closeErr error // what closing the listener beneath returned
 
 	mu      sync.Mutex
 	pending map[net.Conn]struct{} // connections whose handshake is not done
@@ -152,13 +153,13 @@ func (g *gate) Accept() (net.Conn, error) {
 }
 
 // Close closes the listener beneath and every connection that has not finished
-// its handshake, and returns when the goroutines it started are done. Only the
-// first call returns the listener's failure.
+// its handshake, and returns when the goroutines it started are done. Every call
+// returns the listener's failure, whichever call closed it: net/http may close
+// the gate first, and drops what that call returns.
 func (g *gate) Close() error {
-	var err error
 	g.closing.Do(func() {
 		g.cancel()
-		err = g.inner.Close()
+		g.closeErr = g.inner.Close()
 		g.mu.Lock()
 		for conn := range g.pending {
 			_ = conn.Close()
@@ -166,7 +167,7 @@ func (g *gate) Close() error {
 		g.mu.Unlock()
 		g.workers.Wait()
 	})
-	return err
+	return g.closeErr
 }
 
 func (g *gate) Addr() net.Addr { return g.inner.Addr() }
