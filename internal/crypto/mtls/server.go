@@ -186,8 +186,9 @@ func (s *Server) Serve(ctx context.Context, inner net.Listener, handler http.Han
 
 	// The handshake is the gate's, with the limits of the server.
 	listener := newGate(inner, s.config(), s.maxHandshakes, s.handshakeTimeout)
-	// net/http closes only a listener it has begun to serve; the first of its
-	// closes and this one reports a failure to close.
+	// net/http closes only a listener it has begun to serve, and drops what its
+	// close returns; every close of the gate returns the same failure, and this
+	// one reports it.
 	defer func() { _ = listener.Close() }()
 	stopped := make(chan error, 1)
 	go func() { stopped <- server.Serve(listener) }()
