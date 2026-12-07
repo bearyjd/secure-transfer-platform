@@ -1353,8 +1353,8 @@ The exit status is 3 if `refused` is not empty, and 0 otherwise.
 
 ## 9. CONTROL
 
-`./cmd/control`: `issue` is task T-060's, `sync`, `status` and `import` T-100's,
-which AT-18 and AT-25 judge. Rendering and printing the label are not part of
+`./cmd/control`: `issue` is task T-060's, `sync`, `status`, `import` and `retire`
+T-100's, which AT-18 and AT-25 judge. Rendering and printing the label are not part of
 this interface.
 
 ```
@@ -1365,6 +1365,7 @@ control sync   --appliance <file> --state <dir> --high-drop <url> --server-ca <f
                --server-cert <file> --client-cert <file> --client-key <file>
 control status --appliance <file> --state <dir>
 control import --appliance <file> --state <dir> --inbox <dir>
+control retire --appliance <file> --state <dir> --inbox <dir> --archive <dir>
 ```
 
 `--appliance` is CONTROL's record 10 (`role` `CONTROL`). `--state` is a
@@ -1384,7 +1385,9 @@ every other file and directory below `--state` can only be read. `import`
 authoritative state, offline. Where the deployment gives `sync` a `--state`
 whose `receipts` is a separate directory, `status` does not see what is in it
 until `import` has taken it. A state that `sync` and `import` have both written
-is not a case of this interface.
+is not a case of this interface. `retire` (section 9.6) is the only command that
+removes anything from an inbox, and only what `import` has taken; `sync` never
+runs it.
 
 **Names in messages** **(provisional**, requests/F1.md**)**. A program that
 names a file or directory of the state or the inbox in a message shows the name
@@ -1491,7 +1494,10 @@ verifies, as `status` does it. A run that is refused changes nothing.
 The inbox is read as a list of entries directly in it, sorted by name as bytes,
 with the first entry at position 0. Nothing below an entry is read. Names that
 begin with a dot are unfinished writes of `sync`: they are counted in `ignored`
-and take no position. Each entry is taken or refused on its own, in order. The
+and take no position. The two names `.retire-inbox` and `.retire-archive` mark a
+directory for `retire` (section 9.6): they are not counted and take no position
+either **(provisional**, requests/T-005.md, item 24**)**. Each entry is taken or
+refused on its own, in order. The
 first check that fails gives the code, and a refused entry changes nothing and
 does not make the state invalid:
 
@@ -1546,6 +1552,124 @@ emptied, changed or refused.
 
 CONTROL takes no input from SOURCE or the CDS, so what a CDS sender reports can
 reach it only as something HIGH-DROP serves.
+
+### 9.6 `retire`
+
+**(Provisional**, requests/T-005.md, item 24.**)** `retire` moves the batches
+that `import` has taken out of an inbox into an archive directory, and prints
+how many. A person runs it. It is offline as `import` is: it opens no network
+connection and reads no signing key. It writes nothing under `--state`, records
+no receipt and judges none. No other command runs it, and `sync` takes no
+`--archive` and removes nothing (section 9).
+
+Checks on the whole run, in order: the appliance file (`CONFIG_INVALID`); the
+three directories (`STATE_UNAVAILABLE`), as below, their markers included; and
+then that the
+authoritative state verifies, as `status` does it. A run that is refused changes
+nothing.
+
+The three directories are `--state`, `--inbox` and `--archive`. Each of these
+is refused with `STATE_UNAVAILABLE`, and where there is a doubt the run is
+refused:
+
+- one of them is not an existing directory, or is a link. A link is a link
+  however its name is written: a trailing separator or a final `.` element
+  does not make it a directory;
+- the path of one of them has a `..` element;
+- two of them are the same directory, or one lies anywhere below another. So
+  `--inbox` is never the state, its `receipts` or anything else in the state;
+  `--archive` is never in the inbox or in the state; and neither holds the
+  state or the other. The `receipts` directory of the state counts as the
+  state does, wherever a link may lead it. "The same" and "below" are judged
+  of the directories themselves, after every link on the way is followed, so a
+  path that is relative, or that reaches a directory by another way, is judged
+  as the directory it names.
+
+The ledger of the state has the layout of an inbox (section 9), so without the
+last check a `retire` given the state's `receipts` as its inbox would find
+every batch there "imported" and move the authoritative record away.
+
+That check knows only the state it is given. A `retire` given an older copy of
+the state, with the live `receipts` as its inbox, would find the batches there
+"imported" as well. So what `retire` may remove from and write to is also marked
+**(provisional**, requests/T-005.md, item 24**)**:
+
+- `--inbox` must hold directly a regular file, not a link, named
+  `.retire-inbox`, and must hold nothing named `.retire-archive`;
+- `--archive` must hold directly a regular file, not a link, named
+  `.retire-archive`, and must hold nothing named `.retire-inbox`.
+
+Otherwise the run is refused with `STATE_UNAVAILABLE` and nothing is changed, in
+the same step as the checks of the three directories above. A directory in which
+the names cannot be looked at is a fault. What a marker holds is not read. No
+command of `control` makes a marker: a person does, or the program that makes
+the deployment. The authoritative ledger of receipts is never marked. The check does not hold
+against a person who marks a ledger by hand.
+
+One `retire` at a time uses an archive. A second one that is given the same
+archive while the first runs is a fault (status 1) and changes nothing.
+
+The inbox is read as section 9.4 reads it: the same list, the same positions,
+names that begin with a dot counted in `ignored`, but for the two markers, and
+left where they are. Each
+entry is retired or kept on its own, in order. The first check that fails gives
+the code, and an entry that is kept is not changed:
+
+| Step | Check | Code |
+| --- | --- | --- |
+| 1 | Step 1 of section 9.4, with the same two numbers. The first entry that is not read is kept and no later one has an element | `INBOX_LIMIT` |
+| 2 | Steps 2 to 6 of section 9.4 | the code of section 9.4 |
+| 3 | The authoritative state holds every receipt of the entry: the same signed envelope, byte for byte | `NOT_IMPORTED` |
+| 4 | The archive has nothing under the entry's name, or has a regular file there, not a link, with exactly the entry's bytes | `ARCHIVE_CONFLICT` |
+
+An entry that passes is retired: the bytes that were checked are written durably
+to the archive under the entry's name, where they appear complete or not at all,
+and only then is the entry's name removed from the inbox. The name is removed
+only after the archive's file under it was read again, found identical to those
+bytes and put on storage, whoever wrote that file. A run that is
+stopped between the two leaves the entry in both places, and the next run
+removes it. Names that begin with a dot in the archive are unfinished writes of
+`retire`. Nothing reads the archive as evidence: what CONTROL trusts and shows
+is the authoritative state alone, and a changed or emptied archive changes no
+state.
+
+The line has exactly `retired` (an integer, the entries retired by this run),
+`kept` (elements: `position`, `code`, sorted by position) and `ignored` (an
+integer). The line has no file name. The exit status is 3 if `kept` is not
+empty, and 0 otherwise. Entries retired before a fault stay retired.
+
+`retire` does not remove what `import` refuses: an entry that is not a batch, or
+that holds a receipt the authoritative state does not hold, stays until a person
+removes it. Where `sync` sees the inbox as its `receipts` (section 9), a `sync`
+after a `retire` records again, in a new batch, every receipt that HIGH-DROP
+serves and the inbox no longer holds; `import` takes nothing from that batch and
+the next `retire` moves it. A `retire` that runs while `sync` or `import` runs
+is not a case of this interface.
+
+No acceptance id covers `retire` and the judge does not run it: these cases are
+checked by the task's own tests **(provisional)**.
+
+| Case | Expected |
+| --- | --- |
+| An inbox holding two good batches, both imported | `retired` 2; `kept` empty; status 0; the inbox holds neither; the archive holds both, byte for byte; `status` says the same before and after; nothing under `--state` changed |
+| The same inbox before `import` has run | `retired` 0; both kept with `NOT_IMPORTED`; status 3; the inbox and the archive are as before |
+| A batch of two receipts of which the authoritative state holds one | kept with `NOT_IMPORTED` |
+| An inbox holding an imported batch beside a file of junk bytes under a good name, a link to an imported batch, a directory and a file with a name that is not a digest name | the imported batch retired; the others kept with `ENTRY_DIGEST`, `ENTRY_NOT_REGULAR`, `ENTRY_NOT_REGULAR` and `ENTRY_NAME`, and byte for byte as before; status 3 |
+| An archive that already holds the batch's bytes under its name | retired; the archive file is unchanged |
+| An archive that holds other bytes, a link or a directory under the batch's name | kept with `ARCHIVE_CONFLICT`; the inbox and the archive are as before |
+| 257 imported entries | 256 retired; one `INBOX_LIMIT`; a second run retires the last |
+| `--archive` that is not a directory, is a link, or is the directory of `--inbox`, of `--state` or of its `receipts`; `--inbox` that is a link | `STATE_UNAVAILABLE`; nothing changed |
+| `--inbox` that is the directory of `--state` or of its `receipts`, with an archive apart from both, the state holding an imported receipt | `STATE_UNAVAILABLE`; nothing changed: the state holds what it held and `status` says the same |
+| One of `--state`, `--inbox` and `--archive` below another: the inbox or the archive in a directory of the state; the archive in the inbox; the inbox in the archive; the state in the inbox or in the archive. The same where the path is relative, or reaches the directory through a link on the way | `STATE_UNAVAILABLE`; nothing changed |
+| `--state`, `--inbox` or `--archive` that is a link, written with a trailing separator or a final `.` element | `STATE_UNAVAILABLE`; nothing changed |
+| `--state`, `--inbox` or `--archive` with a `..` element in its path, whatever it names | `STATE_UNAVAILABLE`; nothing changed |
+| `retire` run a second time on an inbox it has emptied | `retired` 0; `kept` empty; status 0 |
+| `sync` run with an inbox that holds imported batches | the inbox still holds them: `sync` retires nothing |
+| `--state` that is an older copy of the state, with the live `receipts` as `--inbox` | `STATE_UNAVAILABLE`; nothing changed: the live state holds what it held |
+| Another state's `receipts` as `--inbox`, or as `--archive` | `STATE_UNAVAILABLE`; nothing changed |
+| `--inbox` or `--archive` without its marker; with a marker that is a link or a directory; with both markers; inbox and archive each given as the other | `STATE_UNAVAILABLE`; nothing changed |
+| An archive that another `retire` holds | status 1; nothing changed |
+| `import` and `retire` on an inbox that holds markers | the markers are not in `ignored` |
 
 ## 10. SOURCE
 
@@ -2130,7 +2254,9 @@ transfers.
   compromised `sync` that **withholds** a receipt before `import`, so that a
   conflict is never seen and `RECONCILED` shows; **junk in the inbox**, which
   can break its own later runs and crowd out good entries under the limits of
-  section 9.4 until a person empties the inbox, which no command does; a full
+  section 9.4 until a person removes it: `retire` (section 9.6) moves only
+  batches that were imported, and no command removes an entry that `import`
+  refuses; a full
   disk, since nothing here sets a quota; **the host user**, who can change the
   state directly; a **rollback** of the state to an older copy; and the
   networked part's other reach (reading issued records, the management key, what
@@ -2140,7 +2266,11 @@ transfers.
   imported, not that nothing is missing. Nothing shows that `sync` leaves the
   rest of `--state` unchanged when it is writable, nor that a race between `sync`
   and `issue` is safe, and the quoting of names is judged only by the task's own
-  tests.
+  tests. No row of the judge runs `retire` (section 9.6): its cases are checked
+  only by the task's own tests, nothing shows that it is safe beside a running
+  `sync` or `import`, and nothing bounds the archive, which gains a copy of the
+  receipts served for every `sync` that follows a `retire` **(provisional**,
+  requests/T-005.md, item 24**)**.
 - Audit events (record 9) and gateway receipts (record 6) are not observed. No
   load, rate limit, quota or paging is tested, and no cloud database.
 - The ids of the receiver, promotion and CONTROL are level L3, which
