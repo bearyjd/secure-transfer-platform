@@ -1,0 +1,217 @@
+# Change log
+
+All notable changes to this repository are listed here, in the form of
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+**There has been no release.** The repository has no version tag and no
+GitHub release, so nothing here carries a version number or a release date.
+Everything on `origin/main` is listed under Unreleased. Which point counts as
+the first release is the owner's to say (see
+[docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
+
+**Synthetic data only.** Nothing here is accredited or assessed. A transfer
+is not delivered until a valid signed receipt says so; a package handed to
+the cross-domain device is only submitted.
+
+How to read an entry:
+
+- `#NN` is the squash-merged pull request on `origin/main`; `T-NNN` is the
+  task in [tasks/tasks.toml](tasks/tasks.toml); `D-NN` is a record in
+  [docs/DECISIONS.md](docs/DECISIONS.md). Each entry can be found with
+  `git log --oneline --grep '(#NN)'`.
+- **PROVISIONAL** means built on a recommended option that no person has
+  confirmed. It is a default for synthetic-data development, not a decision.
+  Every task marked provisional has its choices in `docs/requests/T-NNN.md`.
+- **Built** means code and tests are on `main`. **Specified** means a
+  contract or document is on `main` and nothing yet implements or proves it.
+- **Cryptographic code written by agents has had no review by a person.**
+  `docs/requests/T-011.md` and the T-012, T-020, T-060 and T-120 requests say
+  where one is still owed.
+
+## [Unreleased]
+
+### SOURCE, CONTROL, gateway, receiver, promotion and transferctl
+
+All six are **built** in `cmd/` with their packages under `internal/`, and
+each was merged as PROVISIONAL unless stated. They run on loopback and in
+containers on one host. None has run on separate appliances.
+
+- Authorizations: create, sign, verify, expire, and the QR label payload; the
+  authorization check program. T-020, #44, PROVISIONAL.
+- SOURCE (`cmd/source`): validates an authorization, applies its own release
+  policy, routes to exactly one flow, encrypts, writes the manifest and
+  submits one package to the CDS spool; `send`, `retry`, `status`. T-050,
+  #61. Its interface (ACCEPTANCE section 10) is still provisional.
+- CONTROL (`cmd/control`): `issue` signs and records an authorization with a
+  new transfer id; `label` draws the label as a PNG and prints nothing on
+  paper. T-060, #53, PROVISIONAL.
+- CONTROL receipt verification and reconciliation: `sync` collects receipts
+  from HIGH-DROP, `import` takes them into CONTROL's state, `status` shows
+  each transfer as `CONFLICT`, `RECONCILED`, `QUARANTINED`, `LOW_COLLECTED`
+  or `AWAITING_RECEIPT`. T-100, #63, PROVISIONAL. A link given with a
+  trailing slash is refused: #83.
+- Gateway (`cmd/gateway`): verifies a package, enforces its route against its
+  own, queues it persistently and gives it one upload attempt over mutual TLS.
+  T-070, #59, PROVISIONAL. An acknowledgement it reads is not a receipt.
+- Receiver (`cmd/receiver`, HIGH-DROP or LOW-DROP by its appliance file):
+  ingest, storage, quarantine and signed receipts. T-080, #58, PROVISIONAL.
+- Promotion (`cmd/promotion`): sends each eligible LOW package to HIGH-DROP
+  unchanged, with a signed promotion record. T-090, #60, PROVISIONAL. This is
+  an upload-only application path; it is not physically one-way.
+- `transferctl` and the milestone demonstration: the command line tool for a
+  development configuration, and `make demo`, which runs the sixteen steps
+  and two rejection cases with no manual input. T-110, #65, PROVISIONAL; the
+  `make demo` target is T-003, #72, PROVISIONAL. It shows loopback processes,
+  not appliances: no printer, no scanner, no decryption.
+- Known gaps: CONTROL has no screen, and the label has not been printed or
+  scanned (T-901 is waiting for a person). Whether CONTROL's networked sync
+  may be separated from its records is decided (D-33, option C) and built in
+  `control sync` and `control import`; signed receipt counts (option D) are
+  not decided, so a withheld receipt is not detected. A command to retire
+  CONTROL's inbox is only in open pull request #97 and is not on `main`.
+
+### Crypto and mutual TLS
+
+- Wrappers in `internal/crypto`: Ed25519 signatures, age encryption to X25519
+  recipients and SHA-256, the only place the services reach cryptography.
+  T-010, #33. Cryptography is from the Go standard library and
+  `filippo.io/age`.
+- `internal/crypto/mtls` (pinned mutual TLS) and the random source. T-011,
+  #52, PROVISIONAL. TLS 1.3 and HTTP/1.1 only; each end pins the one
+  configured certificate.
+- Hardening after an agent review (`docs/reviews/T-011-mtls-agent-review.md`,
+  T-001, #80): at most 128 unauthenticated connections and a 10 second
+  handshake deadline in `Serve`; a GODEBUG setting of crypto/tls or
+  crypto/x509 is refused, and tests check that TLS 1.3 with X25519MLKEM768 is
+  negotiated. T-011, #84, PROVISIONAL.
+- `NewServer` refuses a server key that is a server's or a role's key under
+  the other drop, and a role key that is a server's key there. A role key
+  used as a role at both drops is not refused, so this is the first step only
+  and the binding of a role certificate to its drop stays an open request
+  (`docs/requests/T-011.md` section 9). T-011, #95, PROVISIONAL.
+- Acceptance tests may import `filippo.io/age` to decrypt packages with keys
+  the test made. T-012, #56, PROVISIONAL, cryptographic, needs a person.
+- **No person has reviewed this code.** The T-011 review in
+  `docs/reviews/` is an agent review and says it is not one.
+
+### Clapet and the CDS
+
+- clapet, the software cross-domain device, was in the first commit (`6a284fe`)
+  and no commit on `main` has changed `clapet/` since. Its README gives the
+  status of each part. The network drivers and wire protocol between separate
+  machines are not started (D-05).
+- CDS spool client in `integration/cds`, its check program and a build-tagged
+  mock (`cdsmock`, refused under a production configuration), tested against
+  the real `clapet-sim`. T-030, #45, PROVISIONAL.
+- The sentence that a name holding nothing passes is back in ACCEPTANCE 4.2;
+  the rule did not change. T-004, #89.
+- No physical diode exists and none is ordered (D-03). D-40 (Design 1 stays,
+  Design 3 to be evaluated after the first milestone and the soak suite) is
+  PROVISIONAL.
+
+### Containers and the single-host appliance
+
+- Container images for every service and a single-host appliance definition
+  with rootless podman: `deploy/podman/` (`appliance.py`, `demo.py`),
+  systemd user units in `deploy/systemd/`. T-120, #67, PROVISIONAL.
+- A podman baseline run, a note on Docker (probable, not tested) and a design
+  note on keys and configuration in containers
+  (`deploy/podman/KEYS-AND-CONFIG.md`; design only, sections 2 to 5 not built).
+  T-120, #88.
+- Known gaps: enabling the units, boot and lingering have not been tried;
+  there is no release in container images; Docker is untested.
+
+### Cloud test environment
+
+- Local bench (`deploy/virtual/`), a DigitalOcean definition
+  (`deploy/digitalocean/`, `infrastructure/`) and an expiry reaper. T-300,
+  #29. A live run of the bench passed on 2026-12-01 and was destroyed.
+- One command creates, deploys, probes and destroys a test environment
+  (`l4.sh`). T-130, #69, PROVISIONAL; `deadline.py` waits for the killed group
+  to stop, #82; a listing without `meta.total` is refused when the token is
+  real, #85.
+- Soak and fault-injection suite on loopback (`tests/soak/`). T-140, #70,
+  PROVISIONAL. No scheduled soak has been run.
+- Known gaps: **`l4.sh` has never run against a cloud, so AT-20 and AT-21 are
+  unproven**, and nothing here is L4 evidence. The record of a cloud run is
+  not authenticated (threat row TM-38, #86). Nothing in `infrastructure/` has
+  been applied to a real account.
+
+### Testing and the gate
+
+- Acceptance tests for the authorization check, the CDS adapter and the
+  network programs, judged from outside the code under test, with fake
+  programs that pass or fail them as self-tests: AT-01 to 05, 12 and 15 (T-040,
+  #42); AT-09, 11, 13, 14, 16 to 19, 25, 27 to 30 (T-041, #47); AT-06 to 08,
+  10, 22 and 26 for SOURCE (T-042, #48).
+- Repair of the acceptance tests for the gateway, receiver, promotion and
+  CONTROL: AT-27 now judges the receiver's steps 1 and 2 and their order.
+  T-041, #92.
+- Fixed a flaky test of the mutual TLS stall: the server may close before the
+  test sets its read deadline, and that now counts as closed. T-011, #93.
+- Fixed `Serve` dropping a listener failure: `net/http` could close the gate
+  first and discard what the close returned, so `Serve` reported nothing; seen
+  about once in 1000 runs of `TestServeReportsAShutdownThatFails`. Every close
+  of the gate now returns the failure. T-011, #96.
+- The toolchain containers of the `Makefile` run with an init process: a
+  signal forwarded to `make` as PID 1 left it spinning. T-003, #94.
+- The self-test pass budget was raised from 60 to 150 seconds. T-003, #78,
+  PROVISIONAL.
+- `make verify-red` (new tests must fail on base and pass on the branch), T-210,
+  #50; `make unit-check` and `make next-unit`, T-211, #46; a reference decoder
+  that cross-checks the golden vectors, T-222, #43; the gate self-test
+  (`make gate-selftest`) with a fixture for each rule, T-201, #18, T-202, #14,
+  #21, #32, #54, hardened by T-205 (`0037d74`); a title check that rejects a
+  task id longer than three digits, T-206, #35; mechanical checks of AGENTS.md
+  rules 3 to 7 (`tools/rulecheck`), T-203, #34.
+- Gate changes: the checkout is mounted read-only while the change's code runs
+  (#24); a pull request's own files no longer judge it (#23); the code owner is
+  named in `.github/CODEOWNERS` (#27).
+- Known gaps: `acceptance/passing.txt` is empty, because no merge step calls
+  `tools/plan.py promote`; the ratchet rests on the task ids in commit
+  subjects. Acceptance tests exist for 26 of the 30 ids: AT-20 and AT-21 (L4)
+  and AT-23 and AT-24 (L6) have none.
+  Whether the judged tests fail a run that writes a secret to its streams is
+  decided only provisionally (D-39) and nothing on `main` judges it yet.
+
+### Process and playbooks
+
+- Playbooks of the Paseo Playbooks plugin in `.paseo/plugins/playbooks/`
+  (`task`, `milestone`, five `spike_*` files and four roles); the proof of the
+  nesting unknowns on a toy playbook. T-200, #12.
+- Renovate for Go modules only. T-250, #16.
+- A code map and a README that claim nothing `main` does not hold. T-007, #77.
+- Plan changes, each by a lead: the factory tasks T-200 to T-241 (#10); T-205
+  and T-206 (#19); T-250 (#15); T-010 and T-040 unblocked, merged tasks' tests
+  required, T-300 (#28); judge acceptance tests from outside the code under
+  test (#37); T-011, T-012, T-901 and AT-28 to AT-30, PROVISIONAL (#51);
+  T-007 (#76); T-001 may hold review documents (#79), PROVISIONAL.
+- Known gaps: the sub-playbooks and the factory (T-204, T-212, T-220, T-221,
+  T-230, T-231, T-240, T-241) are in open pull requests and not on `main`.
+  `docs/PROCESS.md` section 12 says the playbook files have not been loaded
+  by the plugin.
+
+### Decisions and documents
+
+- Decision register, threat model and one ADR per provisional decision.
+  T-001, #2. Shared schemas, canonical encoding, golden vectors and
+  `docs/PROTOCOL.md`. T-002, #3 and #8. Go module, pinned toolchain container,
+  gate wiring and CI. T-003, #4. Acceptance interface `docs/ACCEPTANCE.md`:
+  T-004 (#38), T-005 (#39), T-006 (#41).
+- Decisions recorded: D-27 (#9); D-28 to D-30 proposed (#11); D-31 (#20);
+  D-32 (#25 and #36); D-33 (#74); the owner's decisions of 2026-12-03 for
+  D-25 (AGPL-3.0-or-later; no LICENSE file yet), D-09, D-24, D-26, D-31 to D-33,
+  and ADR 0015 (#81).
+- **D-39 and D-40 are PROVISIONAL answers**, recorded on 2026-12-05 and
+  merged in #90 and #91. D-39: the judged tests are to fail a run whose
+  standard output or error holds a key the program was given, a content, a
+  random provenance text or a package the test made; the contract changes
+  first. D-40: Design 1 (today's separate paths) stays in force and AGENTS.md
+  rule 8 is unchanged; Design 3 goes to the evaluation D-01 calls for.
+  `docs/requests/D-39.md` and `docs/requests/D-40.md` still carry the word
+  OPEN in their titles.
+- Threat rows added: TM-37, a compromised networked part of CONTROL (#73), and
+  TM-38, the record of a cloud run is not authenticated; its Test is `none`
+  and it is not covered (#86).
+- Known gaps: D-34 to D-38, the owner's answers of 2026-12-02 to 2026-12-04,
+  are not recorded in the register.
