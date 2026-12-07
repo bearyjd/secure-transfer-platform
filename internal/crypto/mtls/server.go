@@ -16,12 +16,16 @@ import (
 )
 
 const (
-	// headerTimeout bounds a connection's handshake and, after it, the header
-	// of its request.
+	// headerTimeout bounds the header of a request, once the handshake of its
+	// connection is done (see handshakeTimeout).
 	headerTimeout = 30 * time.Second
 	// shutdownGrace is how long Serve waits, once told to stop, for the
 	// requests it is answering.
 	shutdownGrace = 30 * time.Second
+	// handshakeTimeout is how long a connection may take to finish its TLS
+	// handshake, and maxHandshakes how many may be taking it at once.
+	handshakeTimeout = 10 * time.Second
+	maxHandshakes    = 128
 )
 
 // ServerFiles is the content of a server program's TLS files
@@ -43,6 +47,10 @@ type Server struct {
 	// configuration holds the private key.
 	config func() *tls.Config
 	role   func(tls.ConnectionState) (string, bool)
+	// The limits on connections that have not authenticated. Fields so that
+	// tests can set smaller ones.
+	maxHandshakes    int
+	handshakeTimeout time.Duration
 }
 
 // NewServer returns the server of a drop, with the given identity and roles.
@@ -56,8 +64,18 @@ type Server struct {
 // authority's certificate, no role at all, a role without a name, a role with
 // the server's key, and two roles with one key are ErrConfig. Whether a
 // certificate is trusted is judged at each connection, not here.
+//
+// A key is not under both drops, also across calls: a server's key that an
+// earlier call of this process took for a server of the other drop, or for a
+// role there, is ErrConfig, and so is a role's key that an earlier call took
+// for a server of the other drop. Only a call that returns a server counts.
+// This tells nothing of another process or host: there the keys are kept apart
+// by provisioning. One key as a role at both drops is still taken, because a
+// role certificate says nothing of a route (docs/requests/T-011.md, "One key
+// under both drops").
 func NewServer(drop DropName, files ServerFiles) (*Server, error) {
-	if _, ok := drop.other(); !ok {
+	other, ok := drop.other()
+	if !ok {
 		return nil, fmt.Errorf("mtls: drop name: not the name of a drop: %w", ErrConfig)
 	}
 	identity, err := loadIdentity(files.Certificate, files.Key)
@@ -98,6 +116,10 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 		roles[string(certificate.Raw)] = name
 	}
 
+	if err := configured.claim(drop, other, identity.Leaf, seen); err != nil {
+		return nil, err
+	}
+
 	// role names the holder of a verified connection, from which certificate it
 	// showed and from nothing written in it. The certificate states the client
 	// authentication usage, which the authorities of a verified chain allow.
@@ -127,7 +149,10 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 			return nil
 		},
 	}
-	return &Server{config: config.Clone, role: role}, nil
+	return &Server{
+		config: config.Clone, role: role,
+		maxHandshakes: maxHandshakes, handshakeTimeout: handshakeTimeout,
+	}, nil
 }
 
 // Serve answers the connections of inner with handler until ctx ends, and then
@@ -139,6 +164,12 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 // inner gives plain connections, from net.Listen; TLS is added here. A client
 // that does not complete the handshake with a role certificate gets no HTTP
 // answer, and handler is not called. In handler, Role names the client's role.
+//
+// The handshakes are finished here, not by net/http: at most maxHandshakes
+// connections are taken from inner while their handshakes are unfinished, and
+// each is closed if its handshake takes longer than handshakeTimeout. Further
+// connections wait in inner's queue. There is no limit per source address, and
+// none on connections that have authenticated.
 //
 // Each connection carries one request, so that every request has passed every
 // check of the certificate. "OPTIONS *" reaches handler like any other
@@ -167,7 +198,12 @@ func (s *Server) Serve(ctx context.Context, inner net.Listener, handler http.Han
 	}
 	server.SetKeepAlivesEnabled(false)
 
-	listener := tls.NewListener(recordListener{inner}, s.config())
+	// The handshake is the gate's, with the limits of the server.
+	listener := newGate(inner, s.config(), s.maxHandshakes, s.handshakeTimeout)
+	// net/http closes only a listener it has begun to serve, and drops what its
+	// close returns; every close of the gate returns the same failure, and this
+	// one reports it.
+	defer func() { _ = listener.Close() }()
 	stopped := make(chan error, 1)
 	go func() { stopped <- server.Serve(listener) }()
 
@@ -183,6 +219,7 @@ func (s *Server) Serve(ctx context.Context, inner net.Listener, handler http.Han
 	if err != nil {
 		err = errors.Join(err, server.Close())
 	}
+	err = errors.Join(err, listener.Close())
 	// The listener may have failed just as ctx ended.
 	if serving := <-stopped; !errors.Is(serving, http.ErrServerClosed) {
 		err = errors.Join(err, serving)
@@ -223,20 +260,9 @@ func Role(r *http.Request) (name string, ok bool) {
 	return name, ok
 }
 
-// recordListener keeps unprotected bytes off a connection. To a client that
-// speaks plain HTTP, net/http writes a plain "400 Bad Request" beneath TLS,
-// but a client that has not authenticated gets no HTTP answer.
-type recordListener struct{ net.Listener }
-
-func (l recordListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err // as it is: net/http looks at its type
-	}
-	return recordConn{conn}, nil
-}
-
-// recordConn writes only TLS records.
+// recordConn keeps unprotected bytes off a connection. To a client that speaks
+// plain HTTP, net/http writes a plain "400 Bad Request" beneath TLS, but a
+// client that has not authenticated gets no HTTP answer.
 type recordConn struct{ net.Conn }
 
 // The content types a TLS record can begin with (RFC 8446, section 5.1):

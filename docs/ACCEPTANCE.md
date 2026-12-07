@@ -412,6 +412,10 @@ All of these hold:
   `route-low/sent` or `route-low/rejected` leading to a directory of the HIGH
   route is refused too.
 
+A name that holds nothing is not a link and passes: it leads to no directory.
+That is said of this check only. Step 4 still requires the flow directory of
+the route asked for.
+
 One case of a HIGH `submit` is not held to this code: where `route-high`'s own
 `sent/` or `rejected/` is a symbolic link to the `sent/` or `rejected/`
 directory of `route-low`, nothing is submitted, but the run may end as a fault

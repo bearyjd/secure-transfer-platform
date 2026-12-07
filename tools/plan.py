@@ -7,7 +7,9 @@
   plan.py done                      list task ids found in commit subjects on origin/main
   plan.py prompt TASK               print the brief to hand an agent for TASK
   plan.py changes TASK BASE_REF     fail if the diff from BASE_REF touches paths TASK may not touch, or
-                                    (non-lead) changes more of go.mod than its require lines
+                                    (non-lead) changes more of go.mod than its require lines. Besides its
+                                    paths a task may touch docs/requests/TASK.md and its unit spec,
+                                    docs/units/TASK.toml
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py cloud                     print the L4 ids, which the offline gate does not prove
@@ -33,6 +35,11 @@ OFFLINE_UNPROVABLE = {CLOUD_LEVEL, "L6"}
 # A decision pull request (title "D-NN: ...") records an owner decision. It may
 # touch only these paths. Anything else is a task's work and needs a task id.
 DECISION_PATHS = ("docs/DECISIONS.md", "docs/adr/", "docs/requests/")
+
+# A task's unit spec, which its tests author commits on the task's branch
+# (scripts/unit-input.py). The unit loop reads it from that commit, so a later
+# change to the file does not change what the loop reads.
+UNIT_SPEC = "docs/units/{}.toml"
 
 # Merged tasks, read from commit subjects. A task is done, so that tasks
 # depending on it are ready, only when a subject starts "T-NNN: ". The ratchet
@@ -277,6 +284,13 @@ def gomod_problems(base):
     return found or [f"go.mod: lines reordered or repeated; {why}"]
 
 
+def not_regular(path):
+    """Whether HEAD holds path as something other than a regular file. A path
+    HEAD does not hold, a deleted file, is not one."""
+    entry = history("--literal-pathspecs", "ls-tree", "HEAD", "--", path)
+    return bool(entry) and entry.split()[0] not in ("100644", "100755")
+
+
 def changes(task_id, base):
     protected, tasks, _ = load()
     t = next((x for x in tasks if x["id"] == task_id), None)
@@ -291,11 +305,14 @@ def changes(task_id, base):
         return 1
     files = [f for f in out.stdout.splitlines() if f]
     bad = []
+    spec = UNIT_SPEC.format(task_id)
     for f in files:
-        allowed = within(f, t["paths"]) or f == f"docs/requests/{task_id}.md"
+        allowed = within(f, t["paths"]) or f in (f"docs/requests/{task_id}.md", spec)
         guarded = any(f == q or f.startswith(q) for q in protected)
         if not allowed:
             bad.append(f"{f}: outside the paths of {task_id}")
+        elif f == spec and not_regular(f):
+            bad.append(f"{f}: the unit spec must be a regular file")
         elif guarded and t["role"] not in ("lead", "tests"):
             bad.append(f"{f}: protected; only the lead may change it")
         elif f.endswith("/go.mod") and t["role"] != "lead":
