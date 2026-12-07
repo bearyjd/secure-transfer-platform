@@ -7,17 +7,21 @@ documents below and the comment at the top of the file in question.
 
 | Path | What |
 | --- | --- |
+| `README.md` | What this is and what state it is in |
+| `CHANGELOG.md` | What is on `main`, under Unreleased, by area; there has been no release |
 | `AGENTS.md` | Rules for agents working in this repository |
 | `docs/ARCHITECTURE.md` | Integrated architecture |
 | `docs/PROTOCOL.md` | Shared records and their encoding |
 | `docs/ACCEPTANCE.md` | Acceptance interface: the contract between the tests under `tests/acceptance/` and the code they judge |
 | `docs/PROCESS.md` | How this gets built by agents: the gate (section 4), the ratchet (5), test levels (10), the cloud test environment (11), Paseo playbooks (12) |
 | `docs/DECISIONS.md` | Decision register |
+| `docs/ROADMAP.md` | Planned, open, waiting on the owner, and unproven; no dates |
 | `docs/adr/` | Architecture decision records |
 | `docs/THREAT-MODEL.md` | Threat model |
 | `docs/CDS-INTEGRATION.md` | How the platform uses the clapet contract, `clapet/docs/CDS-INTEGRATION.md` |
 | `docs/HANDOFF.md` | The application handoff as supplied by the owner; a source of requirements |
-| `docs/requests/` | Request files, `T-NNN.md` by task, and `F1.md` |
+| `docs/requests/` | Request files: `T-NNN.md` by task, `D-39.md`, `D-40.md` and `F1.md` |
+| `docs/reviews/` | Review documents; today `T-011-mtls-agent-review.md`, an agent review |
 | `docs/spikes/` | `factory.md`, the write-up of spike T-200, and `factory/` |
 | `hardware/BOM.md` | Bill of materials |
 
@@ -56,7 +60,7 @@ Each line is taken from the package's doc comment, which says more.
 | `integration/cds/check` | Command: drives that spool client from the command line, as ACCEPTANCE section 4 says |
 | `integration/cds/mock` | Command: stands in for the cross-domain device in unit tests of other packages |
 | `integration/cds/internal/appliance` | Reads the environment that record 10 names, for a test-only component of the CDS integration |
-| `internal/crypto` | The only place the services reach cryptography: Ed25519 signatures, age encryption to X25519 recipients, and SHA-256 |
+| `internal/crypto` | The only place the services reach cryptography: Ed25519 signatures, age encryption to X25519 recipients, SHA-256, and the system's random source |
 | `internal/crypto/mtls` | The mutual TLS of the network programs (ACCEPTANCE section 5) |
 | `internal/authorization` | Record 1 of PROTOCOL, the transfer authorization that CONTROL signs and SOURCE verifies |
 | `internal/authorization/wire` | The rules of PROTOCOL that every shared record has in common |
@@ -116,6 +120,8 @@ The `Makefile` lists its targets at its top, as follows:
 | `make dev-image-refresh` | rebuild the image, new vulnerability snapshot |
 | `make gate-selftest` | every gate self-test fixture gets its verdict |
 | `make demo` | the milestone demonstration, with its output |
+| `make unit-check SPEC=... SPEC_COMMIT=... UNIT=...` | test one function's package with the race detector, with coverage of the changed lines (`tools/unitloop`) |
+| `make next-unit SPEC=... SPEC_COMMIT=...` | print the first unfinished function of a unit spec |
 
 | Path | What its header says |
 | --- | --- |
@@ -123,6 +129,7 @@ The `Makefile` lists its targets at its top, as follows:
 | `tools/refdecode.py` | Reference decoder for the shared records: cross-checks the golden vectors (`test_refdecode.py`: its tests) |
 | `tools/rulecheck/` | Command: mechanizes AGENTS.md rules 3 to 7 |
 | `tools/verifyred/` | Command: checks that the tests a change adds are red first |
+| `tools/unitloop/` | Command: the quick check of the unit loop, behind `make unit-check` and `make next-unit` (`tools/test_unit_input.py`: tests of `scripts/unit-input.py` and of those recipes) |
 | `scripts/gate.sh` | The gate |
 | `scripts/check-acceptance.py` | Check that every required acceptance test ran and passed |
 | `scripts/check-readonly-mounts.py` | Fail unless each given path is a mount point mounted read-only, and so is every mount below it |
@@ -133,6 +140,7 @@ The `Makefile` lists its targets at its top, as follows:
 | `scripts/export-tree.py` | Write the whole trees of commits to standard output as one tar stream, for `make verify-red` |
 | `scripts/gate-selftest.py` | Gate self-test: apply every fixture to a scratch copy and judge the result |
 | `scripts/gate-selftest-check.py` | Checks of the gate self-test runner itself |
+| `scripts/unit-input.py` | Write the request that `make unit-check` and `make next-unit` hand to `tools/unitloop` |
 | `scripts/run-task.sh` | Start one agent on one task in its own worktree, through Paseo |
 | `deploy/dev/` | `Containerfile`, the pinned toolchain image; `golangci.yml`; `fetch-vulndb.py`, which fetches a snapshot of the Go vulnerability database |
 | `renovate.json` | Renovate configuration |
@@ -162,9 +170,9 @@ each part.
 
 | Path | What its README or header calls it |
 | --- | --- |
-| [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance: every service and `clapet-sim` as a container of its own, on one machine, with rootless podman. `demotool/` is a command for `demo.py`; `definition_test.go` runs the Python tests of the appliance definition |
+| [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance: every service and `clapet-sim` as a container of its own, on one machine, with rootless podman. `appliance.py` makes and runs it, `demo.py` is the milestone demonstration in containers, `demotool/` is a command for `demo.py`, `KEYS-AND-CONFIG.md` is a design note on keys and configuration, `tests/` holds the Python tests of the definition, which `definition_test.go` runs |
 | [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units of the single-host appliance |
-| [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: the first slice of the virtual test environment |
-| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean. Its README: "`l4.sh` has never been run against a cloud". `definition_test.go` runs the Python tests under `tests/` |
+| [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: the first slice of the virtual test environment (`bench.py`; its Python tests are in `tests/`) |
+| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean: `up.sh`, `test.sh`, `l4.sh` with `l4/` (`suite.py`, `probe.py`), `down.sh` and the expiry reaper `reaper.py`. Its README: "`l4.sh` has never been run against a cloud". `definition_test.go` runs the Python tests under `tests/` |
 | [`infrastructure/`](../infrastructure/README.md) | OpenTofu for the virtual test environment. Its README: "Nothing here has been applied to a real account" |
-| `config/*.example.yaml` | Seven example files, for CONTROL, SOURCE, the two gateways, the two receivers and promotion; each starts with a comment on what it is, except `source.example.yaml`, which has none |
+| `config/*.example.yaml` | Seven example files, for CONTROL, SOURCE, the two gateways, the two receivers and promotion; each starts with a comment on what it is, except `source.example.yaml`, which starts with `{` and has none |
