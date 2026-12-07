@@ -1603,7 +1603,7 @@ Otherwise the run is refused with `STATE_UNAVAILABLE` and nothing is changed, in
 the same step as the checks of the three directories above. A directory in which
 the names cannot be looked at is a fault. What a marker holds is not read. No
 command of `control` makes a marker: a person does, or the program that makes
-the deployment. A ledger of receipts is never marked. The check does not hold
+the deployment. The authoritative ledger of receipts is never marked. The check does not hold
 against a person who marks a ledger by hand.
 
 One `retire` at a time uses an archive. A second one that is given the same
