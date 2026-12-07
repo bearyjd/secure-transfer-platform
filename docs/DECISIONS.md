@@ -4,6 +4,9 @@ The handoff listed 26 unresolved decisions; D-27 was added after T-003, D-28 to 
 **decided**, **provisional** (a default for synthetic-data development that
 a person must confirm before real use), or **open**.
 
+D-39 comes from `docs/requests/D-39.md`. D-34 to D-38 are kept for the owner's
+answers of 2026-12-02 to 2026-12-04, which are not recorded here yet.
+
 Agents never change a status. To propose a change, write
 `docs/requests/<task>.md`.
 
@@ -42,4 +45,5 @@ Agents never change a status. To propose a change, write
 | D-31 | Network use before checks run | Decided | Network is allowed for the setup steps only: building the pinned dev image, fetching the vulnerability database (D-27) and downloading the modules in go.sum. Checks then run with no network. Whether the gate already enforces this has not been verified |
 | D-32 | How the gate learns an acceptance test's result | Decided | Judge results from outside the change's process: a harness taken from the base branch drives the change's built programs, and the code under test is isolated from the results. Not yet built. Until it is, a passing gate finds mistakes, not forgery, and a person reviews every change |
 | D-33 | Separating CONTROL's networked sync from its records | Decided | Option C of `docs/requests/F1.md`: sync writes only an inbox, and an offline import verifies receipts into records that sync cannot write. Signed receipt counts (option D) are not decided; without them a withheld receipt is not detected |
+| D-39 | Whether the judged acceptance tests fail a run whose standard output or standard error holds a secret | Provisional | Owner, 2026-12-05, provisional: option C with C1. The judged tests of SOURCE, the gateway, the receiver, promotion and CONTROL are to fail a run whose standard output or standard error holds a private key the program was given, a content, a provenance text made at random, or a package the test made; fixed texts and other bodies are not registered. The contract changes first; nothing on `main` judges this yet. The forms looked for are not the limit of the rule. How much of a key is enough to fail stays open and needs a person. Later work may revisit the choice: `docs/requests/D-39.md` |
 | D-40 | Which system design gives the user one crypto box, and whether a HIGH transfer may be sent on purpose through LOW infrastructure, as ciphertext | Provisional | Owner, 2026-12-05, provisional: Design 1 (today's separate paths) stays in force and AGENTS.md rule 8 is unchanged. Design 3 is to be put to the evaluation D-01 calls for, after the first milestone and the soak suite. Designs 2 and 4 to 7 are not built and not rejected; the questions of section 10 stay open for later work. No diode exists (D-03): `docs/requests/D-40.md` |
