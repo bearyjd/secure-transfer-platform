@@ -9,23 +9,44 @@ to cloud collection points, and signed receipts close the loop.
 
 ## State of this repository
 
-An agent-built implementation in progress. It holds the plan, the contracts,
-the machinery that judges the work, clapet, the platform's programs
-(`cmd/`), and the definitions of a single-host appliance of containers and
-of a test environment.
-[docs/CODEMAP.md](docs/CODEMAP.md) shows what is where.
+An agent-built implementation in progress. There has been no release: no
+version tag and no GitHub release. What `main` holds, as of the last update of
+[CHANGELOG.md](CHANGELOG.md):
+
+- **Built, and provisional in many choices:** the six programs of the
+  platform (`cmd/control`, `cmd/source`, `cmd/gateway`, `cmd/receiver`,
+  `cmd/promotion`, `cmd/transferctl`), their packages, the mutual TLS wrapper,
+  and `make demo`, which runs the milestone demonstration on loopback with
+  synthetic keys and data. At the time of writing 36 of the 47 tasks in `tasks/tasks.toml` are done
+  (`python3 tools/plan.py done`).
+- **Built and not yet run for real:** the definitions of a single-host
+  appliance of containers, and of a test environment on DigitalOcean. The
+  second has never run an L4 test, so AT-20 and AT-21 are unproven.
+- **Specified only:** the L4 and L6 behaviours (AT-20, AT-21, AT-23, AT-24),
+  which have no test, and the designs in `docs/requests/`.
+- **Not here:** a physical diode, accreditation, printer and scanner
+  integration, separate appliances. Cryptographic code written by agents has
+  not been reviewed by a person.
+
+[docs/CODEMAP.md](docs/CODEMAP.md) shows what is where;
+[docs/ROADMAP.md](docs/ROADMAP.md) says what is planned, open and unproven.
 
 | What | Where |
 | --- | --- |
+| Change log | [CHANGELOG.md](CHANGELOG.md) |
+| Roadmap: planned, open, unproven | [docs/ROADMAP.md](docs/ROADMAP.md) |
 | Code map | [docs/CODEMAP.md](docs/CODEMAP.md) |
 | Integrated architecture | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Cross-domain integration | [docs/CDS-INTEGRATION.md](docs/CDS-INTEGRATION.md) |
 | Record encoding and verification | [docs/PROTOCOL.md](docs/PROTOCOL.md), [schemas/](schemas/) |
 | Acceptance test interface | [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) |
 | Threat model | [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) |
-| Decisions: decided, provisional, open | [docs/DECISIONS.md](docs/DECISIONS.md) |
+| Decisions: decided, provisional, open | [docs/DECISIONS.md](docs/DECISIONS.md), [docs/adr/](docs/adr/README.md) |
+| Requests for a person | [docs/requests/](docs/requests/) |
+| The owner's handoff, a source of requirements | [docs/HANDOFF.md](docs/HANDOFF.md) |
 | How agents build this | [docs/PROCESS.md](docs/PROCESS.md) |
 | Rules for agents | [AGENTS.md](AGENTS.md) |
+| Clapet, the software cross-domain device | [clapet/README.md](clapet/README.md) |
 | Single-host appliance | [deploy/podman/](deploy/podman/README.md), [deploy/systemd/](deploy/systemd/README.md) |
 | Test environment definitions | [local bench](deploy/virtual/README.md), [DigitalOcean](deploy/digitalocean/README.md) |
 | Hardware | [hardware/BOM.md](hardware/BOM.md) |
@@ -41,8 +62,9 @@ python3 tools/plan.py ready --git                # tasks whose dependencies are 
 python3 tools/plan.py prompt T-030               # the brief an agent receives
 make verify                                      # format, vet, lint, vulnerability scan, tests; needs podman or docker
 make demo                                        # the milestone demonstration, with its output
+python3 -I -B deploy/podman/demo.py              # the same, in containers; needs rootless podman 5
 ```
 
 What a person still does is in [docs/PROCESS.md](docs/PROCESS.md), section 14.
 
-The cross-domain device is clapet, in `clapet/`.
+The cross-domain device is clapet, in `clapet/`. It is software.
