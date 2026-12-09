@@ -339,7 +339,9 @@ verify-acceptance: in-image
 	python3 -I scripts/check-acceptance.py "$$events" $(IDS)
 
 # Run the tests of the given packages many times. A test that fails once in
-# REPEAT runs is a failing test. Test_AT_NN in tests/acceptance are left to
+# REPEAT runs is a failing test. Each package gets 10 minutes a pass, as in
+# verify-acceptance; the limit is a ceiling, so a test that hangs still fails.
+# Test_AT_NN in tests/acceptance are left to
 # verify-acceptance, which repeats the required ids. The other tests there,
 # the self-tests, get verify-acceptance's limit, 10 minutes a pass, and must
 # also finish within REPEAT times SELFTEST_PASS_SECONDS. If any given package
@@ -350,7 +352,7 @@ verify-repeat: in-image
 	@if [ -z "$(PKGS)" ]; then echo "verify-repeat: nothing to repeat"; exit 0; fi; \
 	acc=; rest=; \
 	for d in $(PKGS); do case "$$d" in ./tests/acceptance|./tests/acceptance/*) acc="$$acc $$d";; *) rest="$$rest $$d";; esac; done; \
-	if [ -n "$$rest" ]; then go test -race -count=$(REPEAT) $$rest || exit 1; fi; \
+	if [ -n "$$rest" ]; then go test -race -count=$(REPEAT) -timeout "$$((10 * $(REPEAT)))m" $$rest || exit 1; fi; \
 	if [ -z "$$acc" ]; then exit 0; fi; \
 	acc="./tests/acceptance/... $$acc"; \
 	go test -race -count=1 -run '^$$' $$acc || exit 1; \
