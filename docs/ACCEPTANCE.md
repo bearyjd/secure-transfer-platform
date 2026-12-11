@@ -613,7 +613,8 @@ TLS and certificate rules are cryptographic choices that need a person
   client authentication usage (below), and it is byte for byte one of the role
   certificates the server was given. Otherwise the handshake fails and no HTTP
   request is answered. The role is the one whose flag held that certificate;
-  nothing is read from a name in it.
+  no name in it chooses a role. The drop a role certificate names (below) only
+  decides whether the programs start with it.
 - **A chain shows an issuer's signature.** A certificate that is both the
   configured authority and the one a peer presents, so that the chain is that
   certificate alone, is accepted only if it signed itself: its issuer is its
@@ -702,6 +703,53 @@ identity. It does not help where a certificate was issued with the wrong drop's
 name alone and the program given it takes itself for that drop, or where a
 program takes its route from the wrong appliance record.
 
+#### How a role certificate names its drop
+
+**(provisional**, cryptographic: needs a person; requests/T-005.md,
+item 25**.)** A client certificate is bound to the one drop it is a role at, and
+carries that drop's name. As above, these names are for synthetic certificates
+only; how a production certificate names a drop, and who may issue such a name,
+is D-19, which is open.
+
+| Drop | The name a role certificate carries |
+| --- | --- |
+| HIGH-DROP | `urn:stp:synthetic:drop:high` |
+| LOW-DROP | `urn:stp:synthetic:drop:low` |
+
+- A role certificate **names** a drop when its subject alternative name
+  extension holds exactly one URI (`uniformResourceIdentifier`) and the bytes
+  of that entry, as the certificate encodes them, are exactly that drop's name.
+- Everything else names no drop and is refused: no URI; two or more URIs,
+  whatever they are, the same one twice included; the other drop's name; and any
+  other spelling, such as other capitals in any part, a percent-encoded
+  character, an added `#`, `?`, `/` or space. The entry is compared before any
+  parsing or rewriting of it as a URI.
+- A DNS name, an IP address, the subject or any other field never names the
+  drop of a role certificate, and none of them takes the URI's place.
+- **A receiver** requires every role certificate it is given (`--gateway-cert`,
+  `--management-cert`, and `--promotion-cert` at HIGH-DROP) to name its own
+  drop, the one its appliance record's `role` names.
+- **A client of a drop** requires its own `--client-cert` to name the drop that
+  the table above gives for it: a gateway the drop of its appliance role,
+  promotion and CONTROL `sync` HIGH-DROP. So the promotion identity, which runs
+  beside LOW-DROP, names HIGH-DROP.
+- The drop required comes from the same place as for a server's name, and from
+  nothing in a certificate.
+- Both are judged when the files are read (section 5.3), before the program
+  listens or connects, and a certificate that does not name that drop makes the
+  run `CONFIG_INVALID`. A client certificate is still accepted only byte for
+  byte (above), so no connection can show a role certificate that was not
+  judged.
+- This adds a refusal and removes none. Chain, pin, usage and validity are
+  judged as before.
+
+The rule guards against a receiver that is given a role certificate of the other
+drop, and against a client that is given the identity of the other drop, in any
+process and on any host. It does not help where a certificate was issued with
+the wrong drop's name, where one authority issues for both drops and is misused,
+or where one private key is certified once for each drop and given to programs
+of both. Whether each route needs an authority of its own is not decided here.
+
 ### 5.2 Certificates a test makes
 
 Each test makes, at test time, with the standard library: ECDSA P-256 keys; a
@@ -709,7 +757,10 @@ self-signed CA, whose basic constraints say that it is one and whose key usage
 is certificate signing; for each drop a server certificate whose subject
 alternative names are the IP address `127.0.0.1` and, as a DNS name, that
 drop's name (section 5.1), with the server authentication usage; and a client
-certificate for each identity, with the client authentication usage. Every
+certificate for each identity at each drop it is a role at, with the client
+authentication usage and, as its only URI subject alternative name, that drop's
+name for a role certificate (section 5.1) **(provisional**, cryptographic;
+requests/T-005.md, item 25**)**. Every
 certificate is valid from an hour before the time it is made to a day after,
 and has its own key and serial number. One CA may issue them all, so that only
 the exact certificate separates one identity from another. A program requires
@@ -720,7 +771,8 @@ second CA issued it; or a server certificate has `127.0.0.2` as its only IP
 address; or its validity ended before the case began; or it is a second client
 certificate with the gateway certificate's subject and a key of its own; or a
 server certificate's DNS names are the other drop's name, both drops' names, or
-absent.
+absent; or a client certificate's URI names are the other drop's, both drops',
+absent, or its own drop's in other capitals.
 
 ### 5.3 Files
 
@@ -731,7 +783,7 @@ are **(provisional)** and a cryptographic choice (requests/T-005.md, item 3).
 A program does not judge a configured certificate's issuer, host, validity or
 usage when it reads the file, nor the drop name of a certificate it pins.
 Section 5.1 judges them at each connection **(provisional**, cryptographic;
-requests/T-005.md, item 2**)**. Three things are judged when the files are read,
+requests/T-005.md, item 2**)**. Five things are judged when the files are read,
 and a file that fails one is not in its form:
 
 - `--server-ca` and `--client-ca` hold a certificate authority's certificate:
@@ -745,6 +797,10 @@ and a file that fails one is not in its form:
 - A receiver's `--tls-cert` names its drop (section 5.1).
 - No role certificate a receiver is given has the public key of its `--tls-cert`
   (section 7).
+- Every role certificate a receiver is given names the receiver's drop (section
+  5.1) **(provisional**, cryptographic; requests/T-005.md, item 25**)**.
+- A client's `--client-cert` names the drop the client is for (section 5.1)
+  **(provisional**, the same**)**.
 
 | Flags | Content |
 | --- | --- |
@@ -973,6 +1029,7 @@ the idempotency key, is what stores it once.
 | AT-16 | The server shows the very certificate in `--server-cert`, but `--server-ca` did not issue it, or it is not valid for `127.0.0.1`, or it has expired (also with a `--now` inside its validity) | pending, `SERVER_UNTRUSTED`; no request arrives |
 | AT-16 | At a HIGH gateway and at a LOW gateway: the very certificate in `--server-cert`, issued by `--server-ca`, valid for `127.0.0.1` and current, that names the other drop and not the gateway's, names both drops, or names neither **(provisional**, item 21**)** | pending, `SERVER_UNTRUSTED`; no request arrives; the right server then gets the package |
 | AT-16 | The server offers at most TLS 1.2 | pending, `SERVER_UNAVAILABLE`; no request arrives |
+| AT-16 | At a HIGH gateway and at a LOW gateway: a `--client-cert`, otherwise good, that names the other drop, both drops, none, or its drop in other capitals **(provisional**, item 25**)** | `CONFIG_INVALID`; no connection; the state is unchanged |
 | AT-16 | A redirect to a second server | pending, `NOT_ACKNOWLEDGED`; the second server gets nothing |
 | AT-16 | Status 200 with another `package_digest`, another `transfer_id`, the `result` `"RECEIVED"`, an added member, a body that is not JSON, or the content type `text/plain`; status 202 or 204 | pending, `NOT_ACKNOWLEDGED`; the next run sends the same bytes again, and an exact answer then acknowledges them |
 | AT-16 | Status 409 with another `package_digest` or `transfer_id`, the `code` `"WRONG_ROUTE"`, or a body that is not JSON | pending, `NOT_ACKNOWLEDGED`; sent again |
@@ -1009,13 +1066,14 @@ receiver serve --appliance <file> --signing-key <file> --state <dir>
 | `--now` | The time written as `received_at` |
 
 The role certificates have different public keys, and none of them has the
-public key of the certificate in `--tls-cert`.
+public key of the certificate in `--tls-cert`. Each names the receiver's drop
+(section 5.1) **(provisional**, requests/T-005.md, item 25**)**.
 
 ### 7.1 Starting and stopping
 
 | Step | Check | Code |
 | --- | --- | --- |
-| 1 | The appliance file (section 5.4), the signing key, the certificate and key files (section 5.3), the address, the flags the role requires and refuses, role keys distinct from each other and from the `--tls-cert` key, a `--tls-cert` that names the role's drop (section 5.1) | `CONFIG_INVALID` |
+| 1 | The appliance file (section 5.4), the signing key, the certificate and key files (section 5.3), the address, the flags the role requires and refuses, role keys distinct from each other and from the `--tls-cert` key, a `--tls-cert` that names the role's drop and role certificates that each name it too (section 5.1) | `CONFIG_INVALID` |
 | 2 | `--now` is not given when the `environment` is `production` | `TEST_CLOCK_REFUSED` |
 | 3 | `--state` is an existing directory | `STATE_UNAVAILABLE` |
 | 4 | For LOW-DROP, `--promotion-outbox` is an existing directory | `OUTBOX_UNAVAILABLE` |
@@ -1180,6 +1238,7 @@ check or promotion policy beyond the table is fixed here (D-13 is open).
 | AT-14 | A good `HIGH` package sent to LOW-DROP; good `LOW` packages sent to HIGH-DROP by `/v1/ingest/direct`, one with `recipients` `["LOW"]` and one with `["HIGH", "LOW"]`; each sent twice | 422 `WRONG_ROUTE` both times; no receipt, no outbox entry; a package of the drop's route under that id is then `COLLECTED` |
 | AT-14 | At each drop, a package of the other route, and one of its own route over `max_package_size`, set below the ceiling, each with a ciphertext that does not match its manifest | 422 `INCONSISTENT`; no receipt, no outbox entry; a good package under that id is then `COLLECTED` |
 | AT-14 | At each drop, after a package is collected, others under its id: one with a changed signature, and a good one of the other route | 422 `BAD_SIGNATURE` and `WRONG_ROUTE`, not `CONFLICT`; no receipt for either; the first package's `COLLECTED` receipt and outbox entry are unchanged, and sent again it is `DUPLICATE` |
+| AT-14 | At each drop, a receiver started with one role certificate, otherwise good, that names the other drop, both drops, none, or its drop in other capitals: each of `--gateway-cert` and `--management-cert`, and `--promotion-cert` at HIGH-DROP **(provisional**, item 25**)** | `CONFIG_INVALID`; no readiness line; the state is unchanged; started again with good certificates, it collects a package |
 | AT-14 | After a package is collected, a second one with other bytes under its id, a package under a new id, and both receipt requests, each tried by a client with no certificate; with a certificate `--client-ca` issued that has the gateway certificate's subject and is no role certificate; and with the role certificate that may ask, offering at most TLS 1.2 | no HTTP answer; receipts and outbox as before; the right certificates then get `CONFLICT`, `COLLECTED` and the receipts |
 | AT-14 | A receiver started with a `--gateway-cert` that its `--client-ca` did not issue, and one started with an expired `--gateway-cert` (also with a `--now` inside its validity); the client shows that very certificate | the receiver starts (section 5.3); no HTTP answer; no receipt; started again with a good certificate, it collects the package |
 | AT-27 | A package one byte over `max_package_size`, set below the ceiling | `PACKAGE_OVER_LIMIT`; no receipt, no outbox entry; one exactly at the limit is collected |
@@ -1348,6 +1407,7 @@ The exit status is 3 if `refused` is not empty, and 0 otherwise.
 | The very certificate in `--server-cert`, not issued by `--server-ca`, not valid for `127.0.0.1`, or expired (also with a `--now` inside its validity) | pending, `SERVER_UNTRUSTED`; no request arrives |
 | The very certificate in `--server-cert`, otherwise good, that names LOW-DROP and not HIGH-DROP, names both drops, or names neither **(provisional**, item 21**)** | pending, `SERVER_UNTRUSTED`; no request arrives; the right server then gets the bundle |
 | A server that offers at most TLS 1.2 | pending, `SERVER_UNAVAILABLE`; no request arrives |
+| A `--client-cert`, otherwise good, that names LOW-DROP, both drops, none, or HIGH-DROP in other capitals **(provisional**, item 25**)** | `CONFIG_INVALID`; no connection; the state is unchanged |
 | HIGH-DROP reads the request and closes the connection | pending, `SERVER_UNAVAILABLE`; the next run sends the same promotion bytes |
 | Status 200 with another `package_digest` or `transfer_id`, the `result` `"COLLECTED"`, an added member, a body that is not JSON, or the content type `text/plain`; status 202 with the right body; status 422 or 503; a redirect to a second server | pending, `NOT_ACKNOWLEDGED`; the second server gets nothing; the next run sends the same promotion bytes, and an exact answer then acknowledges them |
 
@@ -1534,6 +1594,7 @@ emptied, changed or refused.
 | AT-18 | The very certificate in `--server-cert`, not issued by `--server-ca`, not valid for `127.0.0.1`, or expired | `SERVER_UNTRUSTED`; no request arrives; the state is unchanged |
 | AT-18 | The very certificate in `--server-cert`, otherwise good, that names LOW-DROP and not HIGH-DROP, names both drops, or names neither **(provisional**, item 21**)** | `SERVER_UNTRUSTED`; no request arrives; the state is unchanged |
 | AT-18 | A server that offers at most TLS 1.2 | `SERVER_UNAVAILABLE`; no request arrives; the state is unchanged |
+| AT-18 | `sync` with a `--client-cert`, otherwise good, that names LOW-DROP, both drops, none, or HIGH-DROP in other capitals **(provisional**, item 25**)** | `CONFIG_INVALID`; no connection; the state is unchanged |
 | AT-18 | Status 503 or a redirect to a second server, and status 200 with a good receipt beside an added member | `BAD_RESPONSE`; the state is unchanged; the second server gets nothing |
 | AT-18 | Two good HIGH `COLLECTED` receipts for one transfer that differ in `ciphertext_digest`, and for another two that differ in `manifest_digest`; each pair served in one answer, and again with the second served only by a later `sync` | all accepted; `CONFLICT` |
 | AT-18 | Two good HIGH `COLLECTED` receipts for one transfer that differ only in `received_at` | both accepted; `RECONCILED` |
@@ -2233,9 +2294,10 @@ transfers.
   that the id stays free; review checks the rest.
 - The TLS cases are the examples of sections 6.6, 7.8, 8.6 and 9.5. At a
   client: a server certificate other than the one given, and the given one with
-  the wrong issuer, host, validity or drop name. At the receiver, under AT-14:
-  no client certificate, one that is no role certificate, and a role certificate
-  with the wrong issuer or validity. At each end: a peer that stops at TLS 1.2.
+  the wrong issuer, host, validity or drop name, and a client certificate of its
+  own with the wrong drop name. At the receiver, under AT-14: no client
+  certificate, one that is no role certificate, and a role certificate with the
+  wrong issuer, validity or drop name. At each end: a peer that stops at TLS 1.2.
   They do not examine certificate usage fields, cipher suites, key exchange,
   rotation or revocation.
 - Of the rules of sections 5.1, 5.3 and 7 added after the reviews of the TLS
@@ -2249,6 +2311,11 @@ transfers.
   final dot or a common name does not count, that the other drop's name is
   refused in other capitals, with a final dot or under a `*`, that other DNS
   names are allowed, or what a client does on a resumed connection.
+- Of the drop name of a role certificate (section 5.1), no row shows that a
+  percent-encoded or otherwise rewritten spelling does not count, or that a DNS
+  name or a subject does not take the URI's place. Nothing here shows a
+  certificate issued with the wrong drop's name, a misused authority, or one key
+  certified for each drop.
 - No test has a receiver sign enough receipts to reach the limit of section 9.2.
 - What section 9 does not prevent, **(provisional**, requests/F1.md**)**: a
   compromised `sync` that **withholds** a receipt before `import`, so that a
