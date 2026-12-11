@@ -87,7 +87,7 @@ func (k Key) Open(ciphertext []byte) ([]byte, error) {
 func Seal(plaintext []byte, publics ...[]byte) ([]byte, error) {
 	var recipients []age.Recipient
 	for _, public := range publics {
-		r, err := age.ParseX25519Recipient(bech32("age", public))
+		r, err := age.ParseX25519Recipient(bech32("age", public)) //nolint:staticcheck // Deprecated as not post-quantum; the keys stay X25519 until D-19 is decided.
 		if err != nil {
 			return nil, fmt.Errorf("age does not take a public key: %w", err)
 		}

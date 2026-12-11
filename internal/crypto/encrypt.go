@@ -92,11 +92,11 @@ func NewRecipient(purpose, alg string, publicKey []byte) (Recipient, error) {
 	}
 	// age offers no constructor from raw bytes. Its own encoder and parser
 	// make one, with no encoding written here.
-	text, err := plugin.EncodeX25519Recipient(point)
+	text, err := plugin.EncodeX25519Recipient(point) //nolint:staticcheck // Deprecated as not post-quantum; the keys stay X25519 until D-19 is decided.
 	if err != nil {
 		return Recipient{}, fmt.Errorf("recipient: encode: %w: %w", ErrKey, err)
 	}
-	parsed, err := age.ParseX25519Recipient(text)
+	parsed, err := age.ParseX25519Recipient(text) //nolint:staticcheck // Deprecated as not post-quantum; the keys stay X25519 until D-19 is decided.
 	if err != nil {
 		return Recipient{}, fmt.Errorf("recipient: parse: %w: %w", ErrKey, err)
 	}
@@ -141,7 +141,7 @@ type Identity struct {
 // filippo.io/age reads crypto/rand itself and offers no constructor from
 // caller-chosen bytes.
 func GenerateIdentity() (Identity, error) {
-	generated, err := age.GenerateX25519Identity()
+	generated, err := age.GenerateX25519Identity() //nolint:staticcheck // Deprecated as not post-quantum; the keys stay X25519 until D-19 is decided.
 	if err != nil {
 		return Identity{}, fmt.Errorf("generate identity: %w", err)
 	}

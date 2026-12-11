@@ -20,13 +20,13 @@ func TestBech32Vector(t *testing.T) {
 // A key the library made itself is written as the encoder writes it, so the
 // encoder and the library agree.
 func TestBech32AgreesWithAge(t *testing.T) {
-	identity, err := age.GenerateX25519Identity()
+	identity, err := age.GenerateX25519Identity() //nolint:staticcheck // Deprecated as not post-quantum; the keys stay X25519 until D-19 is decided.
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 4 {
 		key := NewKey(t)
-		if _, err := age.ParseX25519Recipient(bech32("age", key.Public)); err != nil {
+		if _, err := age.ParseX25519Recipient(bech32("age", key.Public)); err != nil { //nolint:staticcheck // Deprecated as not post-quantum; the keys stay X25519 until D-19 is decided.
 			t.Fatal(err)
 		}
 		if len(bech32("age", key.Public)) != len(identity.Recipient().String()) {
