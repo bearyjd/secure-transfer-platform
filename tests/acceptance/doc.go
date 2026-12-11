@@ -14,6 +14,11 @@
 // fault. A Test_AT_NN fails until the task that owns its id lands; a self-test
 // needs no implementation.
 //
+// The tests of export (AT-31) run the receiver and ask its export command; the
+// tests of the opener (AT-32 and AT-33) have SOURCE make real packages, sign
+// the receipts themselves and run the opener. docs/requests/T-150.md lists what
+// is provisional in both, which is all of sections 12 and 13.
+//
 // The packages below this one are helpers: judge runs programs under the common
 // rules, records writes the shared records, contract reads and verifies them,
 // netkit makes the test certificates and plays the other end of a connection,

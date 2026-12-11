@@ -75,6 +75,9 @@ type receiver struct {
 }
 
 func run(args []string) int {
+	if len(args) > 0 && args[0] == "export" {
+		return export(args[1:])
+	}
 	if len(args) == 0 || args[0] != "serve" {
 		return kit.Usage
 	}
@@ -748,6 +751,11 @@ func (r *receiver) direct(data []byte, seen map[string]string) (outcome, error) 
 		if !kit.Faulty("quarantine-without-receipt") {
 			r.sign(m, records.Quarantined, held, nil)
 		}
+		if kit.Faulty("exports-latest-package") && held == "CONFLICT" {
+			if err := kit.Write(keptPackage(r.state, id)+"-latest", data); err != nil {
+				return outcome{}, err
+			}
+		}
 		if kit.Faulty("conflict-changes-outbox") && !r.high {
 			if err := r.writeOutbox(id, data, []byte("changed"), true); err != nil {
 				return outcome{}, err
@@ -778,6 +786,10 @@ func (r *receiver) direct(data []byte, seen map[string]string) (outcome, error) 
 func (r *receiver) collect(m contract.Manifest, data, promotion []byte) error {
 	id := m.TransferID.String()
 	r.book.Collected[id] = hex.EncodeToString(records.Digest(data))
+	// What export reads.
+	if err := kit.Write(keptPackage(r.state, id), data); err != nil {
+		return err
+	}
 	envelope := r.sign(m, records.Collected, "", promotion)
 	r.book.Receipt[id] = base64.StdEncoding.EncodeToString(envelope)
 	if r.high || kit.Faulty("no-outbox") {
