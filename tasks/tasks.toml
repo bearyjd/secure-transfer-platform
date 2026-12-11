@@ -38,7 +38,7 @@ id = "T-003"
 title = "Go module, pinned toolchain container, gate wiring and CI"
 role = "lead"
 depends = []
-paths = ["go.mod", "go.sum", "Makefile", ".github/", "deploy/dev/", "scripts/", "tools/"]
+paths = ["go.mod", "go.sum", "Makefile", ".github/", "deploy/dev/", "deploy/podman/Containerfile", "scripts/", "tools/"]
 acceptance = []
 done = "make verify runs format, vet, lint, vulnerability and test steps inside the pinned container."
 
