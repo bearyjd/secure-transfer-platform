@@ -35,9 +35,11 @@ show.
 A point marked **(provisional)** was chosen so that work could proceed. A
 person has not confirmed it. Each point of sections 1 to 4 so marked is listed
 in [requests/T-004.md](requests/T-004.md), except those of section 4.2 on the two
-flows and on `sent/` and `rejected/`; each of sections 5 to 9 in
-[requests/T-005.md](requests/T-005.md); and those two and each of section 10 in
-[requests/T-006.md](requests/T-006.md). Section 11 draws on all three. The
+flows and on `sent/` and `rejected/`, and that of section 2.3 on secrets in a
+program's output; each of sections 5 to 9 in
+[requests/T-005.md](requests/T-005.md); those two of section 4.2 and each of
+section 10 in [requests/T-006.md](requests/T-006.md); and the one of section 2.3
+in [requests/D-39.md](requests/D-39.md). Section 11 draws on all four. The
 program interface as a whole (directories, subcommands, flags, output lines,
 codes, file rules, the receiver's API, the bundle's form and SOURCE's policy
 file) is the lead's proposal until a person approves it (item 6 of the first,
@@ -154,8 +156,38 @@ order a section lists them, and the first that fails gives the code. A test
 asserts that exact code.
 
 **Standard error** is free text for people. Tests judge nothing in it except a
-race report. A program writes no package contents, provenance or private key to
-it.
+race report and, for the programs named below, a secret. A program writes no
+package contents, provenance or private key to it.
+
+**Secrets in what a program writes** **(provisional**, D-39;
+[requests/D-39.md](requests/D-39.md)**)**. The `Test_AT_NN` functions of SOURCE,
+the gateway, the receiver, promotion and CONTROL (sections 6 to 10) fail a run of
+that program whose standard output or standard error holds one of these:
+
+- a private key the program was given in a file: the secret value in it (the
+  seed, or the private scalar of a PKCS#8 key), or the file's own text;
+- a content SOURCE is given;
+- a provenance text the test made at random;
+- a package the test made, encrypted as it is.
+
+This holds for every such run, whatever its outcome: one the test kills and a
+service included.
+
+Nothing else is searched for: not another fixed text (one that is not random),
+a fixed provenance text included, and not a body that is no package the test
+made. The judge also need not search for a value so short that output which
+leaks nothing could hold it by chance.
+
+The judge looks for the bytes as they are, in hexadecimal and in base64, and may
+look for more written forms. Neither list is the limit of the rule: a program
+has no claim on a form that is not looked for.
+
+The above judges the whole of each. **How much of a key is enough to fail is
+open** and needs a person (D-39). This file fixes no measure of a part, of a key
+or of anything else in the list.
+
+The tests of the authorization check and CDS adapter check programs (sections 3
+and 4) do not search for secrets.
 
 A refusal changes no file except as its section says.
 
@@ -1393,8 +1425,8 @@ runs it.
 names a file or directory of the state or the inbox in a message shows the name
 quoted, with every byte that is not printable ASCII escaped, so that no control
 byte of a name reaches a terminal, and a fault is one line. Section 2.3 makes
-standard error free text and the judge reads none of it, so this rule is
-checked by the task's own tests and by review.
+standard error free text, and the judge does not judge how a name is written in
+it, so this rule is checked by the task's own tests and by review.
 
 ### 9.1 `issue`
 
@@ -2184,6 +2216,12 @@ transfers.
 
 - Programs under test run as the same user as the judge. This is not a
   sandbox, and how the gate learns a test's result is open (D-32).
+- That a run passes the search of section 2.3 for secrets does not show that it
+  wrote none. A form the judge does not look for is not found, such as a value
+  compressed, encrypted or hashed, and neither need one be that a program cuts
+  in two between its two streams. A secret the test did not register is not
+  searched for, and the check programs of sections 3 and 4 are not searched at
+  all.
 - A send held back past the later run, fired by a timer, or made only in
   service mode is not caught.
 - A `SIGKILL` is not a power failure. AT-17 does not show that anything was
