@@ -442,3 +442,14 @@ depends = []
 paths = ["renovate.json", "go.mod", "go.sum"]
 acceptance = []
 done = "Renovate opens Go module updates titled 'T-250: ...'; a human merges each one only after its gate passes. Container images and GitHub Actions stay manual."
+
+# T-251 is the owner's choice of 2026-12-11, provisional: option (b) of the
+# T-250 request. T-250 cannot reach the calls that age 1.4.0 deprecates.
+[[task]]
+id = "T-251"
+title = "Take filippo.io/age 1.4.0 and keep the X25519 keys"
+role = "lead"
+depends = ["T-010", "T-012"]
+paths = ["go.mod", "go.sum", "internal/crypto/encrypt.go", "tests/acceptance/ageopen/"]
+acceptance = []
+done = "go.mod requires filippo.io/age v1.4.0; every call it deprecates carries //nolint:staticcheck with the reason; keys, wire format, golden vectors and test assertions are unchanged."
