@@ -1319,7 +1319,8 @@ class LaterActionsTests(unittest.TestCase):
         self.demo.source_container(arguments, "/spool", "data/aside")
         self.assertEqual(specs[0].mounts, (*usual, definition.Mount(
             "data/low-only/source-policy.json", "/config/source-policy.json", read_only=True)))
-        self.assertEqual([(m.target, m.source) for m in specs[1].mounts if m not in usual], [("/spool", "data/aside")])
+        self.assertEqual([(m.target, m.source) for m in specs[1].mounts if m not in usual],
+                         [("/spool", "data/aside")])
         with self.assertRaises(demo.Failed):
             self.demo.source_container(arguments, "/nowhere", "data/aside")
 
