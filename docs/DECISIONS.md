@@ -14,9 +14,9 @@ Agents never change a status. To propose a change, write
 | --- | --- | --- | --- |
 | D-01 | Final physical CDS architecture | Provisional | Software device (clapet) first; evaluate after the first milestone and the soak suite |
 | D-02 | Number of one-way paths | Decided | One device, two egress interfaces |
-| D-03 | Physical diode hardware | Open | None bought. The Garland tap is not ordered. |
-| D-04 | Intervening switches | Open | None needed for profiles A to C. Do not buy the TL-SG105E pair yet. |
-| D-05 | Network interface assignments and wire leg | Open | Needed only for profiles B and C; designed in clapet |
+| D-03 | Physical diode hardware | Provisional | Owner, 2026-12-11, provisional: buy none until the evaluation D-01 calls for. None bought; the Garland tap is not ordered. |
+| D-04 | Intervening switches | Provisional | Owner, 2026-12-11, provisional: none, and buy none before the D-01 evaluation. None is needed for profiles A to C; do not buy the TL-SG105E pair yet. |
+| D-05 | Network interface assignments and wire leg | Provisional | Owner, 2026-12-11, provisional: assign nothing yet. Needed only for profiles B and C; designed in clapet. |
 | D-06 | CDS integration contract | Decided | File spool, clapet contract version 1 |
 | D-07 | Source-data ingestion mechanism | Provisional | A watched local directory fed with synthetic files; removable media later |
 | D-08 | Maximum transfer size | Provisional | 64 MiB. The wire parser ceiling in the contract equals the confirmed D-08 value (ADR 0003) |
@@ -30,7 +30,7 @@ Agents never change a status. To propose a change, write
 | D-16 | LOW-to-HIGH encryption compatibility | Provisional | SOURCE encrypts promotable LOW packages to both recipient sets |
 | D-17 | Automatic promotion of all eligible LOW | Provisional | Automatic, with manual and selective modes available |
 | D-18 | CONTROL may view HIGH content | Provisional | No. Receipts and status only. |
-| D-19 | Key provisioning and rotation | Open | Development keys generated per run; production scheme not designed. Intended direction: hybrid post-quantum age recipients, subject to a person's cryptographic review |
+| D-19 | Key provisioning and rotation | Provisional | Owner, 2026-12-11, provisional: X25519 recipients for synthetic data now; hybrid post-quantum later, after a person's cryptographic review. The production scheme is not designed. Earlier position: Development keys generated per run; production scheme not designed. Intended direction: hybrid post-quantum age recipients, subject to a person's cryptographic review |
 | D-20 | Cloud provider and regulatory authorization | Open | DigitalOcean for testing with synthetic data only |
 | D-21 | Exact Brother printer model | Open | Verify hardware before printer integration |
 | D-22 | Display revision and mounting | Open | Measure before any enclosure work |
