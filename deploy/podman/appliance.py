@@ -4,7 +4,7 @@
     appliance.py build  --root DIR [--module-cache DIR] [--demo]
     appliance.py init   --root DIR --name NAME [--max-package-size BYTES]
     appliance.py run    --root DIR SERVICE
-    appliance.py control --root DIR issue|label|status|import [flags]
+    appliance.py control --root DIR issue|label|status|import|retire [flags]
     appliance.py source  --root DIR send|retry|status [flags]
     appliance.py networks --root DIR create|remove
     appliance.py render-systemd --root DIR --out DIR
@@ -47,7 +47,8 @@ DEFAULT_LIMIT = 1048576
 # clapet's flow policy (clapet/policy/example.toml) takes no more than this.
 CLAPET_LIMIT = 67108864
 
-# The memory of `control import` (provisional, docs/requests/T-120.md).
+# The memory of `control import` and `control retire` (provisional,
+# docs/requests/T-120.md).
 IMPORT_MEMORY = "1g"
 
 IMAGES = ("control", "source", "gateway", "receiver", "promotion", "transferctl", "clapet")
@@ -77,6 +78,9 @@ DATA = (
     # Where sync writes the receipts it fetches, which import takes into the
     # state after verifying them (docs/requests/F1.md).
     "control-inbox",
+    # Where a person's `control retire` moves the entries of the inbox that
+    # import took (docs/ACCEPTANCE.md section 9.6). No service is given it.
+    "control-archive",
     "control-exchange",
     "source-state", "source-inbox", "ingest",
 )
@@ -87,7 +91,7 @@ DATA = (
 # and no other. CONTROL and SOURCE have a role for each set of files their
 # commands read, so that signing seeds and TLS keys go only where they are used.
 CONFIG = {
-    # label, status and import.
+    # label, status, import and retire.
     "control": {
         "appliance": "deployment/control-01.appliance",
     },
@@ -290,11 +294,12 @@ def operator(program, arguments):
     command, rest = arguments[0], tuple(arguments[1:])
     own = ("--appliance", "/config/appliance", "--state")
     if program == "control":
-        if command not in ("issue", "label", "status", "import"):
-            raise Refused("control takes issue, label, status or import; sync is `run control-sync`")
+        if command not in ("issue", "label", "status", "import", "retire"):
+            raise Refused("control takes issue, label, status, import or retire; sync is `run control-sync`")
         fixed = (*own, "/state")
         role = "control"
-        # Only issue and import write the state. label and status read it.
+        # Only issue and import write the state. label, status and retire read
+        # it.
         mounts = [Mount("data/control-state", "/state", read_only=command not in ("issue", "import"))]
         if command == "issue":
             role = "control-issue"
@@ -305,9 +310,16 @@ def operator(program, arguments):
             # What sync wrote, which import reads and never changes.
             fixed += ("--inbox", "/inbox")
             mounts.append(Mount("data/control-inbox", "/inbox", read_only=True))
-        # What import reads is written by the networked container, so it has a
-        # last bound on its memory, whatever the program does with a file.
-        memory = IMPORT_MEMORY if command == "import" else ""
+        if command == "retire":
+            # retire moves out of the inbox what import took, into the archive,
+            # which no other container is given. It has no network, like every
+            # command here, and no service runs it.
+            fixed += ("--inbox", "/inbox", "--archive", "/archive")
+            mounts += [Mount("data/control-inbox", "/inbox"), Mount("data/control-archive", "/archive")]
+        # What import and retire read is written by the networked container, so
+        # each has a last bound on its memory, whatever the program does with a
+        # file.
+        memory = IMPORT_MEMORY if command in ("import", "retire") else ""
         return Spec("control", (command, *fixed, *rest), (config_mount(role), *mounts), memory=memory)
     if program == "source":
         if command not in ("send", "retry", "status"):
