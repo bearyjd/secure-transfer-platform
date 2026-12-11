@@ -90,13 +90,13 @@ DEV_SRC     := -v "$(CURDIR):/src:ro,z" -w /src -e STP_DEV_INPUTS=$(DEV_INPUTS)
 DEV_SCRATCH := --tmpfs /cache:rw,exec,mode=1777
 # Checks: no network, no module proxy, no toolchain download, and the module
 # cache read-only too.
-DEV_CHECK := $(ENGINE) run --rm --network=none $(DEV_USER) $(DEV_SRC) \
+DEV_CHECK := $(ENGINE) run --init --rm --network=none $(DEV_USER) $(DEV_SRC) \
 	-v "$(DEV_CACHE)/mod:/go/pkg/mod:ro,z" $(DEV_SCRATCH) \
 	-e GOPROXY=off -e GOTOOLCHAIN=local
 DEV_RUN := $(DEV_ID) $(DEV_CHECK) "$$id"
 # Module download only: network on, everything checked against go.sum. No
 # code from the change runs here.
-DEV_FETCH := $(DEV_ID) $(ENGINE) run --rm $(DEV_USER) $(DEV_SRC) \
+DEV_FETCH := $(DEV_ID) $(ENGINE) run --init --rm $(DEV_USER) $(DEV_SRC) \
 	-v "$(DEV_CACHE)/mod:/go/pkg/mod:z" $(DEV_SCRATCH) "$$id"
 
 DEV_BUILD := $(ENGINE) build --build-arg STP_DEV_INPUTS=$(DEV_INPUTS) \
@@ -154,7 +154,7 @@ verify-red: dev-deps
 	head=$$(git rev-parse --verify 'HEAD^{commit}') || exit 1; \
 	$(DEV_ID) \
 	python3 -I scripts/export-tree.py "fork=$$fork" | \
-		$(ENGINE) run --rm -i $(DEV_USER) -v "$(DEV_CACHE)/mod:/go/pkg/mod:z" $(DEV_SCRATCH) "$$id" \
+		$(ENGINE) run --init --rm -i $(DEV_USER) -v "$(DEV_CACHE)/mod:/go/pkg/mod:z" $(DEV_SCRATCH) "$$id" \
 		bash -euc 'mkdir /cache/red; tar -x -C /cache/red -f -; test -f /cache/red/complete; cd /cache/red/fork; if [ -s go.sum ]; then go mod download -x; fi' || \
 		{ echo "verify-red: cannot download base's modules"; exit 1; }; \
 	failed=0; \
@@ -190,7 +190,7 @@ UNIT_PREPARE = id=$$(bash scripts/dev-image-id.sh check '$(ENGINE)' '$(DEV_IID)'
 	cache="$(DEV_CACHE)/unit/$$key"; mkdir -p "$$cache" || exit 1
 # The request, and for next-unit the tree, come in on standard input and are
 # held on the container's own tmpfs: no other file is written on the host.
-UNIT_RUN = $(ENGINE) run --rm -i --network=none $(DEV_USER) $(DEV_SRC) \
+UNIT_RUN = $(ENGINE) run --init --rm -i --network=none $(DEV_USER) $(DEV_SRC) \
 	-v "$(DEV_CACHE)/mod:/go/pkg/mod:ro,z" -v "$$cache:/cache:z" --tmpfs /judge:rw,exec,mode=1777 \
 	-e GOPROXY=off -e GOTOOLCHAIN=local
 
@@ -240,7 +240,7 @@ dev-deps: dev-image
 	@if [ -s go.sum ]; then $(DEV_FETCH) go mod download -x; fi
 
 dev-shell: dev-deps
-	$(DEV_ID) $(ENGINE) run --rm -it --network=none $(DEV_USER) \
+	$(DEV_ID) $(ENGINE) run --init --rm -it --network=none $(DEV_USER) \
 		-v "$(CURDIR):/src:z" -w /src -e STP_DEV_INPUTS=$(DEV_INPUTS) \
 		-v "$(DEV_CACHE)/mod:/go/pkg/mod:z" -v "$(DEV_CACHE)/build:/cache:z" \
 		-e GOPROXY=off -e GOTOOLCHAIN=local "$$id" bash
@@ -339,7 +339,9 @@ verify-acceptance: in-image
 	python3 -I scripts/check-acceptance.py "$$events" $(IDS)
 
 # Run the tests of the given packages many times. A test that fails once in
-# REPEAT runs is a failing test. Test_AT_NN in tests/acceptance are left to
+# REPEAT runs is a failing test. Each package gets 10 minutes a pass, as in
+# verify-acceptance; the limit is a ceiling, so a test that hangs still fails.
+# Test_AT_NN in tests/acceptance are left to
 # verify-acceptance, which repeats the required ids. The other tests there,
 # the self-tests, get verify-acceptance's limit, 10 minutes a pass, and must
 # also finish within REPEAT times SELFTEST_PASS_SECONDS. If any given package
@@ -350,7 +352,7 @@ verify-repeat: in-image
 	@if [ -z "$(PKGS)" ]; then echo "verify-repeat: nothing to repeat"; exit 0; fi; \
 	acc=; rest=; \
 	for d in $(PKGS); do case "$$d" in ./tests/acceptance|./tests/acceptance/*) acc="$$acc $$d";; *) rest="$$rest $$d";; esac; done; \
-	if [ -n "$$rest" ]; then go test -race -count=$(REPEAT) $$rest || exit 1; fi; \
+	if [ -n "$$rest" ]; then go test -race -count=$(REPEAT) -timeout "$$((10 * $(REPEAT)))m" $$rest || exit 1; fi; \
 	if [ -z "$$acc" ]; then exit 0; fi; \
 	acc="./tests/acceptance/... $$acc"; \
 	go test -race -count=1 -run '^$$' $$acc || exit 1; \

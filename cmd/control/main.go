@@ -11,6 +11,7 @@
 //	              --server-cert <file> --client-cert <file> --client-key <file>
 //	control status --appliance <file> --state <dir>
 //	control import --appliance <file> --state <dir> --inbox <dir>
+//	control retire --appliance <file> --state <dir> --inbox <dir> --archive <dir>
 //
 // issue makes a new authorization, signs it, records it under the state
 // directory and writes the signed record to --out. label draws the label of an
@@ -33,6 +34,13 @@
 // that status and issue use, after checking each as sync does (section 9.4). It
 // reads no key that signs, opens no connection, and writes nothing to the
 // inbox. It is provisional (docs/requests/F1.md).
+//
+// retire is the offline command a person runs to move the batches that import
+// has taken out of an inbox into an archive directory, and to print how many
+// (section 9.6). It records nothing and judges no receipt: a batch goes only
+// where the state holds every receipt of it already. No other command runs it,
+// and sync removes nothing. It is provisional (docs/requests/T-005.md, item
+// 24).
 //
 // Exit status 0 is done and 3 is refused, each with one JSON line on standard
 // output; a sync that refused some receipts has recorded the others and exits
@@ -76,7 +84,8 @@ const (
   control sync  --appliance <file> --state <dir> --high-drop <url> --server-ca <file>
                 --server-cert <file> --client-cert <file> --client-key <file>
   control status --appliance <file> --state <dir>
-  control import --appliance <file> --state <dir> --inbox <dir>`
+  control import --appliance <file> --state <dir> --inbox <dir>
+  control retire --appliance <file> --state <dir> --inbox <dir> --archive <dir>`
 )
 
 // environment is what a run takes from its surroundings.
@@ -216,6 +225,12 @@ func command(args []string, env environment) (any, error) {
 			return nil, err
 		}
 		return importReceipts(a, env)
+	case "retire":
+		a, err := parseRetire(args[1:])
+		if err != nil {
+			return nil, err
+		}
+		return retire(a)
 	}
 	return nil, badUsage("an unknown subcommand")
 }
