@@ -215,3 +215,24 @@ name = "HIGH-DROP given a bundle that fails P1 to P9 or has no HIGH recipient"
 expect = "Rejected, no HIGH receipt"
 level = "L3"
 task = "T-080"
+
+[[test]]
+id = "AT-31"
+name = "Offline export of a collected package"
+expect = "The collected bytes and their receipt; nothing else exported"
+level = "L3"
+task = "T-152"
+
+[[test]]
+id = "AT-32"
+name = "Collected package opened"
+expect = "The content SOURCE sealed"
+level = "L3"
+task = "T-153"
+
+[[test]]
+id = "AT-33"
+name = "Opener given an export that checks refuse, or the wrong key"
+expect = "Rejected, no content written"
+level = "L3"
+task = "T-153"
