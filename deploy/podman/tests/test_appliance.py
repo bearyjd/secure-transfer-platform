@@ -58,6 +58,12 @@ OPERATORS = {
     "control status": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE_READ}),
     "control import": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE,
                                        "/inbox": ("data/control-inbox", False)}),
+    # The command a person runs to move what import took out of the inbox
+    # (docs/ACCEPTANCE.md section 9.6): it reads the state and writes the inbox
+    # and the archive.
+    "control retire": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE_READ,
+                                       "/inbox": ("data/control-inbox", True),
+                                       "/archive": ("data/control-archive", True)}),
     "source send": ("source", "", {"/config": ("config/source-send", False), **SOURCE_DATA, **INBOX,
                                    "/ingest": ("data/ingest", False)}),
     "source retry": ("source", "", {"/config": ("config/source-retry", False), **SOURCE_DATA, **INBOX}),
@@ -107,6 +113,7 @@ SEEN = {
     "control label": {"appliance": CONTROL_RECORD},
     "control status": {"appliance": CONTROL_RECORD},
     "control import": {"appliance": CONTROL_RECORD},
+    "control retire": {"appliance": CONTROL_RECORD},
     "source send": {"appliance": SOURCE_RECORD, "signing.seed": SOURCE_SEED, "source-policy.json": SOURCE_POLICY},
     "source retry": {"appliance": SOURCE_RECORD, "source-policy.json": SOURCE_POLICY},
     "source status": {"appliance": SOURCE_RECORD},
@@ -262,6 +269,9 @@ class ContainerTests(unittest.TestCase):
         imported = definition.operator("control", ["import"]).args
         self.assertEqual(imported, ("import", "--appliance", "/config/appliance", "--state", "/state",
                                     "--inbox", "/inbox"))
+        retired = definition.operator("control", ["retire"]).args
+        self.assertEqual(retired, ("retire", "--appliance", "/config/appliance", "--state", "/state",
+                                   "--inbox", "/inbox", "--archive", "/archive"))
         for program, arguments in (("control", []), ("control", ["sync"]), ("control", ["--state"]),
                                    ("source", ["serve"]), ("source", []), ("transferctl", ["dev"]),
                                    ("gateway", ["run-once"])):
@@ -319,13 +329,41 @@ class SeparationTests(unittest.TestCase):
                 with self.subTest(name):
                     self.assertFalse([s for s in writable(spec).values() if in_state(s)])
 
-    def test_only_sync_writes_the_inbox(self):
+    def test_only_sync_and_retire_write_the_inbox(self):
+        """sync puts entries in. retire, which a person runs with no network,
+        takes out those that import took (owner answer 36)."""
         for name, spec in self.containers():
             mounts = [m for m in spec.mounts if m.source == "data/control-inbox"]
             with self.subTest(name):
                 self.assertEqual(
                     [m.read_only for m in mounts],
-                    {"control-sync": [False], "control import": [True]}.get(name, []))
+                    {"control-sync": [False], "control import": [True], "control retire": [False]}.get(name, []))
+
+    def test_retire_is_given_no_signing_key_no_network_and_a_state_it_cannot_write(self):
+        spec = definition.operator("control", ["retire"])
+        self.assertEqual(spec.network, "")
+        self.assertNotIn("--signing-key", spec.args)
+        self.assertEqual({m.source: m.read_only for m in spec.mounts},
+                         {"config/control": True, "data/control-state": True,
+                          "data/control-inbox": False, "data/control-archive": False})
+
+    def test_only_retire_is_given_the_archive(self):
+        """The networked container never sees what was retired, and no service
+        runs retire."""
+        for name, spec in self.containers():
+            with self.subTest(name):
+                given = [m for m in spec.mounts if m.source.startswith("data/control-archive")]
+                self.assertEqual(bool(given), name == "control retire")
+        for name in definition.SERVICES:
+            self.assertNotIn("retire", definition.service(self.appliance, name).args)
+
+    def test_retire_is_given_the_memory_limit_of_import(self):
+        """It reads the same entries, which the networked container wrote."""
+        spec = definition.operator("control", ["retire"])
+        argv = definition.podman_argv(self.appliance, spec, "control retire")
+        self.assertIn("--memory=1g", argv)
+        self.assertIn("--memory-swap=1g", argv)
+        self.assertLess(argv.index("--memory=1g"), argv.index(IMAGE_IDS[spec.image]))
 
     def test_import_is_given_no_signing_key_and_no_network(self):
         spec = definition.operator("control", ["import"])
@@ -348,7 +386,7 @@ class SeparationTests(unittest.TestCase):
 
     def test_a_container_with_no_memory_limit_is_given_none_by_accident(self):
         for name, spec in self.containers():
-            if name == "control import":
+            if name in ("control import", "control retire"):
                 continue
             with self.subTest(name):
                 argv = definition.podman_argv(self.appliance, spec, name)
@@ -369,7 +407,7 @@ class SeparationTests(unittest.TestCase):
                         self.assertIn(place.removeprefix("data/"), definition.DATA)
 
     def test_init_makes_the_directories_of_the_split(self):
-        for name in ("control-inbox", "control-state/issued", "control-state/receipts"):
+        for name in ("control-inbox", "control-archive", "control-state/issued", "control-state/receipts"):
             self.assertIn(name, definition.DATA)
         # A directory comes after the one it is in.
         for name in definition.DATA:
@@ -1182,11 +1220,12 @@ class DemonstrationTests(unittest.TestCase):
 
 
 class InboxDocumentationTests(unittest.TestCase):
-    """Nothing in the appliance empties CONTROL's inbox, and `control import`
-    reads at most 256 entries of it (docs/ACCEPTANCE.md section 9.4, INBOX_LIMIT).
-    Past that, later receipts are refused and their transfers stay
-    AWAITING_RECEIPT, so the README and the request must tell a person to empty
-    the inbox, when, and how (docs/requests/T-120.md section 8)."""
+    """`control import` reads at most 256 entries of CONTROL's inbox
+    (docs/ACCEPTANCE.md section 9.4, INBOX_LIMIT). Past that, later receipts are
+    refused and their transfers stay AWAITING_RECEIPT. `control retire` moves
+    out what import took (section 9.6), and only when a person runs it, so the
+    README and the request must say when and how, and what it leaves behind
+    (docs/requests/T-120.md section 8)."""
 
     ROOT = HERE.parents[2]
 
@@ -1197,19 +1236,40 @@ class InboxDocumentationTests(unittest.TestCase):
     def test_the_limit_and_the_emptying_are_written_down(self):
         for name, text in self.texts().items():
             with self.subTest(name):
-                for what in ("INBOX_LIMIT", "256", "AWAITING_RECEIPT", "control import", "control-sync"):
+                for what in ("INBOX_LIMIT", "256", "AWAITING_RECEIPT", "control import", "control-sync",
+                             "control retire", "control-archive"):
                     self.assertIn(what, text)
                 self.assertRegex(text, r"(?i)empt(y|ied|ying) the inbox")
                 self.assertRegex(text, r"(?i)\b200\b")
 
-    def test_the_readme_shows_the_steps_and_what_it_does_not_do(self):
+    def test_the_readme_shows_the_steps_and_what_they_do_not_do(self):
         text = self.texts()["deploy/podman/README.md"]
-        self.assertIn("mv $ROOT/data/control-inbox/*", text)
+        self.assertIn("$A control --root $ROOT retire", text)
         self.assertIn("never the directory", text)
-        self.assertRegex(text, r"(?i)nothing in this appliance does anything about that")
+        for what in ("NOT_IMPORTED", "ARCHIVE_CONFLICT", "mkdir -m 700 $ROOT/data/control-archive"):
+            self.assertIn(what, text)
+        # No unit runs it, what import refuses stays, and nothing prunes the archive.
+        self.assertRegex(text, r"(?i)no unit\s+(runs|starts)\s+(it|`?control retire`?)")
+        self.assertRegex(text, r"(?i)a person\s+(must\s+)?removes?")
+        self.assertRegex(text, r"(?i)nothing\s+(here\s+)?(prunes|bounds)")
+        # The steps by hand that the command replaces are gone.
+        self.assertNotIn("mv $ROOT/data/control-inbox/*", text)
 
-    def test_the_request_leaves_a_command_to_a_person(self):
+    def test_the_readme_has_a_person_mark_the_inbox_and_the_archive(self):
+        """retire removes from and writes to marked directories alone
+        (docs/ACCEPTANCE.md section 9.6). The ledger of the state is never
+        marked."""
+        text = self.texts()["deploy/podman/README.md"]
+        for step in ("mkdir -m 700 $ROOT/data/control-archive",
+                     "touch $ROOT/data/control-inbox/.retire-inbox",
+                     "touch $ROOT/data/control-archive/.retire-archive"):
+            self.assertIn(step, text)
+        self.assertNotRegex(text, r"control-state\S*/\.retire")
+        self.assertRegex(text, r"(?i)never\s+mark\s+anything\s+under\s+`data/control-state`")
+
+    def test_the_request_records_the_command_and_what_is_left_to_a_person(self):
         text = self.texts()["docs/requests/T-120.md"]
+        self.assertRegex(text, r"(?i)owner answer 36")
         self.assertRegex(text, r"(?i)a person must decide")
 
 
