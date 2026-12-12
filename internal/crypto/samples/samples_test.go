@@ -42,10 +42,10 @@ func TestCiphersRefuseEachOthersFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := h.Open(xct, hid); out != nil || !(errors.Is(err, samples.ErrDecrypt) || errors.Is(err, samples.ErrRecipient)) {
+	if out, err := h.Open(xct, hid); out != nil || (!errors.Is(err, samples.ErrDecrypt) && !errors.Is(err, samples.ErrRecipient)) {
 		t.Errorf("hybrid opened an X25519 file: %v", err)
 	}
-	if out, err := x.Open(hct, xid); out != nil || !(errors.Is(err, samples.ErrDecrypt) || errors.Is(err, samples.ErrRecipient)) {
+	if out, err := x.Open(hct, xid); out != nil || (!errors.Is(err, samples.ErrDecrypt) && !errors.Is(err, samples.ErrRecipient)) {
 		t.Errorf("X25519 opened a hybrid file: %v", err)
 	}
 }
@@ -100,7 +100,7 @@ func (i toyIdentity) Module() string { return i.name }
 func (i toyIdentity) Recipient() samples.Recipient {
 	return samples.Recipient{Module: i.name, Text: i.Identity.Recipient().Text}
 }
-func (toyIdentity) Format(f fmt.State, _ rune) { fmt.Fprint(f, "Identity(private)") }
+func (toyIdentity) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, "Identity(private)") }
 
 // roundTrip is a caller: it knows a module's name and a policy, no module type.
 func roundTrip(r *samples.Registry, name string, policy samples.Policy) error {
@@ -118,7 +118,7 @@ func roundTrip(r *samples.Registry, name string, policy samples.Policy) error {
 	}
 	out, err := c.Open(ct, id)
 	if err != nil || !bytes.Equal(out, []byte("synthetic")) {
-		return fmt.Errorf("round trip: %v", err)
+		return fmt.Errorf("round trip: %w", err)
 	}
 	return nil
 }
