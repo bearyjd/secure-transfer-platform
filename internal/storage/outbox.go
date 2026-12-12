@@ -14,8 +14,6 @@ import (
 // The names of the outbox (docs/ACCEPTANCE.md section 7.6).
 const (
 	entrySuffix = ".promote"
-	entryPkg    = "package.pkg"
-	entryRcpt   = "receipt.cose"
 	// outboxTemp begins the temporary names of an entry being made. Only names
 	// that begin so are ever removed.
 	outboxTemp = ".stp-receiver-"
@@ -68,32 +66,10 @@ func (o *Outbox) Put(id string, pkg, receipt []byte) error {
 	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("storage: outbox entry: %w", err)
 	}
-	if err := o.make(final, pkg, receipt); err != nil {
+	if err := makeEntry(o.dir, outboxTemp, final, pkg, receipt); err != nil {
 		return fmt.Errorf("storage: outbox entry: %w", err)
 	}
 	return nil
-}
-
-func (o *Outbox) make(final string, pkg, receipt []byte) (err error) {
-	temp, err := os.MkdirTemp(o.dir, outboxTemp+"*")
-	if err != nil {
-		return err
-	}
-	// After the rename there is nothing under this name.
-	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
-	if err := writeSynced(filepath.Join(temp, entryPkg), pkg); err != nil {
-		return err
-	}
-	if err := writeSynced(filepath.Join(temp, entryRcpt), receipt); err != nil {
-		return err
-	}
-	if err := syncDir(temp); err != nil {
-		return err
-	}
-	if err := os.Rename(temp, final); err != nil {
-		return err
-	}
-	return syncDir(o.dir)
 }
 
 func checkEntry(dir string, pkg, receipt []byte) error {

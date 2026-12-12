@@ -3,6 +3,7 @@ package ageopen
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"filippo.io/age"
@@ -32,6 +33,23 @@ func TestBech32AgreesWithAge(t *testing.T) {
 		if len(bech32("age", key.Public)) != len(identity.Recipient().String()) {
 			t.Fatalf("a recipient of another length than age writes")
 		}
+	}
+}
+
+// The text form of a private key is the one section 13.5 names, and age reads
+// it back as the same key.
+func TestIdentityText(t *testing.T) {
+	key := NewKey(t)
+	text := key.Identity()
+	identity, err := age.ParseX25519Identity(text)
+	if err != nil || len(text) != 74 || !strings.HasPrefix(text, "AGE-SECRET-KEY-1") {
+		t.Fatalf("%d bytes, %v", len(text), err)
+	}
+	if got, want := identity.Recipient().String(), bech32("age", key.Public); got != want {
+		t.Fatalf("another key: %s, not %s", got, want)
+	}
+	if none := (Key{}).Identity(); none != "" {
+		t.Fatal("a key without a private half has a text form")
 	}
 }
 

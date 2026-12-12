@@ -26,6 +26,8 @@ It covers the common rules and these programs:
 | Promotion | `./cmd/promotion` | T-090 | AT-19 | 8 |
 | CONTROL | `./cmd/control` | T-060, T-100 | AT-18, AT-25 | 9 |
 | SOURCE | `./cmd/source` | T-050 | AT-06 to AT-08, AT-10, AT-22, AT-26 | 10 |
+| Export (a command of the receiver) | `./cmd/receiver` | T-152 | AT-31 | 12 |
+| Opener | `./cmd/opener` | T-153 | AT-32, AT-33 | 13 |
 
 Section 5 holds what the gateway, the receiver, promotion and CONTROL share:
 the network and the test mTLS. The L4 ids AT-20 and AT-21 need a cloud run, and
@@ -37,7 +39,9 @@ person has not confirmed it. Each point of sections 1 to 4 so marked is listed
 in [requests/T-004.md](requests/T-004.md), except those of section 4.2 on the two
 flows and on `sent/` and `rejected/`; each of sections 5 to 9 in
 [requests/T-005.md](requests/T-005.md); and those two and each of section 10 in
-[requests/T-006.md](requests/T-006.md). Section 11 draws on all three. The
+[requests/T-006.md](requests/T-006.md); each of sections 12 and 13, which are
+provisional as a whole, in [requests/T-150.md](requests/T-150.md). Section 11
+draws on them. The
 program interface as a whole (directories, subcommands, flags, output lines,
 codes, file rules, the receiver's API, the bundle's form and SOURCE's policy
 file) is the lead's proposal until a person approves it (item 6 of the first,
@@ -109,8 +113,8 @@ section says otherwise.
   A program takes no configuration from environment variables.
 - **Deadline.** A run-once invocation that has not exited after 60 seconds
   fails the test, and the judge kills its process group.
-- **Network.** The programs of sections 3, 4 and 10 open no connection and
-  listen nowhere. A program that needs the network is given loopback addresses
+- **Network.** The programs of sections 3, 4, 10, 12 and 13 open no connection
+  and listen nowhere. A program that needs the network is given loopback addresses
   only (section 5).
 - **Files.** A program writes nothing outside the paths it is given and
   `TMPDIR`.
@@ -1059,7 +1063,9 @@ id not in its 36-character form (section 4: lowercase), and `OPTIONS *` (which G
 itself unless told not to). Nothing is stored, changed or disclosed, and nothing
 is redirected. For `HEAD`, only the status is judged. **No identity here can
 read a package.** Package retrieval, the event stream and a health endpoint are
-not part of this interface.
+not part of this interface. A person on the drop's host takes a collected
+package out with the offline command of section 12, which adds nothing to what
+this server answers **(provisional**, requests/T-150.md**)**.
 
 ### 7.4 `POST /v1/ingest/direct`
 
@@ -2336,4 +2342,249 @@ transfers.
   - A fault, such as an authorization file that cannot be read (no test expects
     one); `status` of a `production` appliance; and `--crash-at` with a point
     never reached or with another value.
+- Export: the layout under `--state` is not part of the interface, so no row
+  damages it. `RECEIPT_MISMATCH`, a missing or changed stored package, a
+  receipt that does not verify among good ones and two `COLLECTED` receipts of
+  one id are for the task's own tests. Nothing shows that an export leaves any
+  record of itself, or who ran it.
+- Opener: a test under `tests/acceptance/` decrypts but does not encrypt
+  (section 1), so its ciphertexts are SOURCE's. No row has sealed contents
+  that are not a record 11, or whose content does not match its digest; those
+  are for the task's own tests. No row shows that plaintext is written
+  nowhere before the last check, what a killed run leaves, or that the key is
+  kept apart from every machine with a network.
+- A promoted package is opened on the word of HIGH-DROP's receipt. The LOW
+  receipt and the promotion record are not exported, so the chain of section
+  8a is not checked again.
 - No coverage or mutation score comes from these tests (D-28, D-29).
+
+## 12. Export
+
+**(Provisional** as a whole, requests/T-150.md.**)** A command of the receiver,
+task T-152, AT-31. A person with access to a drop's files takes one collected
+package and its receipt out of the receiver's state. It is offline: it opens no
+connection, listens nowhere, reads no signing key and no recipient key, and
+decrypts nothing. It adds nothing to the receiver's API, and no identity of
+section 7.3 can start it.
+
+**Who may export** is whoever may run the program with that appliance file and
+read that state. The program asks for no credential. Keeping others out is the
+host's accounts and file permissions, which no test judges.
+
+```
+receiver export --appliance <file> --state <dir> --transfer <id> --out <new dir>
+```
+
+| Flag | Content |
+| --- | --- |
+| `--appliance` | The drop's record 10, `role` `HIGH-DROP` or `LOW-DROP` |
+| `--state` | The receiver's `--state` (section 7). Export only reads it and writes nothing under it, so it may be given read-only |
+| `--transfer` | The transfer id, in its 36-character lowercase form |
+| `--out` | A directory to be made. It names nothing when the run starts |
+
+Export takes no `--now`: nothing in it depends on the time. It may run while
+`receiver serve` holds the same state, and neither waits for the other. It sees a
+transfer as collected only once that transfer's `COLLECTED` receipt is there
+whole (section 7.4).
+
+### 12.1 Checks, in order
+
+| Step | Check | Code |
+| --- | --- | --- |
+| 1 | The appliance file can be read, passes section 5.4 for these roles, and `internal/crypto` accepts its own receipt keys of the drop's purpose and its `manifest-signing` entries of `trusted` | `CONFIG_INVALID` |
+| 2 | The `environment` is not `production` | `PRODUCTION_REFUSED` |
+| 3 | `--transfer` is a UUIDv7 in its 36-character lowercase form | `BAD_TRANSFER_ID` |
+| 4 | `--state` is an existing directory that is not a link | `STATE_UNAVAILABLE` |
+| 5 | `--out` names nothing: no file, directory or link | `OUTPUT_EXISTS` |
+| 6 | The directory that is to hold `--out` exists, and neither `--out` nor `--state` is inside the other, links followed | `OUTPUT_UNAVAILABLE` |
+| 7 | Every receipt the state holds can be read and passes PROTOCOL.md's verification for record 7 with the drop's own receipt key (`receipt-signing-high` for HIGH-DROP, `receipt-signing-low` for LOW-DROP), and no transfer has two `COLLECTED` receipts | `STATE_UNAVAILABLE` |
+| 8 | There is a `COLLECTED` receipt for the transfer. A state that holds no receipt, a `DUPLICATE` or a `QUARANTINED` one alone does not do | `NOT_COLLECTED` |
+| 9 | The collected package is there, a regular file of at most the parser ceiling | `STATE_UNAVAILABLE` |
+| 10 | It passes PROTOCOL.md's verification for record 4, with the `manifest-signing` entries of `trusted` | the code of the first contract step that fails |
+| 11 | The receipt is of that package: `transfer_id`, `original_route`, `authorization_digest`, `manifest_digest` and `ciphertext_digest` are the manifest's | `RECEIPT_MISMATCH` |
+
+A package held apart (section 7.4, a quarantine) is never exported. A record of
+the other drop, or of another receiver, fails step 7 once the state holds a
+receipt.
+
+### 12.2 What is written
+
+`--out` holds exactly two regular files, in the form of an outbox entry (section
+7.6):
+
+| File | Content |
+| --- | --- |
+| `package.pkg` | The collected package, byte for byte |
+| `receipt.cose` | Its `COLLECTED` receipt, the whole envelope |
+
+The bytes written are the very bytes that were checked. The directory has mode
+0700 and the files 0600. It appears complete, by one rename from a name beside
+`--out` that starts with `.`. A run that is refused makes nothing. An export is
+the ciphertext and a signed record: nothing in it is plaintext.
+
+Exit status 0, exactly the members `transfer_id`, `route` (the receipt's
+`original_route`), `collection`, `ingest` and `package_digest`.
+
+Export records no audit event: record 9 has no event for it, and export writes
+nothing under the state.
+
+### 12.3 Carrying an export
+
+How an export gets from the drop to where it is opened is not part of this
+interface. A person carries it. No program sends it, and no program of this file
+takes it back in.
+
+### 12.4 What the id looks like
+
+AT-31 runs the receiver of section 7, hands it packages as sections 7.4 and 7.7
+say, and exports from its state.
+
+| Case | Expected |
+| --- | --- |
+| At each drop, a collected package, exported while the receiver serves and again after it has stopped | status 0; `package.pkg` is the bytes sent and `receipt.cose` the `COLLECTED` receipt the receiver serves for the id; the state's receipts are served as before |
+| The same package sent twice, then exported | the `COLLECTED` receipt, not the `DUPLICATE` one |
+| A second package with other bytes under a collected id, then exported | the first package and its receipt |
+| At HIGH-DROP, a promoted package | `route` `LOW`, `collection` `HIGH`, `ingest` `PROMOTED` |
+| An id never sent; an id whose only package was quarantined | `NOT_COLLECTED` |
+| A transfer id in capitals | `BAD_TRANSFER_ID` |
+| The other drop's record with this state | `STATE_UNAVAILABLE` |
+| A drop record that trusts another `manifest-signing` key | `UNTRUSTED_KEY` |
+| CONTROL's record as `--appliance` | `CONFIG_INVALID` |
+| `--out` that is a directory, empty or not, a file or a link | `OUTPUT_EXISTS`; it is as before |
+| `--out` in a directory that does not exist, and inside `--state` | `OUTPUT_UNAVAILABLE` |
+| `--state` that is not a directory | `STATE_UNAVAILABLE` |
+
+After every refusal nothing is at `--out` or beside it (except what was there),
+and the same command with the fault removed exports.
+
+## 13. Opener
+
+**(Provisional** as a whole, requests/T-150.md. Which keys it trusts and how it
+holds the recipient key are cryptographic choices whose code needs a person's
+review.**)** `./cmd/opener`, task T-153, AT-32 and AT-33. It takes one export
+(section 12), verifies who made everything in it, decrypts it with a recipient
+key and writes the content. It is offline: it opens no connection and listens
+nowhere. **Nothing it prints or writes says that a transfer was delivered.**
+
+**Where it runs.** On a machine that holds the recipient key. The receiver,
+CONTROL and every other program of this file are never given that key, and the
+opener is not a step of any of them. A HIGH recipient key is not put where the
+Internet-facing HIGH-DROP service can read it (ARCHITECTURE.md, "Encryption").
+CONTROL does not run it and its operator is not given a HIGH key (D-18,
+provisional: CONTROL may not view HIGH content). The program cannot see where it
+runs: this is the deployment's to hold, and no test of this section judges it.
+
+```
+opener run-once --drop-appliance <file> --control-appliance <file> --identity <file>
+                --export <dir> --out <new dir>
+```
+
+| Flag | Content |
+| --- | --- |
+| `--drop-appliance` | The record 10 of the drop that signed the receipt, `role` `HIGH-DROP` or `LOW-DROP`. The receipt is verified with its **own** receipt key, the manifest with its `manifest-signing` entries of `trusted`; `max_package_size` is the limit |
+| `--control-appliance` | CONTROL's record 10, `role` `CONTROL`. The sealed authorization is verified with its **own** `authorization-signing` keys. It holds public keys only |
+| `--identity` | One recipient private key (section 13.5) |
+| `--export` | A directory in the form of section 12.2. Only read |
+| `--out` | A directory to be made. It names nothing when the run starts |
+
+There is no record 10 role for who opens a package (PROTOCOL.md section 10), and
+none is added: the two records are read as the lists of public keys they are.
+Whoever chooses these files chooses what is trusted. The opener takes no key
+from the export, and no `--now`: an authorization that has since expired still
+opens, because SOURCE released it while it was valid.
+
+### 13.1 Checks, in order
+
+| Step | Check | Code |
+| --- | --- | --- |
+| 1 | Both appliance files can be read, pass section 5.4 for their roles, and `internal/crypto` accepts the keys the table above names; the identity file is in its form (section 13.5) | `CONFIG_INVALID` |
+| 2 | Neither record's `environment` is `production` | `PRODUCTION_REFUSED` |
+| 3 | `--export` is an existing directory that is not a link and holds exactly `package.pkg` and `receipt.cose`, each a regular file and not a link | `EXPORT_INVALID` |
+| 4 | `--out` names nothing | `OUTPUT_EXISTS` |
+| 5 | The directory that is to hold `--out` exists, and neither `--out` nor `--export` is inside the other, links followed | `OUTPUT_UNAVAILABLE` |
+| 6 | `receipt.cose` passes PROTOCOL.md's verification for record 7 with the drop's own receipt key of its role's purpose and no other key | the contract's code |
+| 7 | The receipt's `outcome` is `COLLECTED` | `NOT_COLLECTED` |
+| 8 | `package.pkg` passes PROTOCOL.md's verification for record 4, manifest included | the contract's code |
+| 9 | The package is not over the drop record's `max_package_size` | `PACKAGE_OVER_LIMIT` |
+| 10 | The receipt is of that package, as section 12.1, step 11 | `RECEIPT_MISMATCH` |
+| 11 | The ciphertext decrypts with the identity, whole | `CANNOT_DECRYPT` |
+| 12 | The plaintext passes PROTOCOL.md's verification for record 11, its authorization verified with CONTROL's `authorization-signing` keys under CONTROL's `appliance_id` | the contract's code |
+| 13 | SHA-256 of the sealed authorization is the manifest's `authorization_digest`, and its `transfer_id` and `route` are the manifest's (PROTOCOL.md section 4a) | `AUTHORIZATION_MISMATCH` |
+
+There is no flag that skips a check. The bytes judged and decrypted are the
+bytes of one reading of each file.
+
+### 13.2 What is written
+
+Only after every check has passed does any plaintext reach a file. `--out` holds
+exactly two regular files:
+
+| File | Content |
+| --- | --- |
+| `content` | The sealed `content`, byte for byte: opaque, never executed, interpreted, unpacked or rendered |
+| `authorization.cose` | The sealed authorization envelope, byte for byte: the provenance of the content |
+
+The names are fixed; nothing from a record names a file. The directory has mode
+0700 and the files 0600. It appears complete, by one rename from a name beside
+`--out` that starts with `.`. A refused run writes nothing. A run that is killed
+or faults while writing may leave that `.` directory, which may hold plaintext,
+and nothing at `--out`.
+
+### 13.3 Output
+
+Exit status 0, exactly the members `transfer_id`, `route` (the manifest's),
+`collection`, `ingest` (the receipt's), `content_digest` (64 lowercase
+hexadecimal characters) and `content_size` (integer). No content, provenance or
+key is written to standard output or standard error.
+
+### 13.4 What the ids look like
+
+The test takes real packages from SOURCE: it runs `source send` of section 10
+and takes `<id>.pkg` from the flow directory; no CDS runs. It signs each receipt
+itself with the drop's receipt key, which it made. Where a case needs a manifest
+or receipt that says something else, the test signs it again over the same
+ciphertext.
+
+| Id | Case | Expected |
+| --- | --- | --- |
+| AT-32 | A HIGH transfer, a `DIRECT` HIGH receipt, the HIGH identity | `content` is the file SOURCE was given, `authorization.cose` the authorization SOURCE was given |
+| AT-32 | A LOW transfer with LOW-DROP's record and receipt, once with the LOW identity and, encrypted to both sets, once with the HIGH identity | the same |
+| AT-32 | A LOW transfer encrypted to both sets, a `PROMOTED` HIGH receipt, the HIGH identity | the same; `route` `LOW`, `collection` `HIGH`, `ingest` `PROMOTED` |
+| AT-32 | An authorization that has expired by the system clock; a content that is a program or looks like a path | the same bytes; no file with a mode that allows execution |
+| AT-33 | `receipt.cose` with a changed signature; signed by a key the drop record does not own; at HIGH-DROP, a LOW receipt signed with the trusted LOW receipt key; naming another appliance as `receiver` | `BAD_SIGNATURE`, `UNTRUSTED_KEY`, `UNTRUSTED_KEY`, `ISSUER_MISMATCH` |
+| AT-33 | A `DUPLICATE` and a `QUARANTINED` receipt | `NOT_COLLECTED` |
+| AT-33 | A changed ciphertext; a changed manifest signature; a manifest key that is not trusted; a package cut short | `INCONSISTENT`, `BAD_SIGNATURE`, `UNTRUSTED_KEY`, `MALFORMED` |
+| AT-33 | A package over `max_package_size`, set below the ceiling | `PACKAGE_OVER_LIMIT`; one exactly at it opens |
+| AT-33 | The receipt of another transfer; each of the five members of step 10 changed alone | `RECEIPT_MISMATCH` |
+| AT-33 | The LOW identity for a HIGH package; a new identity | `CANNOT_DECRYPT` |
+| AT-33 | A control record whose `authorization-signing` key is not the one that signed | `UNTRUSTED_KEY` |
+| AT-33 | A validly signed manifest with another `authorization_digest`, `transfer_id` or `route` than the sealed authorization, with a receipt that matches that manifest | `AUTHORIZATION_MISMATCH` |
+| AT-33 | `--export` without `receipt.cose`, with a third entry, or with a link in place of a file | `EXPORT_INVALID` |
+| AT-33 | An identity file with a line end after the key; the two appliance files each given as the other | `CONFIG_INVALID` |
+| AT-33 | `--out` that is there; `--out` inside `--export` | `OUTPUT_EXISTS`, `OUTPUT_UNAVAILABLE` |
+| AT-33 | A bad receipt and a bad package together | the receipt's code |
+
+After every refusal nothing is at `--out` or beside it that was not there
+before, no file the run could write holds the content, and the good case is then
+opened.
+
+### 13.5 Development recipient keys
+
+An identity file holds exactly one age X25519 identity in the text form
+`internal/crypto` takes (`AGE-SECRET-KEY-1...`, 74 bytes), with nothing before or
+after it, no line end either.
+
+For synthetic data, `transferctl dev init` (task T-154) keeps the two recipient
+private keys it makes, in a directory of their own under `--out` and nowhere
+else:
+
+| File | Mode | The private half of |
+| --- | --- | --- |
+| `recipients/high-recipient-01.identity` | 0600 | the `recipient-high` entry of `source-01`'s record |
+| `recipients/low-recipient-01.identity` | 0600 | its `recipient-low` entry |
+
+`recipients/` has mode 0700. No byte of a key is printed. No appliance's
+configuration holds one, no service is given one, and no container that has a
+network is given one. `transferctl` is not a program under test of this file:
+T-154's own tests and review hold this. How a real recipient key is made, held
+and destroyed is D-19, which is open, and nothing here answers it.

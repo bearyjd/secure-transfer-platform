@@ -1,13 +1,18 @@
 // Command receiver is HIGH-DROP or LOW-DROP, by its appliance file: it takes
 // packages over mutual TLS, stores or quarantines them, and signs collection
-// receipts (docs/ACCEPTANCE.md section 7). It is a server and connects to
-// nothing.
+// receipts (docs/ACCEPTANCE.md section 7). It connects to nothing.
 //
 //	receiver serve --appliance <file> --signing-key <file> --state <dir>
 //	               --listen <address> --tls-cert <file> --tls-key <file>
 //	               --client-ca <file> --gateway-cert <file> --management-cert <file>
 //	               [--promotion-cert <file>] [--promotion-outbox <dir>]
 //	               [--now <seconds>]
+//	receiver export --appliance <file> --state <dir> --transfer <id>
+//	                --out <new dir>
+//
+// Export is offline: it listens nowhere, reads the state and writes nothing
+// under it, and copies one collected package and its receipt to a new
+// directory (section 12). It decrypts nothing.
 //
 // A start that is refused prints {"code":"<CODE>"} and exits 3 without having
 // listened. Once listening it prints one readiness line and exits 0 on
@@ -93,7 +98,11 @@ func run(ctx context.Context, args []string, env environment) int {
 		_, _ = fmt.Fprintf(env.stderr, "receiver: %v\n", err)
 		return exitUsage
 	}
-	err = serve(ctx, options, env)
+	if options.command == exportCommand {
+		err = export(options, env)
+	} else {
+		err = serve(ctx, options, env)
+	}
 	var refused *refusal
 	switch {
 	case err == nil:
@@ -111,29 +120,39 @@ func run(ctx context.Context, args []string, env environment) int {
 	}
 }
 
-// options are the flags of serve. An absent flag is not in the map.
+// The commands.
+const (
+	serveCommand  = "serve"
+	exportCommand = "export"
+)
+
+// options are a command and its flags. An absent flag is not in the map.
 type options struct {
-	flags map[string]string
+	command string
+	flags   map[string]string
 	// now is the --now, nil when absent.
 	now *uint64
 }
 
-// parseArguments reads "serve" and its flags, each --name value, none twice.
-// Anything else is a usage error.
+// parseArguments reads a command and its flags, each --name value, none
+// twice. Anything else is a usage error.
 func parseArguments(args []string) (options, error) {
-	if len(args) == 0 || args[0] != "serve" {
-		return options{}, errors.New("usage: receiver serve [--name value]")
+	known := map[string]map[string]bool{
+		serveCommand: {
+			"--appliance": true, "--signing-key": true, "--state": true, "--listen": true, "--tls-cert": true,
+			"--tls-key": true, "--client-ca": true, "--gateway-cert": true, "--management-cert": true,
+			"--promotion-cert": true, "--promotion-outbox": true, "--now": true,
+		},
+		exportCommand: {"--appliance": true, "--state": true, "--transfer": true, "--out": true},
 	}
-	known := map[string]bool{
-		"--appliance": true, "--signing-key": true, "--state": true, "--listen": true, "--tls-cert": true,
-		"--tls-key": true, "--client-ca": true, "--gateway-cert": true, "--management-cert": true,
-		"--promotion-cert": true, "--promotion-outbox": true, "--now": true,
+	if len(args) == 0 || known[args[0]] == nil {
+		return options{}, errors.New("usage: receiver serve|export [--name value]")
 	}
-	o := options{flags: map[string]string{}}
+	o := options{command: args[0], flags: map[string]string{}}
 	for rest := args[1:]; len(rest) > 0; rest = rest[2:] {
 		name := rest[0]
-		if !known[name] {
-			return options{}, errors.New("an argument that is no flag of serve")
+		if !known[o.command][name] {
+			return options{}, fmt.Errorf("an argument that is no flag of %s", o.command)
 		}
 		if len(rest) < 2 {
 			return options{}, fmt.Errorf("%s has no value", name)
@@ -257,28 +276,25 @@ func configureWith(o options, newServer serverMaker) (setup, error) {
 	if err := o.require(required...); err != nil {
 		return setup{}, err
 	}
-	record, err := readFile(o.flags["--appliance"], appliance.Limit)
-	if err != nil {
-		return setup{}, fmt.Errorf("--appliance: %w", err)
-	}
 	var s setup
-	if s.appliance, err = appliance.Parse(record); err != nil {
+	var err error
+	if s.appliance, err = readAppliance(o.flags["--appliance"]); err != nil {
 		return setup{}, err
 	}
-	var collection, own string
+	collection, own, ok := dropPurposes(s.appliance.Role)
+	if !ok {
+		return setup{}, errors.New("the appliance is not a drop")
+	}
 	var refused []string
 	// The drop whose name the server certificate has to carry. Only the
 	// appliance's role says it, never a flag or a certificate.
 	var drop mtls.DropName
-	switch s.appliance.Role {
-	case appliance.HighDrop:
-		drop, collection, own = mtls.HighDropName, receipts.High, appliance.ReceiptSigningHigh
+	if s.appliance.Role == appliance.HighDrop {
+		drop = mtls.HighDropName
 		required, refused = []string{"--promotion-cert"}, []string{"--promotion-outbox"}
-	case appliance.LowDrop:
-		drop, collection, own = mtls.LowDropName, receipts.Low, appliance.ReceiptSigningLow
+	} else {
+		drop = mtls.LowDropName
 		required, refused = []string{"--promotion-outbox"}, []string{"--promotion-cert"}
-	default:
-		return setup{}, errors.New("the appliance is not a drop")
 	}
 	if err := o.require(required...); err != nil {
 		return setup{}, fmt.Errorf("%s: %w", s.appliance.Role, err)
@@ -300,28 +316,90 @@ func configureWith(o options, newServer serverMaker) (setup, error) {
 	return s, nil
 }
 
+// readAppliance reads the record 10 that --appliance names.
+func readAppliance(path string) (appliance.Config, error) {
+	record, err := readFile(path, appliance.Limit)
+	if err != nil {
+		return appliance.Config{}, fmt.Errorf("--appliance: %w", err)
+	}
+	return appliance.Parse(record)
+}
+
+// dropPurposes is what a drop of the role collects, and the purpose of its own
+// receipt keys. ok is false for a role that is no drop.
+func dropPurposes(role string) (collection, own string, ok bool) {
+	switch role {
+	case appliance.HighDrop:
+		return receipts.High, appliance.ReceiptSigningHigh, true
+	case appliance.LowDrop:
+		return receipts.Low, appliance.ReceiptSigningLow, true
+	}
+	return "", "", false
+}
+
+// trustedKey is a trusted entry as a verification key.
+func trustedKey(e appliance.TrustEntry) (wire.TrustedKey, error) {
+	key, err := crypto.NewVerifyKey(e.Algorithm, e.PublicKey[:])
+	if err != nil {
+		return wire.TrustedKey{}, fmt.Errorf("a trusted %s key: %w", e.Purpose, err)
+	}
+	return wire.TrustedKey{ApplianceID: e.ApplianceID, Key: key}, nil
+}
+
+// ownKeys are the record's own keys of the purpose, to verify with.
+func ownKeys(record appliance.Config, purpose string) ([]wire.TrustedKey, error) {
+	var keys []wire.TrustedKey
+	for _, e := range record.Keys {
+		if e.Purpose != purpose {
+			continue
+		}
+		key, err := crypto.NewVerifyKey(e.Algorithm, e.PublicKey[:])
+		if err != nil {
+			return nil, fmt.Errorf("an own %s key: %w", e.Purpose, err)
+		}
+		keys = append(keys, wire.TrustedKey{ApplianceID: record.ApplianceID, Key: key})
+	}
+	return keys, nil
+}
+
+// ownReceiptKeys trusts the keys as those of the collection's receipts.
+func ownReceiptKeys(collection string, keys []wire.TrustedKey) (receipts.ReceiptKeys, error) {
+	if collection == receipts.High {
+		return receipts.NewReceiptKeys(keys, nil)
+	}
+	return receipts.NewReceiptKeys(nil, keys)
+}
+
+// inspectReceipts is how the store reads a receipt: one counts only if it
+// verifies under an own receipt key.
+func inspectReceipts(keys receipts.ReceiptKeys) func(envelope []byte) (storage.Receipt, error) {
+	return func(envelope []byte) (storage.Receipt, error) {
+		r, err := receipts.OpenReceipt(envelope, keys)
+		if err != nil {
+			return storage.Receipt{}, err
+		}
+		return storage.Receipt{
+			TransferID: r.TransferID.String(), Collected: r.Outcome == receipts.Collected,
+			Manifest: hex.EncodeToString(r.ManifestDigest[:]),
+		}, nil
+	}
+}
+
 // keys takes the keys the receiver trusts from its appliance record and nowhere
 // else, and its signing key, which must be one of the record's own receipt keys.
 func (s *setup) keys(o options, collection, own string) error {
 	trusted := map[string][]wire.TrustedKey{}
 	for _, e := range s.appliance.Trusted {
 		// A drop's record trusts only purposes a drop verifies with.
-		key, err := crypto.NewVerifyKey(e.Algorithm, e.PublicKey[:])
+		key, err := trustedKey(e)
 		if err != nil {
-			return fmt.Errorf("a trusted %s key: %w", e.Purpose, err)
+			return err
 		}
-		trusted[e.Purpose] = append(trusted[e.Purpose], wire.TrustedKey{ApplianceID: e.ApplianceID, Key: key})
+		trusted[e.Purpose] = append(trusted[e.Purpose], key)
 	}
-	var ownKeys []wire.TrustedKey
-	for _, e := range s.appliance.Keys {
-		if e.Purpose != own {
-			continue
-		}
-		key, err := crypto.NewVerifyKey(e.Algorithm, e.PublicKey[:])
-		if err != nil {
-			return fmt.Errorf("an own %s key: %w", e.Purpose, err)
-		}
-		ownKeys = append(ownKeys, wire.TrustedKey{ApplianceID: s.appliance.ApplianceID, Key: key})
+	ownList, err := ownKeys(s.appliance, own)
+	if err != nil {
+		return err
 	}
 	seed, err := readFile(o.flags["--signing-key"], crypto.SeedSize)
 	if err != nil {
@@ -336,7 +414,7 @@ func (s *setup) keys(o options, collection, own string) error {
 		return fmt.Errorf("--signing-key: %w", err)
 	}
 	listed := false
-	for _, k := range ownKeys {
+	for _, k := range ownList {
 		other, err := k.Key.KeyID()
 		if err != nil {
 			return fmt.Errorf("an own %s key: %w", own, err)
@@ -355,12 +433,11 @@ func (s *setup) keys(o options, collection, own string) error {
 		ApplianceID: s.appliance.ApplianceID, Collection: collection,
 		MaxPackageSize: s.appliance.MaxPackageSize, SigningKey: signing, Manifest: manifest,
 	}
-	var ownReceipts receipts.ReceiptKeys
+	ownReceipts, err := ownReceiptKeys(collection, ownList)
+	if err != nil {
+		return err
+	}
 	if collection == receipts.High {
-		ownReceipts, err = receipts.NewReceiptKeys(ownKeys, nil)
-		if err != nil {
-			return err
-		}
 		promotion, err := wire.NewKeySet(trusted[appliance.PromotionSigning])
 		if err != nil {
 			return fmt.Errorf("the promotion-signing keys: %w", err)
@@ -373,20 +450,8 @@ func (s *setup) keys(o options, collection, own string) error {
 		s.api.Bundle = &receipts.BundleTrust{
 			Destination: s.appliance.ApplianceID, Manifest: manifest, Promotion: promotion, Receipt: low,
 		}
-	} else if ownReceipts, err = receipts.NewReceiptKeys(nil, ownKeys); err != nil {
-		return err
 	}
-	// A stored receipt counts only if it verifies under an own receipt key.
-	s.inspect = func(envelope []byte) (storage.Receipt, error) {
-		r, err := receipts.OpenReceipt(envelope, ownReceipts)
-		if err != nil {
-			return storage.Receipt{}, err
-		}
-		return storage.Receipt{
-			TransferID: r.TransferID.String(), Collected: r.Outcome == receipts.Collected,
-			Manifest: hex.EncodeToString(r.ManifestDigest[:]),
-		}, nil
-	}
+	s.inspect = inspectReceipts(ownReceipts)
 	return nil
 }
 
