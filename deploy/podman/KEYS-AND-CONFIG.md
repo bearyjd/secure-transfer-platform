@@ -44,9 +44,17 @@ take every file as a path in a flag, so nothing below depends on that place.
   is made in the memory file system of the container that signs the
   certificates and goes with it. The directory in which `init` makes the keys
   is removed before `init` reports success. It is deleted, not wiped.
-- The private keys of the recipients, which would decrypt a package, are not
-  kept at all. So today no container holds a decryption key, and a release that
-  must read what it collects has one more kind of key than this table.
+- The private keys of the recipients, which would decrypt a package, are kept
+  only by an appliance built with `--demo`, which records the opener's image,
+  and then in `recipients/` under the appliance's root, mode 0700, each key a
+  file of mode 0600, unencrypted: neither under `config` nor under `data`, and
+  in no role's directory. The only container given one is `appliance.py open`,
+  which has no network and is given the key of one drop's side
+  (docs/ACCEPTANCE.md section 13.5, PROVISIONAL, D-19 open). On this host
+  whoever can read `$ROOT` holds both keys: that is all that separates them from
+  the drops' state. How a real recipient key is made, held and destroyed is not
+  answered here. An appliance built without `--demo` keeps none, and a release
+  that must read what it collects has one more kind of key than this table.
 
 What that does not give:
 

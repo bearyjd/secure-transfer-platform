@@ -1,0 +1,176 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
+	"github.com/bearyjd/secure-transfer-platform/internal/retrieval"
+	"github.com/bearyjd/secure-transfer-platform/internal/retrieval/retrievaltest"
+)
+
+// bench is a directory with the files of one run.
+type bench struct {
+	root    string
+	args    []string
+	content []byte
+}
+
+// newBench lays out a run whose sealed contents are what sealed returns.
+func newBench(t *testing.T, sealed func(*testing.T, retrievaltest.Transfer) []byte) bench {
+	t.Helper()
+	w := retrievaltest.New(t)
+	tr := w.Transfer(t, []byte("synthetic content that only an opened package holds"))
+	pkg, receipt := w.Export(t, tr, sealed(t, tr))
+	b := bench{root: t.TempDir(), content: tr.Content}
+	for _, dir := range []string{"export", "to"} {
+		if err := os.Mkdir(b.path(dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, data := range map[string][]byte{
+		"drop": w.DropRecord(t, appliance.Test), "control": w.ControlRecord(t, appliance.Test),
+		"identity":                        []byte(w.Identity.SecretText()),
+		"export/" + retrieval.PackageName: pkg, "export/" + retrieval.ReceiptName: receipt,
+	} {
+		if err := os.WriteFile(b.path(name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.args = []string{"run-once", "--drop-appliance", b.path("drop"), "--control-appliance", b.path("control"),
+		"--identity", b.path("identity"), "--export", b.path("export"), "--out", b.path("to/opened")}
+	return b
+}
+
+func (b bench) path(name string) string { return b.root + "/" + name }
+
+// with returns the arguments with --out as given.
+func (b bench) with(out string) []string {
+	args := slices.Clone(b.args)
+	args[len(args)-1] = out
+	return args
+}
+
+func names(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+func asMade(t *testing.T, tr retrievaltest.Transfer) []byte { return tr.Sealed(t) }
+
+func TestOpens(t *testing.T) {
+	b := newBench(t, asMade)
+	var stdout, stderr bytes.Buffer
+	if status := run(b.args, &stdout, &stderr); status != exitDone {
+		t.Fatalf("status %d: %s", status, &stderr)
+	}
+	var line map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	if len(line) != 6 || strings.Count(stdout.String(), "\n") != 1 {
+		t.Fatalf("the line is %q", &stdout)
+	}
+	if got := names(t, b.path("to")); !slices.Equal(got, []string{"opened"}) {
+		t.Fatalf("beside --out: %q", got)
+	}
+	if got := names(t, b.path("to/opened")); !slices.Equal(got, []string{authorizationName, contentName}) {
+		t.Fatalf("in --out: %q", got)
+	}
+	got, err := os.ReadFile(b.path("to/opened/content"))
+	if err != nil || !bytes.Equal(got, b.content) {
+		t.Fatalf("content: %v", err)
+	}
+	for name, mode := range map[string]os.FileMode{"to/opened": 0o700, "to/opened/content": 0o600,
+		"to/opened/authorization.cose": 0o600} {
+		info, err := os.Stat(b.path(name))
+		if err != nil || info.Mode().Perm() != mode {
+			t.Fatalf("%s: %v %v", name, info.Mode(), err)
+		}
+	}
+}
+
+// A refusal writes nothing, whatever refuses it.
+func TestRefusedWritesNothing(t *testing.T) {
+	for _, c := range []struct {
+		name, code string
+		sealed     func(*testing.T, retrievaltest.Transfer) []byte
+		out        string
+	}{
+		{"malformed sealed contents", "MALFORMED",
+			func(*testing.T, retrievaltest.Transfer) []byte { return []byte{0xff} }, "to/opened"},
+		{"a content that is not the digest's", "INCONSISTENT",
+			func(t *testing.T, tr retrievaltest.Transfer) []byte {
+				return tr.SealedAs(t, [32]byte{}, tr.Content)
+			}, "to/opened"},
+		{"--out is there", "OUTPUT_EXISTS", asMade, "to"},
+		{"--out is a file with a separator", "OUTPUT_EXISTS", asMade, "drop/"},
+		{"--out in nothing", "OUTPUT_UNAVAILABLE", asMade, "missing/opened"},
+		{"--out in a file", "OUTPUT_UNAVAILABLE", asMade, "drop/opened"},
+		{"--out in --export", "OUTPUT_UNAVAILABLE", asMade, "export/opened"},
+		{"--out named ..", "OUTPUT_UNAVAILABLE", asMade, "missing/.."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBench(t, c.sealed)
+			before := names(t, b.root)
+			var stdout, stderr bytes.Buffer
+			status := run(b.with(b.path(c.out)), &stdout, &stderr)
+			if want := `{"code":"` + c.code + "\"}\n"; status != exitRefused || stdout.String() != want {
+				t.Fatalf("status %d, %q: %s", status, &stdout, &stderr)
+			}
+			if got := names(t, b.root); !slices.Equal(got, before) {
+				t.Fatalf("the run left %q", got)
+			}
+			if got := names(t, b.path("to")); len(got) != 0 {
+				t.Fatalf("in to/: %q", got)
+			}
+			if got := names(t, b.path("export")); len(got) != 2 {
+				t.Fatalf("in export/: %q", got)
+			}
+		})
+	}
+}
+
+// "link/.." is the parent of where the link leads, not of the link.
+func TestOutputThroughALink(t *testing.T) {
+	b := newBench(t, asMade)
+	if err := os.Mkdir(b.path("export-side"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b.path("export"), b.path("to/link")); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if status := run(b.with(b.path("to/link/../export-side/opened")), &stdout, &stderr); status != exitDone {
+		t.Fatalf("status %d: %s", status, &stderr)
+	}
+	if got := names(t, b.path("export-side")); !slices.Equal(got, []string{"opened"}) {
+		t.Fatalf("written to %q", got)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	b := newBench(t, asMade)
+	twice := slices.Clone(b.args)
+	twice[3] = twice[1]
+	empty := b.with("")
+	for _, args := range [][]string{nil, {"run-once"}, b.args[:len(b.args)-2], twice, empty,
+		append(slices.Clone(b.args), "--now", "1")} {
+		var stdout, stderr bytes.Buffer
+		if status := run(args, &stdout, &stderr); status != exitUsage || stdout.Len() != 0 {
+			t.Fatalf("%q: status %d, %q", args, status, &stdout)
+		}
+	}
+}

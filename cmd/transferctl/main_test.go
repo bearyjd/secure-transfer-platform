@@ -35,7 +35,7 @@ func TestDevInitMakesAConfiguration(t *testing.T) {
 		"control-01.appliance", "control-01.authorization-signing.seed",
 		"high-drop-01.appliance", "high-drop-01.receipt-signing-high.seed", "high-gateway-01.appliance",
 		"low-drop-01.appliance", "low-drop-01.promotion-signing.seed", "low-drop-01.receipt-signing-low.seed",
-		"low-gateway-01.appliance", "source-01.appliance", "source-01.manifest-signing.seed", "source-policy.json",
+		"low-gateway-01.appliance", "recipients", "source-01.appliance", "source-01.manifest-signing.seed", "source-policy.json",
 	}
 	if got := names(t, d.dir); !slices.Equal(got, want) {
 		t.Fatalf("the files are %q, want %q", got, want)
@@ -44,7 +44,11 @@ func TestDevInitMakesAConfiguration(t *testing.T) {
 		t.Errorf("the directory has mode %o", mode)
 	}
 	for _, name := range want {
-		if mode := must(os.Stat(d.path(name)))(t).Mode(); mode != fs.FileMode(0o600) {
+		wantMode := fs.FileMode(0o600)
+		if name == "recipients" {
+			wantMode = fs.ModeDir | 0o700
+		}
+		if mode := must(os.Stat(d.path(name)))(t).Mode(); mode != wantMode {
 			t.Errorf("%s has mode %v", name, mode)
 		}
 	}
