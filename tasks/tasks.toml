@@ -246,6 +246,72 @@ paths = ["tests/soak/"]
 acceptance = []
 done = "A scheduled run kills processes, fills disks and skews clocks, and reports any lost or duplicated transfer."
 
+# Retrieving and opening a collected package, offline. The owner's instruction
+# of 2026-12-11 was to continue through end-to-end functionality with the
+# recommended choices; the choices are provisional (docs/requests/T-150.md).
+[[task]]
+id = "T-150"
+title = "Acceptance interface: offline export and the opener"
+role = "lead"
+depends = ["T-005", "T-006"]
+paths = ["docs/ACCEPTANCE.md"]
+acceptance = []
+done = "docs/ACCEPTANCE.md fixes the receiver's offline export command and the opener program, with their checks, codes and refusal cases, and the form of a development recipient key file."
+
+[[task]]
+id = "T-151"
+title = "Acceptance tests: export and opener"
+role = "tests"
+depends = ["T-040", "T-012", "T-050", "T-080", "T-150"]
+paths = ["tests/acceptance/"]
+acceptance = []
+done = "One test per id AT-31 to AT-33, named Test_AT_NN; the cases of ACCEPTANCE.md sections 12 and 13 are tests that fail for the right reason, with self-tests inside the time budget of section 2.8; the tests compile on a base without the implementation."
+
+[[task]]
+id = "T-152"
+title = "Receiver: offline export of a collected package and its receipt"
+role = "implementer"
+depends = ["T-080", "T-151"]
+paths = ["cmd/receiver/", "internal/storage/"]
+acceptance = ["AT-31"]
+done = "receiver export is as ACCEPTANCE.md section 12: it opens no connection, writes nothing under --state and adds nothing to the receiver's API; each exported parser of untrusted input has a fuzz test."
+
+[[task]]
+id = "T-153"
+title = "Opener: verify an export offline, then decrypt, failing closed"
+role = "implementer"
+depends = ["T-010", "T-020", "T-080", "T-151"]
+paths = ["cmd/opener/", "internal/retrieval/"]
+acceptance = ["AT-32", "AT-33"]
+done = "opener is as ACCEPTANCE.md section 13; reading the export, verifying the receipt and opening the package are small interfaces in internal/retrieval, so each can be replaced alone; no other abstraction is added; each exported parser of untrusted input has a fuzz test."
+
+[[task]]
+id = "T-154"
+title = "dev init keeps the synthetic recipient private keys in a directory of their own"
+role = "implementer"
+depends = ["T-110", "T-150"]
+paths = ["cmd/transferctl/"]
+acceptance = []
+done = "dev init writes the recipient identities as ACCEPTANCE.md section 13.5 says, and prints no byte of them; the choice of how they are kept is reviewed by a person."
+
+[[task]]
+id = "T-155"
+title = "Appliance and demonstration: export, open and compare the bytes"
+role = "infra"
+depends = ["T-120", "T-152", "T-153", "T-154"]
+paths = ["deploy/podman/", "tests/end-to-end/"]
+acceptance = []
+done = "The demonstrations export a HIGH and a LOW package, open them in a container with no network and find the bytes SOURCE was given; no service and no container with a network is given a recipient private key; the L4 bench definition and its tests are unchanged and pass."
+
+[[task]]
+id = "T-156"
+title = "Record the retrieval path in the architecture and the threat model"
+role = "lead"
+depends = ["T-150"]
+paths = ["docs/ARCHITECTURE.md", "docs/THREAT-MODEL.md"]
+acceptance = []
+done = "ARCHITECTURE.md lists the export of a package from a drop and where it is opened as a data path, and THREAT-MODEL.md has its threats; a person has read both."
+
 [[task]]
 id = "T-900"
 title = "Physical isolation evaluation"
@@ -312,7 +378,7 @@ done = "Skips, sleeps, retries, network use in tests and crypto imports outside 
 id = "T-204"
 title = "harness sub-playbook: validate playbooks and run gate-selftest before any build"
 role = "lead"
-depends = ["T-200", "T-201"]
+depends = ["T-200", "T-201", "T-212"]
 paths = [".paseo/plugins/playbooks/", ".github/"]
 acceptance = []
 done = "A hidden harness playbook runs validate_playbooks and gate-selftest and ends pass or fail; CI runs validate_playbooks on every change to .paseo/."
@@ -442,3 +508,27 @@ depends = []
 paths = ["renovate.json", "go.mod", "go.sum"]
 acceptance = []
 done = "Renovate opens Go module updates titled 'T-250: ...'; a human merges each one only after its gate passes. Container images and GitHub Actions stay manual."
+
+# T-251 is the owner's choice of 2026-12-11, provisional: option (b) of the
+# T-250 request. T-250 cannot reach the calls that age 1.4.0 deprecates.
+[[task]]
+id = "T-251"
+title = "Take filippo.io/age 1.4.0 and keep the X25519 keys"
+role = "lead"
+depends = ["T-010", "T-012"]
+paths = ["go.mod", "go.sum", "internal/crypto/encrypt.go", "tests/acceptance/ageopen/"]
+acceptance = []
+done = "go.mod requires filippo.io/age v1.4.0; every call it deprecates carries //nolint:staticcheck with the reason; keys, wire format, golden vectors and test assertions are unchanged."
+
+# T-252 is the owner's request of 2026-12-12 for sample crypto modules built on
+# the D-19 recommendation (X25519 now, hybrid post-quantum later). Examples
+# only: no program uses them, no wire format, key size, schema or vector
+# changes. Cryptographic: needs a person's review.
+[[task]]
+id = "T-252"
+title = "Sample crypto modules behind one small interface (provisional, examples only)"
+role = "lead"
+depends = ["T-010", "T-012", "T-251"]
+paths = ["internal/crypto/samples/", "docs/requests/T-252.md"]
+acceptance = []
+done = "internal/crypto/samples defines one seal/open interface and one sign/verify interface, a conformance suite any module is checked by in one call, and sample modules for X25519 age, hybrid post-quantum age and, only if the pinned standard library has one, a post-quantum signature; nothing imports the package outside its own tests; docs/requests/T-252.md says what they are not and how a person reviews them."
