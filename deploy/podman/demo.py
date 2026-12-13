@@ -16,6 +16,13 @@ them; systemd itself is not used. The demonstration also checks what each
 long-running container was given and that a drop cannot be reached from the
 other side's network.
 
+After the sixteen steps it also does the retrieval of docs/ACCEPTANCE.md
+sections 12 and 13: `receiver export` on each drop's state, then the offline
+opener, in a container with no network that is given one recipient key, on each
+export, and it compares the bytes it opens with what SOURCE was given. It shows
+the opener refusing a changed export and writing nothing. Opening is not a
+receipt: nothing here calls a transfer delivered.
+
 A person's part is played by this program: it copies the bytes read from a
 label picture to SOURCE (nothing is printed or scanned), puts synthetic files in
 SOURCE's ingest directory, gives SOURCE a policy without promotion for one send,
@@ -41,6 +48,7 @@ import secrets
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -52,7 +60,7 @@ import appliance as definition  # noqa: E402
 
 HIGH, LOW = "HIGH", "LOW"
 ROUTES = (HIGH, LOW)
-STEPS, REJECTIONS = 16, 2
+STEPS, REJECTIONS, RETRIEVALS = 16, 2, 3
 VALIDITY = "3600"
 # A time long ago, for an authorization that has expired.
 PAST = "1700000000"
@@ -275,7 +283,7 @@ class Demo:
         self.appliance = appliance
         self.root = appliance.root
         self.say = say
-        self.done = self.shown = 0
+        self.done = self.shown = self.retrieved = 0
         self.running = {}
 
     def path(self, relative):
@@ -493,6 +501,119 @@ class Demo:
                 "ciphertext_digest": t.ciphertext}
         require({k: line.get(k) for k in want} == want, f"the receipt reads {line}, want {want}")
 
+    # ------------------------------------------------------------ retrieval
+
+    def export_package(self, side, t, receipts):
+        """A person runs `receiver export` for one transfer on a drop's state. It
+        writes the package and its receipt, and nothing under the state."""
+        name = definition.export_name(side, t.id)
+        ingest = "PROMOTED" if (side, t.route) == ("high", LOW) else "DIRECT"
+        state = self.path(f"drop-{side}/state")
+        before = tree(state)
+        self.appliance_command("export", side, t.id, want={
+            "transfer_id": t.id, "route": t.route, "collection": side.upper(), "ingest": ingest,
+            "package_digest": t.package_digest})
+        require(tree(state) == before, f"export changed the state of drop-{side}")
+        out = self.path(f"export/{name}")
+        require(sorted(os.listdir(out)) == ["package.pkg", "receipt.cose"], f"{name} holds {os.listdir(out)}")
+        package = (out / "package.pkg").read_bytes()
+        require(hashlib.sha256(package).hexdigest() == t.package_digest, f"{name}: not the package SOURCE made")
+        require((out / "receipt.cose").read_bytes() in receipts, f"{name}: not a receipt the drop serves")
+        require(not any(stat.S_IMODE(os.lstat(out / n).st_mode) & 0o077 for n in os.listdir(out)),
+                f"{name} can be read by others")
+        return name
+
+    def appliance_command(self, command, side, argument, want=None, status=ACCEPTED):
+        return self.command(f"appliance {command} {side} {argument}",
+                            self.appliance_argv(command, side, argument), status, want)
+
+    def refused_open(self, side, name, member, code):
+        """The opener is given an export in which one byte of one member has
+        changed. It must refuse, and nothing may reach data/opened."""
+        copy = f"{name}-{member.split('.')[0]}-changed"
+        shutil.copytree(self.path(f"export/{name}"), self.path(f"export/{copy}"))
+        target = self.path(f"export/{copy}/{member}")
+        data = bytearray(target.read_bytes())
+        data[-1 if member == "receipt.cose" else len(data) // 2] ^= 1
+        target.write_bytes(bytes(data))
+        before = tree(self.path("opened"))
+        self.appliance_command("open", side, copy, want={"code": code}, status=REFUSED)
+        require(tree(self.path("opened")) == before, f"the opener wrote something for {copy}")
+        self.note(f"A changed byte of {member}: refused with {code}, and nothing is in data/opened.")
+
+    def open_package(self, side, name, t):
+        """The opener opens the export, and what it writes is what SOURCE was
+        given: the file, and the signed authorization."""
+        digest = hashlib.sha256(t.content).hexdigest()
+        self.appliance_command("open", side, name, want={
+            "transfer_id": t.id, "route": t.route, "collection": side.upper(),
+            "ingest": "PROMOTED" if (side, t.route) == ("high", LOW) else "DIRECT",
+            "content_digest": digest, "content_size": len(t.content)})
+        out = self.path(f"opened/{name}")
+        require(sorted(os.listdir(out)) == ["authorization.cose", "content"], f"{name} opened to {os.listdir(out)}")
+        require((out / "content").read_bytes() == t.content, f"{name}: the opened bytes are not SOURCE's file")
+        given = self.path(f"control-exchange/{t.name}.auth").read_bytes()
+        require((out / "authorization.cose").read_bytes() == given, f"{name}: not the authorization SOURCE was given")
+        require(not any(os.lstat(out / n).st_mode & 0o177 for n in os.listdir(out)), f"{name} is not mode 0600")
+        self.note(f"{t.item}: {len(t.content)} bytes opened, the same as SOURCE was given.")
+
+    def keys_stay_put(self):
+        """A recipient key is in recipients/ and is given to the one `open`
+        container: no service, no operator command and no container with a
+        network is given it, and no file of the appliance outside it holds it."""
+        keys = {}
+        for side in definition.SIDES:
+            path = self.root / definition.IDENTITIES[side]
+            require(stat.S_IMODE(os.lstat(path).st_mode) == 0o600, f"{path} is not mode 0600")
+            keys[side] = path.read_bytes()
+            require(len(keys[side]) == 74, f"{path} is not one identity")
+        require(stat.S_IMODE(os.lstat(self.root / definition.RECIPIENTS).st_mode) == 0o700, "recipients is not 0700")
+        specs = [definition.service(self.appliance, name) for name in definition.SERVICES]
+        specs += [definition.operator("control", [c]) for c in ("issue", "label", "status", "import", "retire")]
+        specs += [definition.operator("source", [c]) for c in ("send", "retry", "status")]
+        specs += [definition.export(side, "0" * 8 + "-0000-7000-8000-" + "0" * 12) for side in definition.SIDES]
+        for spec in specs:
+            for mount in spec.mounts:
+                require(not mount.source.startswith(definition.RECIPIENTS), f"{spec.image} is given {mount.source}")
+        for side in definition.SIDES:
+            spec = definition.opener(side, "x")
+            given = [m.source for m in spec.mounts if m.source.startswith(definition.RECIPIENTS)]
+            require(given == [definition.IDENTITIES[side]] and spec.network == "",
+                    f"open is given {given} with network {spec.network!r}")
+        for base, _, files in os.walk(self.root, onerror=_raise):
+            if pathlib.Path(base) == self.root / definition.RECIPIENTS:
+                continue
+            for name in files:
+                path = pathlib.Path(base, name)
+                if path.is_symlink():
+                    continue
+                data = path.read_bytes()
+                for side, key in keys.items():
+                    require(key not in data, f"the {side} recipient key is in {path}")
+        self.note("The recipient keys are in recipients/ alone, given to `open` with no network, and in no")
+        self.note("other file of the appliance.")
+
+    def retrieve(self, sent, low_served, high_served):
+        """Each drop's collected packages are exported and opened offline."""
+        served = {"high": high_served, "low": low_served}
+        cases = ((HIGH, "high"), (LOW, "high"), (LOW, "low"))
+        for number, (route, side) in enumerate(cases, 1):
+            self.retrieval(number, f"{route} transfer from {side.upper()}-DROP, opened with the {side.upper()} key")
+            t = sent[route]
+            name = self.export_package(side, t, served[side])
+            if number == 1:
+                self.refused_open(side, name, "package.pkg", "INCONSISTENT")
+                self.refused_open(side, name, "receipt.cose", "BAD_SIGNATURE")
+            self.open_package(side, name, t)
+        self.keys_stay_put()
+        self.note("Opening sends nothing to CONTROL and is no receipt: it still shows what step 16 showed.")
+        self.control_status(control_transfers(list(sent.values()), list(sent.values())))
+
+    def retrieval(self, number, title):
+        self.retrieved += 1
+        require(number == self.retrieved, f"retrieval {number} is run as {self.retrieved}")
+        self.say(f"=== Retrieval {number} of {RETRIEVALS}: {title}")
+
     def reaches(self, side, target):
         spec = definition.Spec(
             "demotool", ("reach", "--address", f"{self.appliance.networks[target].drop}:{definition.PORT}"),
@@ -635,6 +756,8 @@ class Demo:
         self.say("=== Containers")
         self.separate_containers()
 
+        self.retrieve(sent, low_served, high_served)
+
         self.rejection("invalid authorizations")
         spare = self.invalid_authorizations(sent)
         self.rejection("wrong-route packages")
@@ -653,9 +776,10 @@ class Demo:
         require(self.running["clapet"].poll() is None, "clapet ended during the demonstration")
         status = self.stop("clapet")
         require(status == 0, f"clapet exited {status} when stopped")
-        require((self.done, self.shown) == (STEPS, REJECTIONS),
-                f"{self.done} steps and {self.shown} rejection cases were run")
-        self.say(f"Demonstration complete: {self.done} steps and {self.shown} rejection cases, in containers,")
+        require((self.done, self.shown, self.retrieved) == (STEPS, REJECTIONS, RETRIEVALS),
+                f"{self.done} steps, {self.shown} rejection cases and {self.retrieved} retrievals were run")
+        self.say(f"Demonstration complete: {self.done} steps, {self.retrieved} retrievals and {self.shown} "
+                 "rejection cases, in containers,")
         self.say("then a LOW transfer left AWAITING_RECEIPT, a SOURCE retry and a CONTROL retire.")
 
     def only_promotable(self, t):
