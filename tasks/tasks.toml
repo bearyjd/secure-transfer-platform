@@ -519,3 +519,16 @@ depends = ["T-010", "T-012"]
 paths = ["go.mod", "go.sum", "internal/crypto/encrypt.go", "tests/acceptance/ageopen/"]
 acceptance = []
 done = "go.mod requires filippo.io/age v1.4.0; every call it deprecates carries //nolint:staticcheck with the reason; keys, wire format, golden vectors and test assertions are unchanged."
+
+# T-252 is the owner's request of 2026-12-12 for sample crypto modules built on
+# the D-19 recommendation (X25519 now, hybrid post-quantum later). Examples
+# only: no program uses them, no wire format, key size, schema or vector
+# changes. Cryptographic: needs a person's review.
+[[task]]
+id = "T-252"
+title = "Sample crypto modules behind one small interface (provisional, examples only)"
+role = "lead"
+depends = ["T-010", "T-012", "T-251"]
+paths = ["internal/crypto/samples/", "docs/requests/T-252.md"]
+acceptance = []
+done = "internal/crypto/samples defines one seal/open interface and one sign/verify interface, a conformance suite any module is checked by in one call, and sample modules for X25519 age, hybrid post-quantum age and, only if the pinned standard library has one, a post-quantum signature; nothing imports the package outside its own tests; docs/requests/T-252.md says what they are not and how a person reviews them."

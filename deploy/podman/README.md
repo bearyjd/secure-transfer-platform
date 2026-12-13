@@ -30,8 +30,14 @@ python3 -I -B deploy/podman/demo.py    # the milestone demonstration, in contain
 ```
 
 The demonstration builds the images, makes an appliance under `TMPDIR`, runs the
-sixteen steps and both rejection cases, and removes its containers, networks and
-directory. Exit status 0 passed, 1 failed, 2 could not run or could not clean up.
+sixteen steps, then the retrieval below for three collected packages (one HIGH,
+and the LOW one at each drop) and a changed export that the opener refuses, then
+both rejection cases, and removes its containers, networks and directory. Exit
+status 0 passed, 1 failed, 2 could not run or could not clean up.
+After the milestone it also runs what a person does later: a LOW transfer sent
+under a copy of SOURCE's policy that does not mark it promotable, one
+`source retry`, and `control retire` on what `control import` took, refused first
+and then run with the marks the demonstration makes as a person would.
 It is not part of `make verify` or CI, which start no containers of this kind.
 
 ## Make an appliance
@@ -46,8 +52,9 @@ $A init  --root $ROOT --name stp-dev1
 `init` makes two networks, new signing keys with `transferctl dev init`, new
 certificates, one configuration directory for each role (CONTROL and SOURCE have
 several, one for each set of files their commands read) and the data
-directories. It overwrites nothing. The recipient private keys are not kept, so
-nothing packaged by this appliance can be decrypted. The certificates are valid
+directories. It overwrites nothing. The recipient private keys are not kept,
+so nothing packaged by this appliance can be decrypted, unless it was built with
+`build --demo`: then they are kept in `$ROOT/recipients` for `open`, below. The certificates are valid
 for 30 days; there is no renewal, and after that every connection is refused.
 
 To start the services with systemd, see
@@ -84,10 +91,47 @@ $A control --root $ROOT status
 
 SOURCE's `status` and CONTROL's `status` say what was submitted and what a valid
 signed receipt shows. Only the latter shows that a transfer was collected.
+
+A LOW transfer that SOURCE's policy does not mark promotable stays
+AWAITING_RECEIPT at CONTROL, although LOW-DROP collects it and signs a receipt:
+`control-sync` asks HIGH-DROP alone (`docs/ARCHITECTURE.md`), so no program
+brings that receipt to CONTROL.
+
+`$A source --root $ROOT retry --authorization /inbox/one.auth` writes the first
+package into its flow again, within the policy's `max_attempts`. It submits the
+package and shows nothing of what arrives: `clapet-sim` releases a transfer id
+once while it runs.
 `control-sync` only fetches receipts: it leaves them in an inbox, and `status`
 shows nothing of them until `control import` has verified them and taken them
 into CONTROL's state. Run `import` after each `control-sync`; it has no network
 and no signing key, and says what it took and what it refused.
+
+## Take a package out and open it
+
+A person takes one collected package and its receipt out of a drop, and opens
+them where a recipient key is kept (docs/ACCEPTANCE.md sections 12 and 13,
+provisional, docs/requests/T-150.md). Needs `build --demo`, which builds the
+opener's image and makes `init` keep the synthetic recipient keys.
+
+```sh
+$A export --root $ROOT high <transfer-id>     # writes data/export/high-<transfer-id>
+$A open   --root $ROOT high high-<transfer-id>   # writes data/opened/high-<transfer-id>
+```
+
+`export` runs `receiver export` with the drop's appliance file and its state
+read-only, no network, no signing seed and no key. `open` runs the offline
+opener with no network. It is given the drop's appliance file, CONTROL's, one
+recipient key (the one of the drop's own side, `$ROOT/recipients/<side>-recipient-01.identity`)
+and the one export, read-only, and writes `content` and `authorization.cose`
+under `data/opened/NAME`, only after every check has passed. No service, no
+other operator command and no container with a network is given a recipient key,
+and the demonstration checks that no other file of the appliance holds one. A
+person carries an export from one directory to the other; no program does.
+
+Opening shows that the package was made by SOURCE and collected by that drop.
+It is not a receipt and sends nothing to CONTROL: only a valid signed receipt
+shows that a drop collected a transfer. On this host `$ROOT/recipients` and the
+drops' state are under one account, which is all that separates them.
 
 ## What each container is given
 
@@ -106,6 +150,8 @@ new privileges, no published port, and as one unprivileged user.
 | `control status` | none | `config/control` ro, `data/control-state` ro |
 | `control import` | none | `config/control` ro, `data/control-state`, `data/control-inbox` ro; memory limit 1 GiB, no swap |
 | `control retire` | none | `config/control` ro, `data/control-state` ro, `data/control-inbox`, `data/control-archive`; memory limit 1 GiB, no swap |
+| `export` | none | `config/drop-{high,low}/appliance` ro (the file alone), `data/drop-{high,low}/state` ro, `data/export` |
+| `open` | none | `config/drop-{high,low}/appliance` ro, `config/control/appliance` ro (the files alone), one file of `recipients` ro, one directory of `data/export` ro, `data/opened` |
 | `control-sync` | high | `config/control-sync` ro, `data/control-state` ro, `data/control-inbox` over `/state/receipts` |
 | `gateway-high` | high | `config/gateway-high` ro, `data/high-side` |
 | `gateway-low` | low | `config/gateway-low` ro, `data/low-side` |
@@ -182,8 +228,8 @@ section 9.4's and is not changed here.
 `control retire` (`docs/ACCEPTANCE.md` section 9.6, provisional) does the
 emptying: it moves each entry that `import` took out of `data/control-inbox`
 into `data/control-archive` and prints how many. A person runs it. No unit
-runs it, no step of the demonstration does, and `control-sync` cannot: it is
-given no archive and its program removes nothing. Never remove the inbox
+runs it, and `control-sync` cannot: it is given no archive and its program
+removes nothing. The demonstration runs it once, after its transfers. Never remove the inbox
 itself, never the directory: it is the mount point of the networked container.
 Leave `.retire-inbox` in it. A compromised `control-sync` can remove that mark,
 which only makes `retire` refuse.
