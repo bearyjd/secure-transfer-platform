@@ -32,6 +32,10 @@ python3 -I -B deploy/podman/demo.py    # the milestone demonstration, in contain
 The demonstration builds the images, makes an appliance under `TMPDIR`, runs the
 sixteen steps and both rejection cases, and removes its containers, networks and
 directory. Exit status 0 passed, 1 failed, 2 could not run or could not clean up.
+After the milestone it also runs what a person does later: a LOW transfer sent
+under a copy of SOURCE's policy that does not mark it promotable, one
+`source retry`, and `control retire` on what `control import` took, refused first
+and then run with the marks the demonstration makes as a person would.
 It is not part of `make verify` or CI, which start no containers of this kind.
 
 ## Make an appliance
@@ -84,6 +88,16 @@ $A control --root $ROOT status
 
 SOURCE's `status` and CONTROL's `status` say what was submitted and what a valid
 signed receipt shows. Only the latter shows that a transfer was collected.
+
+A LOW transfer that SOURCE's policy does not mark promotable stays
+AWAITING_RECEIPT at CONTROL, although LOW-DROP collects it and signs a receipt:
+`control-sync` asks HIGH-DROP alone (`docs/ARCHITECTURE.md`), so no program
+brings that receipt to CONTROL.
+
+`$A source --root $ROOT retry --authorization /inbox/one.auth` writes the first
+package into its flow again, within the policy's `max_attempts`. It submits the
+package and shows nothing of what arrives: `clapet-sim` releases a transfer id
+once while it runs.
 `control-sync` only fetches receipts: it leaves them in an inbox, and `status`
 shows nothing of them until `control import` has verified them and taken them
 into CONTROL's state. Run `import` after each `control-sync`; it has no network
@@ -182,8 +196,8 @@ section 9.4's and is not changed here.
 `control retire` (`docs/ACCEPTANCE.md` section 9.6, provisional) does the
 emptying: it moves each entry that `import` took out of `data/control-inbox`
 into `data/control-archive` and prints how many. A person runs it. No unit
-runs it, no step of the demonstration does, and `control-sync` cannot: it is
-given no archive and its program removes nothing. Never remove the inbox
+runs it, and `control-sync` cannot: it is given no archive and its program
+removes nothing. The demonstration runs it once, after its transfers. Never remove the inbox
 itself, never the directory: it is the mount point of the networked container.
 Leave `.retire-inbox` in it. A compromised `control-sync` can remove that mark,
 which only makes `retire` refuse.

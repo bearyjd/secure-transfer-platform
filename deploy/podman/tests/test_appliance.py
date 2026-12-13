@@ -1219,6 +1219,184 @@ class DemonstrationTests(unittest.TestCase):
         self.assertIn("clapet", run.running)
 
 
+class LaterActionsTests(unittest.TestCase):
+    """What the demonstration runs after the milestone: a LOW transfer that is
+    not promoted, a SOURCE retry and a CONTROL retire. No container is
+    started."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.appliance = an_appliance(pathlib.Path(directory.name).resolve())
+        for name in definition.DATA:
+            (self.appliance.root / "data" / name).mkdir(parents=True, exist_ok=True)
+        self.demo = demo.Demo(self.appliance, say=lambda _: None)
+
+    def data(self, relative):
+        return self.appliance.root / "data" / relative
+
+    def test_the_actions_and_what_each_must_list(self):
+        sent = {route: demo.Transfer(route, route.lower(), f"{route}-id") for route in demo.ROUTES}
+        spare = demo.Transfer("HIGH", "spare", "spare-id")
+        misplaced = [demo.Transfer("HIGH", "misplaced-high", "m-id")]
+        waiting = demo.Transfer("LOW", "low-only", "w-id")
+        reconciled = [sent["HIGH"], sent["LOW"]]
+        issued = [*reconciled, spare, *misplaced]
+        calls = []
+
+        def low(*args):
+            calls.append(("low", args))
+            return waiting
+
+        self.demo.low_without_promotion = low
+        self.demo.retry_source = lambda *args: calls.append(("retry", args))
+        self.demo.retire_inbox = lambda *args: calls.append(("retire", args))
+        self.demo.operator_actions(sent, spare, misplaced)
+        self.assertEqual(calls, [
+            ("low", (issued, reconciled)),
+            ("retry", (sent["HIGH"], [sent["LOW"], waiting], misplaced)),
+            ("retire", ([*issued, waiting], reconciled))])
+
+    def test_a_low_transfer_that_is_not_promoted_stays_awaiting_its_receipt(self):
+        """LOW-DROP's receipt is verified, nothing is promoted, and CONTROL is
+        required to show no reconciliation."""
+        calls = []
+        receipts = {"LOW": [b"promoted"], "HIGH": [b"one", b"two"]}
+
+        def authorize(route, name):
+            return demo.Transfer(route, name, "w-id", "a-digest")
+
+        def pack(t, policy=None):
+            t.package_digest = "p"
+            calls.append(("pack", t.promotable, policy))
+
+        def service(name, status=demo.ACCEPTED, want=None):
+            calls.append((name, want))
+            if name == "gateway-low":
+                receipts["LOW"] = [b"promoted", b"new"]
+
+        self.demo.authorize = authorize
+        self.demo.label = self.demo.associate = lambda _: None
+        self.demo.pack = pack
+        self.demo.policy_without_promotion = lambda: "data/low-only/source-policy.json"
+        self.demo.released = lambda *_: None
+        self.demo.service = service
+        self.demo.served = lambda route: list(receipts[route])
+        self.demo.receipt = lambda envelope, t, collection, *_: calls.append(("verify", envelope, collection))
+        self.demo.control_takes_receipts = lambda accepted: calls.append(("takes", accepted))
+        self.demo.control_status = lambda want: calls.append(("status", want))
+        done = demo.Transfer("HIGH", "high", "a-id")
+        t = self.demo.low_without_promotion([done], [done])
+        self.assertEqual((t.route, t.promotable), ("LOW", False))
+        self.assertIn(("pack", False, "data/low-only/source-policy.json"), calls)
+        self.assertIn(("promotion", {**demo.promotion_line(), "ineligible": [
+            {"name": "w-id.promote", "code": "NOT_ELIGIBLE"}]}), calls)
+        self.assertIn(("verify", b"new", "LOW"), calls)
+        self.assertEqual(calls[-2:], [
+            ("takes", []),
+            ("status", {"transfers": [{"transfer_id": "a-id", "route": "HIGH", "state": "RECONCILED"},
+                                      {"transfer_id": "w-id", "route": "LOW", "state": "AWAITING_RECEIPT"}]})])
+
+    def test_the_policy_without_promotion_changes_nothing_else(self):
+        original = {"policy_version": 1, "purpose": "synthetic-test", "routes": {
+            "HIGH": {"issuers": ["control-01"]}, "LOW": {"issuers": ["control-01"], "promotable": True}}}
+        installed = self.appliance.root / "config" / "source-send" / "source-policy.json"
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.write_text(json.dumps(original))
+        source = self.demo.policy_without_promotion()
+        made = json.loads((self.appliance.root / source).read_text())
+        self.assertIs(made["routes"]["LOW"].pop("promotable"), False)
+        self.assertIs(original["routes"]["LOW"].pop("promotable"), True)
+        self.assertEqual(made, original)
+        self.assertIs(json.loads(installed.read_text())["routes"]["LOW"]["promotable"], True)
+
+    def test_another_policy_or_spool_is_all_that_a_source_container_is_given_instead(self):
+        specs = []
+        self.demo.container = lambda spec, *_, **__: specs.append(spec)
+        arguments = ["send", "--authorization", "/inbox/x", "--item", "y"]
+        usual = definition.operator("source", arguments).mounts
+        self.demo.source_container(arguments, "/config/source-policy.json", "data/low-only/source-policy.json")
+        self.demo.source_container(arguments, "/spool", "data/aside")
+        self.assertEqual(specs[0].mounts, (*usual, definition.Mount(
+            "data/low-only/source-policy.json", "/config/source-policy.json", read_only=True)))
+        self.assertEqual([(m.target, m.source) for m in specs[1].mounts if m not in usual],
+                         [("/spool", "data/aside")])
+        with self.assertRaises(demo.Failed):
+            self.demo.source_container(arguments, "/nowhere", "data/aside")
+
+    def test_a_retry_counts_an_attempt_and_makes_no_receipt(self):
+        t = demo.Transfer("HIGH", "high", "a-id", "a-digest", package_digest="p")
+        line = {"status": "PENDING", "transfer_id": "a-id", "route": "HIGH", "flow": "route-high",
+                "attempt": 2, "package_digest": "p", "authorization_digest": "a-digest"}
+        listed = []
+        self.demo.source = lambda *args, **_: line
+        self.demo.source_status = listed.append
+        self.demo.served = lambda _: [b"one"]
+        self.data("cds-ingress/route-high").mkdir(parents=True, exist_ok=True)
+        self.demo.retry_source(t, [], [demo.Transfer("LOW", "m", "b-id")])
+        self.assertEqual(listed, [{"transfers": [
+            {"transfer_id": "a-id", "route": "HIGH", "state": "CDS_SUBMITTED", "attempts": 2},
+            {"transfer_id": "b-id", "route": "LOW", "state": "UNKNOWN", "attempts": 1}]}])
+        with self.assertRaises(demo.Failed):
+            # The same line again: the demonstration counts a third attempt.
+            self.demo.retry_source(t, [], [])
+        t.attempts = 1
+        receipts = iter(([b"one"], [b"one", b"two"]))
+        self.demo.served = lambda _: next(receipts)
+        with self.assertRaises(demo.Failed):
+            self.demo.retry_source(t, [], [])
+
+    def retire(self, change=lambda: None):
+        """Runs the retire step with `control retire` played, and returns what
+        was run and which marks were there then."""
+        (self.data("control-inbox") / "batch").write_bytes(b"synthetic batch")
+        (self.data("control-state") / "record").write_bytes(b"synthetic record")
+        marks = (self.data("control-inbox/.retire-inbox"), self.data("control-archive/.retire-archive"))
+        calls = []
+
+        def operator(program, *args, status=demo.ACCEPTED, want=None):
+            calls.append((args, status, want, [mark.exists() for mark in marks]))
+            if args == ("retire",) and status == demo.ACCEPTED:
+                os.rename(self.data("control-inbox/batch"), self.data("control-archive/batch"))
+                change()
+
+        self.demo.operator = operator
+        done = demo.Transfer("HIGH", "high", "a-id")
+        self.demo.retire_inbox([done], [done])
+        return calls
+
+    def test_retire_is_refused_until_a_person_has_marked_both_directories(self):
+        calls = self.retire()
+        status = {"transfers": [{"transfer_id": "a-id", "route": "HIGH", "state": "RECONCILED"}]}
+        self.assertEqual(calls, [
+            (("retire",), demo.REFUSED, {"code": "STATE_UNAVAILABLE"}, [False, False]),
+            (("retire",), demo.ACCEPTED, {"retired": 1, "kept": [], "ignored": 0}, [True, True]),
+            (("status",), demo.ACCEPTED, status, [True, True])])
+
+    def test_a_retire_that_changes_the_state_or_loses_a_batch_fails(self):
+        for change in (lambda: (self.data("control-state") / "record").write_bytes(b"changed"),
+                       lambda: (self.data("control-archive") / "batch").unlink()):
+            with self.subTest(), self.assertRaises(demo.Failed):
+                self.retire(change)
+            for name in ("control-inbox/.retire-inbox", "control-archive/.retire-archive"):
+                self.data(name).unlink(missing_ok=True)
+            (self.data("control-archive") / "batch").unlink(missing_ok=True)
+
+    def test_wait_for_removal(self):
+        path = self.data("cds-ingress") / "x.pkg"
+        demo.wait_for_removal(path, deadline=0)
+        path.write_bytes(b"synthetic")
+        with self.assertRaises(demo.Failed):
+            demo.wait_for_removal(path, deadline=0)
+        mover = threading.Thread(target=os.rename, args=(path, path.with_name("gone")))
+        mover.start()
+        try:
+            demo.wait_for_removal(path, deadline=30)
+            self.assertFalse(path.exists())
+        finally:
+            mover.join()
+
+
 class InboxDocumentationTests(unittest.TestCase):
     """`control import` reads at most 256 entries of CONTROL's inbox
     (docs/ACCEPTANCE.md section 9.4, INBOX_LIMIT). Past that, later receipts are

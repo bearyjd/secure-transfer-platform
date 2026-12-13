@@ -6,7 +6,10 @@
 
 The sixteen steps of docs/HANDOFF.md section 30 for one HIGH and one LOW
 transfer, then the two rejection cases, as tests/end-to-end runs them, with no
-manual input. It builds the images, makes a new appliance with synthetic keys in
+manual input. After them it runs what a person does later: a LOW transfer whose
+policy does not mark it promotable, which stays AWAITING_RECEIPT at CONTROL
+although LOW-DROP signed a receipt for it; one SOURCE `retry`; and `control
+retire` of what `control import` took. It builds the images, makes a new appliance with synthetic keys in
 a directory under TMPDIR, runs it and removes it again. The services and the
 operator commands are started with appliance.py, as the systemd units start
 them; systemd itself is not used. The demonstration also checks what each
@@ -15,7 +18,9 @@ other side's network.
 
 A person's part is played by this program: it copies the bytes read from a
 label picture to SOURCE (nothing is printed or scanned), puts synthetic files in
-SOURCE's ingest directory, and in the wrong-route case moves a package into the
+SOURCE's ingest directory, gives SOURCE a policy without promotion for one send,
+marks CONTROL's inbox and archive for `retire` as README.md says a person does
+(`init` makes no mark), and in the wrong-route case moves a package into the
 other flow, as no program of the platform does.
 
 It waits for events (a line from a container, a file that appears) under a
@@ -155,6 +160,27 @@ def wait_for_file(path, deadline=DEADLINE):
         os.close(descriptor)
 
 
+def wait_for_removal(path, deadline=DEADLINE):
+    """Returns when nothing is at path, told of it by the kernel (inotify). The
+    directory that holds it must be there."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    descriptor = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+    require(descriptor >= 0, "inotify is not available")
+    moved_from, deleted = 0x40, 0x200
+    end = time.monotonic() + deadline
+    try:
+        # Watch, then look: what goes after the look is reported.
+        require(libc.inotify_add_watch(descriptor, os.fsencode(path.parent), moved_from | deleted) >= 0,
+                f"cannot watch {path.parent}")
+        while os.path.lexists(path):
+            remaining = end - time.monotonic()
+            require(remaining > 0, f"still there after {deadline} s: {path}")
+            if select.select([descriptor], [], [], remaining)[0]:
+                os.read(descriptor, 65536)
+    finally:
+        os.close(descriptor)
+
+
 def first_line(process, what, deadline=DEADLINE):
     """The first line a running process writes on standard output."""
     descriptor = process.stdout.fileno()
@@ -200,6 +226,9 @@ class Transfer:
     package_digest: str = ""
     manifest: str = ""
     ciphertext: str = ""
+    # Whether SOURCE's policy marked a LOW transfer for HIGH too.
+    promotable: bool = True
+    attempts: int = 1
 
     @property
     def package(self):
@@ -230,7 +259,7 @@ def promotion_line(*acknowledged):
 
 
 def source_transfers(transfers, state):
-    return {"transfers": [{"transfer_id": t.id, "route": t.route, "state": state, "attempts": 1}
+    return {"transfers": [{"transfer_id": t.id, "route": t.route, "state": state, "attempts": t.attempts}
                           for t in sorted(transfers, key=lambda t: t.id)]}
 
 
@@ -386,23 +415,40 @@ class Demo:
         os.rename(temporary, self.path(f"ingest/{t.item}"))
         self.note(f"{t.route}: {t.item}, {len(t.content)} synthetic bytes")
 
-    def pack(self, t, spool="cds-ingress"):
+    def source_container(self, arguments, target, source):
+        """A SOURCE command as appliance.py gives it, but with another of the
+        appliance's directories at target, or another file at target in one."""
+        spec = definition.operator("source", arguments)
+        if any(m.target == target for m in spec.mounts):
+            mounts = tuple(dataclasses.replace(m, source=source) if m.target == target else m
+                           for m in spec.mounts)
+        else:
+            require(any(target.startswith(f"{m.target}/") for m in spec.mounts), f"SOURCE is given no {target}")
+            mounts = (*spec.mounts, definition.Mount(source, target, read_only=True))
+        return self.container(dataclasses.replace(spec, mounts=mounts), "source")
+
+    def pack(self, t, spool="cds-ingress", policy=None):
         """SOURCE packages the transfer's file into the spool, in its route's
         flow alone. A spool other than the appliance's is the wrong-route
-        case's."""
-        if spool == "cds-ingress":
-            line = self.send(f"{t.name}.scanned", t.item)
+        case's, and a policy other than the appliance's is the transfer's that
+        is not promoted."""
+        arguments = ["send", "--authorization", f"/inbox/{t.name}.scanned", "--item", t.item]
+        if spool != "cds-ingress":
+            line = self.source_container(arguments, "/spool", f"data/{spool}")
+        elif policy:
+            line = self.source_container(arguments, "/config/source-policy.json", policy)
         else:
-            spec = definition.operator("source", ["send", "--authorization", f"/inbox/{t.name}.scanned",
-                                                  "--item", t.item])
-            mounts = tuple(dataclasses.replace(m, source=f"data/{spool}") if m.target == "/spool" else m
-                           for m in spec.mounts)
-            line = self.container(dataclasses.replace(spec, mounts=mounts), "source")
+            line = self.send(f"{t.name}.scanned", t.item)
         want = {"status": "PENDING", "transfer_id": t.id, "route": t.route, "flow": flow(t.route),
                 "authorization_digest": t.digest}
         require({k: line.get(k) for k in want} == want, f"SOURCE answered {line}, want {want}")
         t.package_digest = line["package_digest"]
-        data = self.path(f"{spool}/{flow(t.route)}/{t.package}").read_bytes()
+        held = f"{spool}/{flow(t.route)}/{t.package}"
+        if spool == "cds-ingress" and "clapet" in self.running:
+            # The device takes the package from the flow as soon as it is there.
+            held = f"{spool}/{flow(t.route)}/sent/{t.package}"
+            wait_for_file(self.path(held))
+        data = self.path(held).read_bytes()
         require(t.content[:64] not in data, f"the package of {t.route} holds its content in clear")
         require(hashlib.sha256(data).hexdigest() == t.package_digest, "the package is not the one named")
         self.absent(f"{spool}/{flow(other(t.route))}/{t.package}")
@@ -418,8 +464,9 @@ class Demo:
                                 "/config/appliance", "--package", f"/input/{t.package}")
         want = {"transfer_id": t.id, "route": t.route, "package_digest": t.package_digest,
                 "authorization_digest": t.digest,
-                # SOURCE's policy marks LOW for promotion (D-16, provisional).
-                "recipients": [HIGH] if t.route == HIGH else [HIGH, LOW]}
+                # The appliance's policy marks LOW for promotion (D-16,
+                # provisional).
+                "recipients": [HIGH] if t.route == HIGH else [HIGH, LOW] if t.promotable else [LOW]}
         require({k: line.get(k) for k in want} == want, f"the package inspects as {line}, want {want}")
         t.manifest, t.ciphertext = line["manifest_digest"], line["ciphertext_digest"]
 
@@ -597,6 +644,9 @@ class Demo:
         self.control_takes_receipts([])
         self.control_status(control_transfers([*both, spare, *misplaced], both))
 
+        self.say("=== After the milestone: what a person does later")
+        self.operator_actions(sent, spare, misplaced)
+
         for side in definition.SIDES:
             status = self.stop(f"drop-{side}")
             require(status == 0, f"drop-{side} exited {status} when stopped")
@@ -605,7 +655,8 @@ class Demo:
         require(status == 0, f"clapet exited {status} when stopped")
         require((self.done, self.shown) == (STEPS, REJECTIONS),
                 f"{self.done} steps and {self.shown} rejection cases were run")
-        self.say(f"Demonstration complete: {self.done} steps and {self.shown} rejection cases, in containers.")
+        self.say(f"Demonstration complete: {self.done} steps and {self.shown} rejection cases, in containers,")
+        self.say("then a LOW transfer left AWAITING_RECEIPT, a SOURCE retry and a CONTROL retire.")
 
     def only_promotable(self, t):
         names = sorted(os.listdir(self.path("drop-low/outbox")))
@@ -702,6 +753,108 @@ class Demo:
         require([tree(self.path(d)) for d in states] == untouched, "a drop's state has changed")
         self.note("Neither drop's state has changed, and each gateway holds the package it refused.")
         return misplaced
+
+
+    # ----------------------------------------------------- after the milestone
+
+    def operator_actions(self, sent, spare, misplaced):
+        reconciled = [sent[route] for route in ROUTES]
+        issued = [*reconciled, spare, *misplaced]
+        waiting = self.low_without_promotion(issued, reconciled)
+        self.retry_source(sent[HIGH], [sent[LOW], waiting], misplaced)
+        self.retire_inbox([*issued, waiting], reconciled)
+
+    def policy_without_promotion(self):
+        """A copy of SOURCE's policy that does not mark LOW for promotion, and
+        where it is. The appliance's own policy is not changed."""
+        policy = json.loads((self.root / "config/source-send/source-policy.json").read_bytes())
+        policy["routes"][LOW]["promotable"] = False
+        self.path("low-only").mkdir(mode=0o700)
+        self.path("low-only/source-policy.json").write_text(json.dumps(policy))
+        return "data/low-only/source-policy.json"
+
+    def low_without_promotion(self, issued, reconciled):
+        """A LOW transfer that is not promoted. LOW-DROP collects it and signs a
+        receipt, which nothing carries to CONTROL, so CONTROL must go on showing
+        AWAITING_RECEIPT. Promotion says it is not eligible and sends nothing to
+        HIGH. Returns the transfer."""
+        self.say("--- A LOW transfer that the policy does not mark promotable")
+        before = self.served(LOW)
+        t = self.authorize(LOW, "low-only")
+        t.promotable = False
+        self.label(t)
+        self.associate(t)
+        self.pack(t, policy=self.policy_without_promotion())
+        self.released(t, LOW)
+        entry = {"transfer_id": t.id, "package_digest": t.package_digest}
+        self.service("gateway-low",
+                     want=gateway_line(received=[entry], acknowledged=[{**entry, "result": "COLLECTED"}]))
+        high = self.served(HIGH)
+        self.service("promotion", want={**promotion_line(),
+                                        "ineligible": [{"name": f"{t.id}.promote", "code": "NOT_ELIGIBLE"}]})
+        require(self.served(HIGH) == high, f"HIGH-DROP has a new receipt after {t.id}")
+        served = self.served(LOW)
+        new = [envelope for envelope in served if envelope not in before]
+        require(len(new) == 1 and len(served) == len(before) + 1,
+                f"LOW-DROP serves {len(served)} receipts, {len(new)} of them new")
+        self.receipt(new[0], t, LOW, "low-drop-01", "DIRECT")
+        self.control_takes_receipts([])
+        self.control_status(control_transfers([*issued, t], reconciled))
+        self.note(f"LOW-DROP's signed LOW receipt shows that LOW collected {t.id}.")
+        self.note("CONTROL asks HIGH-DROP alone for receipts, so it has none for this transfer: it stays")
+        self.note("AWAITING_RECEIPT at CONTROL and is not reconciled there.")
+        return t
+
+    def retry_source(self, t, submitted, misplaced):
+        """A person has SOURCE write the first package of t into its flow again.
+        That submits it to the device once more and says nothing of what arrives:
+        clapet-sim releases a transfer id once while it runs, so nothing here
+        waits for a second release. The receipt that reconciled t stays the one
+        there is."""
+        self.say("--- SOURCE retry: the same package submitted once more")
+        receipts = self.served(t.route)
+        line = self.source("retry", "--authorization", f"/inbox/{t.name}.scanned")
+        t.attempts += 1
+        want = {"status": "PENDING", "transfer_id": t.id, "route": t.route, "flow": flow(t.route),
+                "attempt": t.attempts, "package_digest": t.package_digest, "authorization_digest": t.digest}
+        require({k: line.get(k) for k in want} == want, f"SOURCE answered {line}, want {want}")
+        wait_for_removal(self.path(f"cds-ingress/{flow(t.route)}/{t.package}"))
+        # A package this demonstration moved into the other flow is not in the
+        # flow SOURCE looks at.
+        listed = (source_transfers([t, *submitted], "CDS_SUBMITTED")["transfers"]
+                  + source_transfers(misplaced, "UNKNOWN")["transfers"])
+        self.source_status({"transfers": sorted(listed, key=lambda one: one["transfer_id"])})
+        require(self.served(t.route) == receipts, f"the retry of {t.id} changed the receipts")
+        self.note(f"Attempt {t.attempts} of {t.id} was submitted to the device. That is all SOURCE knows of it,")
+        self.note("and it is no new receipt.")
+
+    def mark_for_retire(self):
+        """What README.md has a person do once, before the first retire."""
+        for directory, mark in (("control-inbox", ".retire-inbox"), ("control-archive", ".retire-archive")):
+            self.path(f"{directory}/{mark}").touch(mode=0o600, exist_ok=False)
+            self.note(f"A PERSON'S PART: touch data/{directory}/{mark}")
+
+    def retire_inbox(self, listed, reconciled):
+        """`control retire`: refused until a person has marked the two
+        directories, and then it moves what `import` took into the archive. It
+        records no receipt and changes nothing CONTROL shows."""
+        self.say("--- CONTROL retire: what import took leaves the inbox for the archive")
+        status = control_transfers(listed, reconciled)
+        inbox, archive, state = (self.path(f"control-{d}") for d in ("inbox", "archive", "state"))
+        batches, recorded = tree(inbox), tree(state)
+        require(batches, "the inbox holds nothing to retire")
+        self.note("A new appliance has neither mark, so retire refuses and changes nothing:")
+        self.operator("control", "retire", status=REFUSED, want={"code": "STATE_UNAVAILABLE"})
+        require((tree(inbox), tree(archive), tree(state)) == (batches, [], recorded),
+                "a refused retire changed something")
+        self.mark_for_retire()
+        self.operator("control", "retire", want={"retired": len(batches), "kept": [], "ignored": 0})
+        mark = hashlib.sha256(b"").hexdigest()
+        require(tree(inbox) == [(".retire-inbox", mark)], f"the inbox holds {tree(inbox)}")
+        require(tree(archive) == sorted([(".retire-archive", mark), *batches]),
+                "the archive does not hold what the inbox held")
+        require(tree(state) == recorded, "retire changed CONTROL's state")
+        self.control_status(status)
 
 
 def clean_up(name, root):
