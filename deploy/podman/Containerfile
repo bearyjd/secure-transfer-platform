@@ -22,7 +22,7 @@ COPY deploy/podman/demotool deploy/podman/demotool
 RUN go mod verify \
     && mkdir /out \
     && go build -o /out/ ./cmd/control ./cmd/source ./cmd/gateway ./cmd/receiver \
-        ./cmd/promotion ./cmd/transferctl ./deploy/podman/demotool
+        ./cmd/promotion ./cmd/transferctl ./cmd/opener ./deploy/podman/demotool
 
 # clapet is built from its own sources with its own Makefile, linked statically,
 # and its tests run against that binary. Its flow policy is compiled in.
@@ -69,6 +69,14 @@ FROM scratch AS demotool
 COPY --from=build /out/demotool /demotool
 USER 65532:65532
 ENTRYPOINT ["/demotool"]
+
+# The offline opener (docs/ACCEPTANCE.md section 13). `open` runs it with no
+# network and gives it one recipient key; no service runs it, and `build` leaves
+# it out without --demo.
+FROM scratch AS opener
+COPY --from=build /out/opener /opener
+USER 65532:65532
+ENTRYPOINT ["/opener"]
 
 FROM scratch AS clapet
 COPY --from=build-clapet /src/build/clapet-sim /clapet-sim
