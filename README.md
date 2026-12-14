@@ -22,12 +22,12 @@ version tag and no GitHub release. What `main` holds, as of the last update of
   called delivered without a valid signed receipt. How many tasks are done is
   `python3 -I tools/plan.py done`, which counts any commit that carries a
   task id; [docs/ROADMAP.md](docs/ROADMAP.md) says which are really not done.
-- **Built and not yet run for real:** the definitions of a single-host
+- **Built, not shown in real use:** the definitions of a single-host
   appliance of containers (its demonstration also exports, opens and compares
-  the bytes), and of a test environment on DigitalOcean. The second has never
-  run an L4 test, so AT-20 and AT-21 are unproven. The agent playbooks have
-  run only in a test process with stand-ins, and no scheduled canary run has
-  happened.
+  the bytes), and of a test environment on DigitalOcean. No cloud L4 run of
+  the second is recorded in the repository, and AT-20 and AT-21 are unproven.
+  The current composed agent playbooks have no recorded run on a Paseo daemon,
+  and no scheduled canary run has happened.
 - **Specified only:** the L4 and L6 behaviours (AT-20, AT-21, AT-23, AT-24),
   which have no test; role certificates that name their drop; judging secrets
   in what a program writes; and the designs in `docs/requests/`.
@@ -37,8 +37,8 @@ version tag and no GitHub release. What `main` holds, as of the last update of
   no program uses them: X25519 is what runs. `internal/crypto/samples` holds
   examples only. Cryptographic code written by agents has not been reviewed by
   a person.
-- **License:** AGPL-3.0-or-later is decided (D-25); the LICENSE file has not
-  been added yet.
+- **License:** AGPL-3.0-or-later is decided (D-25); the LICENSE file is not on
+  `main` yet.
 - **Not merged:** open pull requests are not on `main`. `gh pr list` shows
   them.
 

@@ -31,13 +31,14 @@ None has a date. Each says what is true now.
 3. **Factory tooling:** T-204, T-212, T-220, T-221, T-230, T-231, T-240 and
    T-241 are merged (#62, #57, #49, #55, #64, #66, #68, #71), all
    PROVISIONAL. Not finished or not shown: the CI half of T-204, the gate
-   self-test fixtures of T-220, any playbook run on a Paseo daemon, any
-   scheduled canary run. See "Not done" and "Not proven".
-4. **The cloud L4 test, AT-20 and AT-21.** Unproven: `l4.sh` has never run
-   against a cloud. It needs a clean DigitalOcean team and the owner's
-   go-ahead; the token available to the agents today sees a shared team that
-   holds other servers, a production one among them, and must not be used for
-   it.
+   self-test fixtures of T-220, a recorded run of the composed playbooks on a
+   Paseo daemon, any scheduled canary run. See "Not done" and "Not proven".
+4. **The cloud L4 test, AT-20 and AT-21.** Unproven: no cloud run of `l4.sh`
+   is recorded in the repository. `deploy/digitalocean/README.md` asks for a
+   dedicated team used for nothing else. The token available to the agents
+   sees a shared team that holds other servers, a production one among them,
+   and the repository records no permission to use it for this and no
+   go-ahead for a run.
 5. **Multi-host and Raspberry Pi hardware.** The plan for roles on separate
    hosts and a remote test runner, T-260 to T-268, is on `main` (#123); none of
    it is built. D-05 (network interface assignments and the wire leg) is
@@ -83,9 +84,9 @@ not been shown:
 | Task | Missing or not shown |
 | --- | --- |
 | T-156 | No record that a person has read the architecture and threat model text |
-| T-212, T-230 | The toy task ran in a test process with a fake daemon, not on a Paseo daemon |
+| T-212, T-230 | The toy task ran in a test process with a fake daemon; no daemon run of the composed `task` is recorded |
 | T-220 | The gate self-test has no fixture for the coverage floor or the fuzz check |
-| T-231 | Not run on a Paseo daemon; `integrate` not run on a real wave |
+| T-231 | No recorded daemon run; `integrate` not run on a real wave |
 | T-240 | No scheduled run, and no full canary run against current main |
 | T-241 | No record from a run with real agents |
 
@@ -97,7 +98,7 @@ same ids, so it offers T-261, which waits for T-260.
 | Task | Role | Waits for | What it is |
 | --- | --- | --- | --- |
 | T-204 | lead | a person | The CI half: the workflow that validates the playbooks on every change to `.paseo/` |
-| T-260 | lead | a person to read it | Contract: one topology file naming each role's host; certificates and pins per host |
+| T-260 | lead | a lead to write it, then a person to read it | Contract: one topology file naming each role's host; certificates and pins per host. `docs/MULTIHOST.md` does not exist yet |
 | T-261 | infra | T-260 | Topology loader and validator |
 | T-262 | infra | T-261 | Drop certificates and pins for a topology |
 | T-263 | infra | T-261, T-262 | The appliance driven by a topology |
@@ -134,7 +135,9 @@ they are "sequenced in `tasks/tasks.toml`"; the file holds none of them.
   chosen direction and nothing uses them), and retention, deletion and backup
   (D-26).
 - The LICENSE file for D-25, after a check that the dependencies are
-  compatible.
+  compatible. It is being added under a planned task, T-269; on `main` there
+  is neither the task nor the file. The owner confirmed on 2026-12-14 that
+  D-25 covers clapet.
 - A release in containers (what exists and what is missing is in
   `deploy/podman/KEYS-AND-CONFIG.md`), and a Docker run of the appliance.
 
@@ -189,15 +192,31 @@ updated; the heading of a file is not its status.
   rule of #108 needs (`docs/requests/T-005.md`, item 25).
 - How much of a key in a program's output is enough to fail a test (D-39).
 - Reading the retrieval entries of the architecture and the threat model
-  (T-156), and the topology contract when T-260 is written.
+  (T-156).
+- The topology contract of T-260: a lead first has to write
+  `docs/MULTIHOST.md`, which does not exist, and a person then reads it.
+- Allowing one test line for T-120 to change (`docs/requests/T-120.md`,
+  section 8). The owner's choice in `docs/requests/D-19.md` is that `init`
+  creates the two marks `control retire` needs on a new installation. A test
+  of T-120 requires that `init` leave no file under `data/`, so `init` makes
+  no mark and `retire` refuses until a person has made them.
+- What `docs/requests/T-120.md` says a person must decide: who removes the
+  inbox entries that `import` refuses, which `retire` never moves and which
+  still count toward the 256; what bounds `data/control-archive`; whether a
+  unit should run `import` and `retire` (section 8). And CONTROL asks
+  HIGH-DROP alone for receipts, so a LOW transfer that is not promotable is
+  never reconciled: either CONTROL also takes LOW-DROP's receipts, or policy
+  requires every LOW transfer to be promotable (section 10).
+- The LICENSE file for D-25 (planned task T-269): its plan and the file have
+  yet to reach `main`.
 - Pushing the T-204 workflow commit (local branch `night/T-204-ci` on the build
   host).
 - Merging the T-220 gate self-test fixtures (commit `b3d6452`, on the local
   branch `night/T-202-fixtures-T-220`); the owner's answer 13 of 2026-11-30 was
   to merge them right after T-220 (`docs/requests/T-220.md`).
-- Moving the plugin pin together with `validate.mjs`: on 2026-12-14 the pin was
-  older than the plugin installed on the build host
-  (`docs/requests/T-204.md`).
+- Moving the plugin pin. `docs/requests/T-204.md`, question 4, recommends
+  doing it in the same change as a plugin update; nothing compares the pinned
+  commit with the installed plugin.
 - Whether to install the nightly canary timer (`scripts/canary.py schedule`).
 - What counts as a release: see "Questions for the owner" below.
 - The evaluation D-01 calls for, after the first milestone and the soak suite,
@@ -205,19 +224,18 @@ updated; the heading of a file is not its status.
 - T-900 and T-901, which need people and equipment.
 - Recording D-34 to D-38.
 - Enabling the merge queue (the gate is ready for it, #118).
-- A clean DigitalOcean team, and a go-ahead, before any cloud run.
 - Moving a status in the register: only a person does. D-09, D-14 and the
   others still Provisional need confirming before real use.
 - Whether to install the nightly soak timer on a host (`tests/soak/schedule/`).
-- The first live run of `l4.sh` on DigitalOcean, which costs money, on a team
-  that holds nothing else.
+- A cloud run of `l4.sh`, which costs money: the dedicated DigitalOcean team
+  its README asks for, and a go-ahead.
 
 ## Not proven
 
 - **AT-20 and AT-21 (L4).** `python3 tools/plan.py check` prints them as NOT
-  PROVEN on every run. No cloud run of `l4.sh` has ever been made, and no judged
-  test of them exists; the probes of `deploy/digitalocean/l4/suite.py` are
-  provisional. Even a passing run would not be authenticated (TM-38).
+  PROVEN on every run. No cloud run of `l4.sh` is recorded in the repository,
+  and no judged test of them exists; the probes of
+  `deploy/digitalocean/l4/suite.py` are provisional. Even a passing run would not be authenticated (TM-38).
 - **AT-23 and AT-24 (L6).** Physical reverse communication and alternative
   network paths: tests by people on real equipment.
 - **No physical diode.** None is bought (D-03). The cross-domain device is
@@ -225,9 +243,11 @@ updated; the heading of a file is not its status.
 - **No accreditation or assessment.** Nothing here is accredited, and the
   cloud provider is commercial and unauthorized for real data (D-20).
 - **No scheduled soak has been run**; the soak runs on loopback.
-- **No playbook has been run on a Paseo daemon.** They have run in the plugin's
-  loader and runtime inside a test process, with a fake daemon and stand-ins.
-  Neither `make verify` nor CI runs those tests.
+- **The current composed playbooks have no recorded run on a Paseo daemon.**
+  An earlier, single-file `task` playbook did run once on one (T-003,
+  2026-11-27). The composed ones have run in the plugin's loader and runtime
+  inside a test process, with a fake daemon and stand-ins. Neither
+  `make verify` nor CI runs those tests.
 - **The canary.** Its five bugs were all detected on the branch that holds the
   checks it depends on, before those were on main. Against main at `5fe7927`,
   on a loaded host, the control run did not finish within its limit; each bug

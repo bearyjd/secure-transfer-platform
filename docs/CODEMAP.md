@@ -159,8 +159,8 @@ The `Makefile` lists its targets at its top, as follows:
 
 ## Agent workflow (`.paseo/plugins/playbooks/`)
 
-`docs/PROCESS.md` section 12 says how the playbooks fit together. None has been
-run on a Paseo daemon.
+`docs/PROCESS.md` section 12 says how the playbooks fit together. The current
+composed playbooks have no recorded run on a Paseo daemon.
 
 | Path | What |
 | --- | --- |
@@ -199,6 +199,6 @@ each part.
 | [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance: every service and `clapet-sim` as a container of its own, on one machine, with rootless podman. `appliance.py` makes and runs it (with `export` and `open` for a collected package and `control retire`), `demo.py` is the milestone demonstration in containers followed by retry, retire, export and open, `demotool/` is a command for `demo.py`, `KEYS-AND-CONFIG.md` is a design note on keys and configuration, `tests/` holds the Python tests of the definition, which `definition_test.go` runs |
 | [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units of the single-host appliance |
 | [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: the first slice of the virtual test environment (`bench.py`; its Python tests are in `tests/`) |
-| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean: `up.sh`, `test.sh`, `l4.sh` with `l4/` (`suite.py`, `probe.py`), `down.sh` and the expiry reaper `reaper.py`. Its README: "`l4.sh` has never been run against a cloud". `definition_test.go` runs the Python tests under `tests/` |
-| [`infrastructure/`](../infrastructure/README.md) | OpenTofu for the virtual test environment. Its README: "Nothing here has been applied to a real account" |
+| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean: `up.sh`, `test.sh`, `l4.sh` with `l4/` (`suite.py`, `probe.py`), `down.sh` and the expiry reaper `reaper.py`. No cloud run of `l4.sh` is recorded in the repository. `definition_test.go` runs the Python tests under `tests/` |
+| [`infrastructure/`](../infrastructure/README.md) | OpenTofu for the virtual test environment |
 | `config/*.example.yaml` | Seven example files, for CONTROL, SOURCE, the two gateways, the two receivers and promotion; each starts with a comment on what it is, except `source.example.yaml`, which starts with `{` and has none |

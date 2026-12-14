@@ -185,7 +185,10 @@ valid signed receipt.
   standard library advisories reported by `govulncheck`. T-003, #105 (T-003 may
   change `deploy/podman/Containerfile`: plan, #104).
 - Known gaps: enabling the units, boot and lingering have not been tried;
-  there is no release in container images; Docker is untested.
+  there is no release in container images; Docker is untested. `init` makes
+  no mark for `control retire`, so a person makes both first; and a LOW
+  transfer that is not promotable is never reconciled by CONTROL
+  (`docs/requests/T-120.md`, sections 8 and 10).
 
 ### Cloud test environment
 
@@ -198,10 +201,11 @@ valid signed receipt.
   real, #85.
 - Soak and fault-injection suite on loopback (`tests/soak/`). T-140, #70,
   PROVISIONAL. No scheduled soak has been run.
-- Known gaps: **`l4.sh` has never run against a cloud, so AT-20 and AT-21 are
-  unproven**, and nothing here is L4 evidence. The record of a cloud run is
-  not authenticated (threat row TM-38, #86). Nothing in `infrastructure/` has
-  been applied to a real account.
+- Known gaps: **no cloud run of `l4.sh` is recorded in the repository, and
+  AT-20 and AT-21 are unproven**. The record of a cloud run is not
+  authenticated (threat row TM-38, #86). The one live run on DigitalOcean
+  that `deploy/digitalocean/README.md` records is the bench run of
+  2026-12-01, which was not an L4 run.
 
 ### Testing and the gate
 
@@ -300,10 +304,11 @@ valid signed receipt.
   (#110); T-252 added (#120); T-260 to T-268, roles on separate hosts and a
   remote test runner (#123). T-260 to T-268 are **not done**: only their plan
   is on `main`, though `plan.py done` lists T-260.
-- Known gaps: **none of the playbooks has been run on a Paseo daemon with real
-  agents.** Their tests use the plugin's loader and runtime in a test process
-  with a fake daemon and stand-ins, and neither `make verify` nor CI runs
-  them. No scheduled canary run has happened, and no full canary run has been
+- Known gaps: **the current composed playbooks have no recorded run on a Paseo
+  daemon.** An earlier, single-file `task` playbook ran once on one (T-003,
+  2026-11-27). The tests of the current ones use the plugin's loader and
+  runtime in a test process with a fake daemon and stand-ins, and neither
+  `make verify` nor CI runs them. No scheduled canary run has happened, and no full canary run has been
   made against current main: the last attempt's control run did not finish
   within its limit on a loaded host (`docs/requests/T-240.md`).
 
