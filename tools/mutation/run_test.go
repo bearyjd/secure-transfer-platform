@@ -122,6 +122,67 @@ func TestOutputIsCapped(t *testing.T) {
 	}
 }
 
+func TestCappedKeepsTheStartAndTheEnd(t *testing.T) {
+	start := strings.Repeat("a", maxOutput)
+	for name, c := range map[string]struct {
+		after []string
+		want  string
+	}{
+		"nothing more":         {nil, ""},
+		"all of the rest fits": {[]string{"b\n", "c\n"}, "b\nc\n"},
+		"the middle is left out": {
+			[]string{strings.Repeat("b", 3*tailOutput), "half a line\nlast\n"}, "\nlast\n"},
+		"no line ends in the end": {[]string{strings.Repeat("b", tailOutput+1)}, "\n"},
+	} {
+		var w capped
+		for _, p := range append([]string{start}, c.after...) {
+			if n, err := w.Write([]byte(p)); n != len(p) || err != nil {
+				t.Fatalf("%s: wrote %d, %v", name, n, err)
+			}
+		}
+		if got := string(w.kept()); got != start+c.want {
+			t.Errorf("%s: %d bytes, ending %q", name, len(got), got[max(0, len(got)-20):])
+		}
+	}
+}
+
+// The end of the output says how the run went, however much came before it.
+func TestGoCommandThatPrintsTooMuchStillSaysHowItEnded(t *testing.T) {
+	goScript(t, `head -c `+strconv.Itoa(maxOutput+4*tailOutput)+` /dev/zero; printf '\nlast\n'; exit 3`)
+	stdout, _, status, err := goCommand(context.Background(), t.TempDir(), nil, "test")
+	if !errors.Is(err, errTooMuch) || status != 3 || !strings.HasSuffix(string(stdout), "\nlast\n") {
+		t.Errorf("%d bytes, status %d, %v", len(stdout), status, err)
+	}
+}
+
+func TestOnlyARunWithAnEditMayPrintTooMuch(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"p/p.go": "package p\n"})
+	edit := mutant{file: "p/p.go", start: 8, end: 9, with: "q"}
+	for name, c := range map[string]struct {
+		events string
+		status int
+		want   outcome
+	}{
+		"passed":     {eventPass, 0, survived},
+		"failed":     {eventFail, 1, killed},
+		"ran late":   {eventLate, 1, timedOut},
+		"no verdict": {eventStart, 1, noVerdict},
+	} {
+		flooded := func(context.Context, string, []string, ...string) ([]byte, []byte, int, error) {
+			return []byte(c.events), nil, c.status, errTooMuch
+		}
+		r := runner{goTool: flooded, root: root, work: t.TempDir()}
+		got, err := r.test(context.Background(), "p", &edit, []byte("package p\n"), time.Second)
+		if err != nil || got.outcome != c.want {
+			t.Errorf("%s: outcome %d, %v", name, got.outcome, err)
+		}
+		if _, err := r.test(context.Background(), "p", nil, nil, time.Second); !errors.Is(err, errTooMuch) {
+			t.Errorf("%s: without an edit: %v", name, err)
+		}
+	}
+}
+
 // goScript puts a script named go first on the path.
 func goScript(t *testing.T, script string) {
 	t.Helper()
