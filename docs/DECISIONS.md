@@ -36,7 +36,7 @@ Agents never change a status. To propose a change, write
 | D-22 | Display revision and mounting | Open | Measure before any enclosure work |
 | D-23 | Power supply quantities | Open | Confirm four were ordered |
 | D-24 | Project and repository name | Decided | Keep `secure-transfer-platform` |
-| D-25 | License | Decided | AGPL-3.0-or-later (ADR 0011). The LICENSE file is still to be added, after a check that dependencies are compatible |
+| D-25 | License | Decided | AGPL-3.0-or-later (ADR 0011). The text is in LICENSE, added after a check that dependencies are compatible (T-269) |
 | D-26 | Retention, deletion and backup | Open | None defined for real use. Development keeps nothing beyond a run; test environments are destroyed after each run |
 | D-27 | Vulnerability database used by the gate | Decided | Latest database, no older than 7 days at scan time (`VULNDB_MAX_AGE_DAYS`). A stale or future-dated snapshot fails the gate. Not pinned. |
 | D-28 | Coverage floor for changed lines | Provisional | At least 90% of the Go lines a task changes are run by tests (ADR 0012) |

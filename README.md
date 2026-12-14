@@ -76,3 +76,7 @@ python3 -I -B deploy/podman/demo.py              # the same, in containers, then
 What a person still does is in [docs/PROCESS.md](docs/PROCESS.md), section 14.
 
 The cross-domain device is clapet, in `clapet/`. It is software.
+
+## License
+
+AGPL-3.0-or-later (D-25). The text of the license is in [LICENSE](LICENSE).
