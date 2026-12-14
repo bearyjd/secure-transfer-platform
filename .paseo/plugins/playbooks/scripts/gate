@@ -10,6 +10,9 @@ verdict, the reason, and the commit judged. Passed only when gate.sh exits 0 and
 ends with its own PASS line for the task, on a checkout that holds the commit at
 HEAD and nothing else, ignored files included, and is the same afterwards. A
 fetch that fails gives no judgement: an old origin/main would require less.
+
+Each verdict is recorded for the run's metrics (metrics_lib), with the tests
+seen to pass only sometimes; a verdict that cannot be recorded is not given.
 """
 import importlib.util
 import os
@@ -24,6 +27,7 @@ sys.pycache_prefix = os.devnull
 _found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
 lib = importlib.util.module_from_spec(_found)
 _found.loader.exec_module(lib)
+metrics = lib.beside("metrics_lib")
 
 BASE = "origin/main"
 
@@ -35,8 +39,12 @@ def step():
     lib.git(root, "fetch", "--quiet", "origin", "main")
     judged = lib.head(root)
 
+    seen = metrics.GateOutput()
+
     def verdict(word, reason):
         reason = lib.cut(lib.one_line(reason, None), lib.REASON_ROOM)
+        # Recorded first: no verdict is given that could not be counted.
+        metrics.event(lib, root, "gate", outcome=word, commit=judged, repeated=seen.repeated, flaky=seen.flaky())
         lib.report(word, reason, summary_room=300, verdict=word, reason=reason, commit=judged)
 
     if judged != checked:
@@ -55,7 +63,7 @@ def step():
     if left:
         return verdict("rejected", "uncommitted changes, ignored files included: the gate reads them and "
                        f"they are not in the commit: {', '.join(left)}")
-    status, tail = lib.stream(["scripts/gate.sh", task, BASE], root)
+    status, tail = lib.stream(["scripts/gate.sh", task, BASE], root, watch=seen.line)
     if status != 0 or not tail or tail[-1] != f"gate: PASS {task}":
         said = " / ".join(tail)[-1700:]
         return verdict("rejected", f"scripts/gate.sh {task} {BASE} did not pass (status {status}): {said}")

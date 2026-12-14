@@ -22,6 +22,7 @@ sys.pycache_prefix = os.devnull
 _found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
 lib = importlib.util.module_from_spec(_found)
 _found.loader.exec_module(lib)
+metrics = lib.beside("metrics_lib")
 
 ROUTES = {"passed": "passed", "approved": "passed", "rejected": "rejected", "changes_requested": "rejected"}
 VERDICT = re.compile("|".join(ROUTES))
@@ -30,6 +31,9 @@ VERDICT = re.compile("|".join(ROUTES))
 def step():
     word = lib.env("PLAYBOOK_INPUT_VERDICT", VERDICT)
     reason = os.environ.get("PLAYBOOK_INPUT_REASON", "")
+    # The review is a role, so no script of its own sees it run: this step does.
+    if os.environ.get("PLAYBOOK_STEP_ID") == "review_verdict":
+        metrics.event(lib, lib.checkout(), "review", outcome=ROUTES[word])
     # Longer than other summaries: a reviewer's findings travel in it.
     lib.report(ROUTES[word], f"{word}: {reason}", summary_room=lib.ROUTE_ROOM)
 

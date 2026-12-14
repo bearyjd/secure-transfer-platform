@@ -1,0 +1,7 @@
+title: Regression tests writer
+readonly: false
+# Not the implementer's provider (roles/implementer), so that one model's reading
+# of a defect does not both write and pass its test.
+agent:
+  provider: codex
+  model: gpt-6.2-sol

@@ -28,6 +28,7 @@ sys.pycache_prefix = os.devnull
 _found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
 lib = importlib.util.module_from_spec(_found)
 _found.loader.exec_module(lib)
+metrics = lib.beside("metrics_lib")
 
 # A test, fuzz target or example (TestMain is one) declared at the start of a
 # line, as gofmt writes it. This only finds names; make unit-check reads the Go
@@ -151,7 +152,9 @@ def step():
             raise Rejected("spec_commit must be the full commit id, as git rev-parse HEAD prints it")
         count = judge(root, task, given)
     except Rejected as e:
+        metrics.event(lib, root, "spec_check", outcome="rejected")
         return lib.report("rejected", str(e), spec_commit="none", units=0)
+    metrics.event(lib, root, "spec_check", outcome="success")
     lib.report("success", f"{count} unit(s) of {task} at {given}", spec_commit=given, units=count)
 
 
