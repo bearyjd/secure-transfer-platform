@@ -186,7 +186,8 @@ func (o outcome) kills() bool { return o == killed || o == timedOut }
 // ran is what one run said.
 type ran struct {
 	outcome outcome
-	// elapsed is how long the tests ran, if they passed.
+	// elapsed is how long the tests ran, as the go command says at the end of a
+	// run that passed or failed.
 	elapsed time.Duration
 	// printed is the text a reader wants to see.
 	printed string
@@ -231,6 +232,7 @@ func readRun(stdout []byte, status int) ran {
 			r.elapsed = time.Duration(ev.Elapsed * float64(time.Second))
 		case "fail":
 			failed = true
+			r.elapsed = time.Duration(ev.Elapsed * float64(time.Second))
 		}
 	}
 	r.printed = printed.String()
@@ -333,6 +335,12 @@ func (r runner) test(ctx context.Context, dir string, m *mutant, source []byte, 
 		return ran{}, fmt.Errorf("run the tests of %s: %w", dir, err)
 	}
 	result = readRun(stdout, status)
+	// The test binary's own line about its timer can land in the middle of a
+	// line the test is printing, and then readRun does not see it. A run that
+	// failed after all the time it was allowed ran out of it all the same.
+	if result.outcome == killed && result.elapsed >= allowed {
+		result.outcome = timedOut
+	}
 	result.printed += string(stderr)
 	return result, nil
 }
