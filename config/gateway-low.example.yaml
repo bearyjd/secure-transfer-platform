@@ -1,0 +1,48 @@
+# Example for a LOW-GATEWAY. Synthetic data only.
+#
+# cmd/gateway reads no configuration file and no environment variable. This file
+# lists what one invocation is given as flags (docs/ACCEPTANCE.md section 6):
+#
+#   gateway run-once --appliance <file> --spool <dir> --state <dir> ...
+#   gateway status   --appliance <file> --state <dir>
+#
+# Every path and address is a placeholder. Nothing here is a secret, and no key
+# or certificate belongs in this repository.
+#
+# What a deployment has to provide:
+#
+# - The appliance file is one record 10 (docs/PROTOCOL.md) with role
+#   LOW-GATEWAY. The role is the gateway's route. Its max_package_size is the
+#   configured limit, and its manifest-signing entries of trusted are the only
+#   keys whose manifests are accepted.
+# - Memory: a package is read and decoded whole. With max_package_size at the
+#   parser ceiling of 64 MiB, one run was measured to take up to about 570 MiB,
+#   and at 16 MiB up to about 135 MiB. Give a run at least ten times
+#   max_package_size and 64 MiB besides (measured on one machine,
+#   PROVISIONAL, docs/requests/T-070.md). A run that is killed for want of
+#   memory while it takes a package in meets the same package at the next run,
+#   before any upload, so the whole gateway stops.
+# - The spool is the CDS egress spool of the LOW route, and of no other.
+# - The state directory is the gateway's own, writable by nobody else, on the
+#   same file system as the spool, neither inside the other, and kept across
+#   restarts. It belongs to the route it was first used with. One run at a time
+#   uses it. Nothing in it is removed by the gateway once it is recorded, so it
+#   grows.
+# - The receiver's certificate is the very one in server-cert, issued by
+#   server-ca, valid for the host in the receiver URL, and carries the DNS name
+#   low-drop.synthetic.invalid (synthetic certificates only; production naming is
+#   open, D-19).
+#
+# run-once processes what is present and exits; something else has to start it
+# again. An acknowledgement from a receiver is not a receipt and does not show
+# that anything was delivered.
+command: run-once
+flags:
+  appliance: /path/to/low-gateway/appliance.cbor
+  spool: /path/to/cds/egress-low
+  state: /path/to/low-gateway/state
+  receiver: https://127.0.0.1:8443
+  server-ca: /path/to/low-gateway/tls/server-ca.pem
+  server-cert: /path/to/low-gateway/tls/server-cert.pem
+  client-cert: /path/to/low-gateway/tls/client-cert.pem
+  client-key: /path/to/low-gateway/tls/client-key.pem

@@ -1,0 +1,9 @@
+[Unit]
+Description=Secure transfer platform: run the HIGH gateway when its spool changes
+
+[Path]
+PathChanged=@ROOT@/data/high-side/spool
+Unit=stp-gateway-high.service
+
+[Install]
+WantedBy=stp.target

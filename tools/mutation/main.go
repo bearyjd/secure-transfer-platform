@@ -25,9 +25,13 @@
 //     be written so that it builds survives;
 //   - any other edit that does not parse or that the type checker rejects is
 //     not a mutant and is not counted. A function of which no mutant can be
-//     made is named; if it had edits and all were rejected, it counts as one
-//     survivor, and if there was nothing in it to edit, it is not counted;
+//     made is named; if it had edits and all were rejected, or its package has
+//     no test, it counts as one survivor, and if there was nothing in it to
+//     edit and its package has a test, it is not counted;
 //   - a mutant that runs out of time is killed, and is printed;
+//   - a run with an edit that prints more than maxOutput is judged by the start
+//     and the end of what it printed; a run without an edit that does, is an
+//     error;
 //   - a mutant that does not build all the same, that gives no verdict, or that
 //     no test run could see (its file is not built here, its package uses cgo
 //     or has no test) survives;

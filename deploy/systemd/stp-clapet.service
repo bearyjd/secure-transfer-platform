@@ -1,0 +1,14 @@
+[Unit]
+Description=Secure transfer platform: clapet, the CDS simulator
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -B @APPLIANCE@ run --root @ROOT@ clapet
+KillMode=mixed
+TimeoutStopSec=60
+ExecStopPost=-/usr/bin/podman rm --force --ignore @NAME@-clapet
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=stp.target

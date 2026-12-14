@@ -212,8 +212,10 @@ ceiling and configured limit".
 ## 1. Transfer authorization
 
 Issued by CONTROL, printed in the QR label, scanned by SOURCE. The QR symbol
-carries the signed envelope's bytes; how they are put into the symbol, and
-whether 1024 bytes scan reliably, is for T-020 to prove.
+carries the signed envelope's bytes; how they are put into the symbol is for
+T-020 to prove. That a label carrying 1024 bytes scans reliably is not shown
+by T-020 or any other software test: it is for T-901 to check, by a person
+with the printer and the scanner.
 
 **Provenance on the label needs a decision.** The handoff says sensitive
 provenance must not appear in plaintext on the label unless authorized.

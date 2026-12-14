@@ -1,0 +1,10 @@
+# The cadence is provisional (docs/requests/T-120.md).
+[Unit]
+Description=Secure transfer platform: run promotion every minute
+
+[Timer]
+OnCalendar=minutely
+Unit=stp-promotion.service
+
+[Install]
+WantedBy=stp.target

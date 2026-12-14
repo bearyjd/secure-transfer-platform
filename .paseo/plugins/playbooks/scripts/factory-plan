@@ -28,8 +28,12 @@ _found.loader.exec_module(lib)
 
 MAIN = "refs/remotes/origin/main"
 # What the harness judged (the playbooks, the gate and its self-test) and what
-# the plan is read from. A task runs off the origin/main of the moment it starts.
-JUDGED = (*lib.JUDGE, "tools", "tasks", "tests/gate-selftest", "acceptance/matrix.toml")
+# the plan is read from. A task runs off the origin/main of the moment it starts,
+# so what the product is built from may move under the factory. The unit loop's
+# list holds that too, for another purpose; it is left out here.
+PRODUCT = ("go.mod", "go.sum", "vendor")
+JUDGED = (*(p for p in lib.JUDGE if p not in PRODUCT), "tools", "tasks", "tests/gate-selftest",
+          "acceptance/matrix.toml")
 # A line of plan.py ready: id, two spaces, role padded with spaces, title.
 LINE = re.compile(r"(T-[0-9]{3})  (lead|tests|implementer|infra) +\S.*")
 BUILDS = "implementer"

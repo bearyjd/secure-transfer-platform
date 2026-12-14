@@ -1,0 +1,13 @@
+# The scheduled soak run (tests/soak/README.md). Installed by a person, as a
+# user unit, on a machine that is given over to it. It expects a checkout of the
+# revision to be soaked at ~/stp-soak, and updates nothing itself.
+[Unit]
+Description=Soak and fault-injection run on synthetic data
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/stp-soak
+# Report directory, rounds and seed.
+ExecStart=%h/stp-soak/tests/soak/run.sh %h/stp-soak-reports 500 1
+# Longer than go test's own limit in run.sh, so that go test ends first.
+TimeoutStartSec=13h

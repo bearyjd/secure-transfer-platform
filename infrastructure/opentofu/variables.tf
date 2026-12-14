@@ -68,6 +68,19 @@ variable "operator_cidr" {
   }
 }
 
+# The first slice's bench runs on the default. An L4 run (l4.sh) asks for
+# Debian 13, whose podman is new enough for deploy/podman.
+variable "image" {
+  description = "Image of the three droplets."
+  type        = string
+  default     = "ubuntu-24-04-x64"
+
+  validation {
+    condition     = contains(["ubuntu-24-04-x64", "debian-13-x64"], var.image)
+    error_message = "image must be ubuntu-24-04-x64 or debian-13-x64."
+  }
+}
+
 variable "ssh_public_key" {
   description = "Public half of the SSH key generated for this run."
   type        = string

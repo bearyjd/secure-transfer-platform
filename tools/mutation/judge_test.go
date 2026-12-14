@@ -125,6 +125,19 @@ func TestAPackageWithoutATestFails(t *testing.T) {
 	}
 }
 
+// No edit fits a body that only returns a call with several results. Without a
+// test such a function does not pass for want of one.
+func TestAPackageWithoutATestFailsWithNothingToEdit(t *testing.T) {
+	status, out, _ := realRun(t, nil, map[string]string{
+		"p/p.go": "package p\n\nimport \"strconv\"\n\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n"})
+	if status != 1 {
+		t.Fatalf("status %d\n%s", status, out)
+	}
+	wantLines(t, out, "verify-mutation: p/p.go:5: Parse: no mutant of it can be made",
+		"p/p.go:5: mutant-survived: Parse: column 1: no-edit: nothing here can be edited: the package has no test",
+		"verify-mutation: p/p.go:5: Parse: 0 of 1 mutant(s) killed", "verify-mutation: mutants: FAIL")
+}
+
 func TestAChangeWithoutAChangedFunctionPasses(t *testing.T) {
 	status, out, _ := realRun(t, map[string]string{"p/p.go": pairHead},
 		map[string]string{"p/p.go": "// Package p.\n" + pairHead, "p/p_test.go": weakTest})
@@ -194,6 +207,28 @@ func TestAnEditThatNeverEndsIsKilledByTime(t *testing.T) {
 	}
 	wantLines(t, stdout.String(),
 		`p/p.go:5: mutant-timed-out: Count: column 4: increment: "i++" became "i--": counted as killed`)
+}
+
+// An edit that prints without end is judged as any other that never ends, and
+// does not end the check.
+func TestAnEditThatPrintsWithoutEndIsKilledByTime(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	short := standardLimits()
+	short.floor = 5 * time.Second
+	short.factor = 1
+	dir := input(t, asked, nil, map[string]string{
+		"p/p.go": "package p\n\nimport (\n\t\"log\"\n\t\"strings\"\n)\n\nfunc Count(n int) (total int) {\n" +
+			"\tfor i := 0; i < n; i++ {\n\t\tlog.Print(strings.Repeat(\"x\", 1<<16))\n\t\ttotal++\n\t}\n\treturn total\n}\n",
+		"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestCount(t *testing.T) {\n" +
+			"\tif Count(3) != 3 {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	status := run(context.Background(), []string{"-input", dir, "-jobs", "2"},
+		environment{goTool: goCommand, now: clock(), limits: short}, &stdout, &stderr)
+	if status != 0 {
+		t.Fatalf("status %d\n%s%s", status, stdout.String(), stderr.String())
+	}
+	wantLines(t, stdout.String(),
+		`p/p.go:9: mutant-timed-out: Count: column 22: increment: "i++" became "i--": counted as killed`)
 }
 
 // judgeWith judges pairHead with a stand-in for go test.
