@@ -10,6 +10,7 @@ documents below and the comment at the top of the file in question.
 | `README.md` | What this is and what state it is in |
 | `CHANGELOG.md` | What is on `main`, under Unreleased, by area; there has been no release |
 | `AGENTS.md` | Rules for agents working in this repository |
+| `LICENSE` | The GNU AGPL-3.0 text; the licence is AGPL-3.0-or-later (D-25, `docs/adr/0011-license-agpl.md`) |
 | `docs/ARCHITECTURE.md` | Integrated architecture |
 | `docs/PROTOCOL.md` | Shared records and their encoding |
 | `docs/ACCEPTANCE.md` | Acceptance interface: the contract between the tests under `tests/acceptance/` and the code they judge |

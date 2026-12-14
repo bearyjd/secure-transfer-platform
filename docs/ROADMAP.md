@@ -4,9 +4,9 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` at commit `346f695` (#64)
-plus #66, #68, #71 and #108, and go stale at the next merge; recompute them
-rather than trust them.
+given with it. The figures are for `origin/main` at commit `b72fb44` (#127)
+plus #129 (T-269), and go stale at the next merge; recompute them rather than
+trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
 is not delivered until a valid signed receipt says so.
@@ -56,20 +56,20 @@ None has a date. Each says what is true now.
 
 ## Where the plan stands
 
-`python3 -I tools/plan.py check` reports 65 tasks and 33 acceptance tests.
-`python3 -I tools/plan.py done` lists 55 task ids, found in the commit subjects
+`python3 -I tools/plan.py check` reports 66 tasks and 33 acceptance tests.
+`python3 -I tools/plan.py done` lists 56 task ids, found in the commit subjects
 on `origin/main`. **That is a count of ids, not of finished tasks:** a plan
 commit, or a part of a task, that carries a task id counts. Two listed ids are
 **not done**: T-204, whose CI half is missing, and T-260, of which only the
-plan (#123) is on `main`. So 53 of the 65 tasks are done, and 12 are not:
-T-204, T-260 to T-268, T-900 and T-901. (The 55 is what the command gives; the
-53 is after correcting for T-204 and T-260 by hand.)
+plan (#123) is on `main`. So 54 of the 66 tasks are done, and 12 are not:
+T-204, T-260 to T-268, T-900 and T-901. (The 56 is what the command gives; the
+54 is after correcting for T-204 and T-260 by hand.)
 
 Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 
 | Area | Tasks done |
 | --- | --- |
-| Contracts, decisions and documents | T-001 to T-008, T-156 |
+| Contracts, decisions, documents and licence | T-001 to T-008, T-156, T-269 |
 | Crypto and tests | T-010, T-011, T-012, T-040, T-041, T-042, T-251, T-252 |
 | The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110 |
 | Retrieval: export and the opener | T-150, T-151, T-152, T-153, T-154, T-155 |
@@ -115,8 +115,10 @@ on the repository.
 
 ## Planned and not in the plan
 
-These are named in the documents and have no task. `docs/ARCHITECTURE.md` says
-they are "sequenced in `tasks/tasks.toml`"; the file holds none of them.
+These are named in the documents and have no task, or none that is still to be
+done. `docs/ARCHITECTURE.md` says that the label layout, enclosure, kiosk images
+and anything physical are "sequenced in `tasks/tasks.toml`"; the file holds no
+task that builds them.
 
 - The code and tests behind two contract changes that are on `main`: role
   certificates that name their drop (#108; the order of the work is in
@@ -127,17 +129,16 @@ they are "sequenced in `tasks/tasks.toml`"; the file holds none of them.
   (`docs/requests/T-230.md`, `T-231.md`).
 - Final label layout, enclosure design, kiosk images, anything physical. (T-060
   lists `web/control/` among its paths; the directory does not exist.)
-- The wire leg for deployment profiles B and C (D-05), and any physical diode
-  (D-03). Not started in clapet.
+- Any physical diode (D-03). The wire leg for deployment profiles B and C (D-05)
+  does have a task, T-268, which is blocked; it is not started in clapet.
 - Printer integration. `internal/printer` draws the label as an image and
   drives no printer; the printer model is open (D-21).
 - Key provisioning and rotation (D-19; hybrid post-quantum recipients are the
   chosen direction and nothing uses them), and retention, deletion and backup
   (D-26).
-- The LICENSE file for D-25, after a check that the dependencies are
-  compatible. It is being added under a planned task, T-269; on `main` there
-  is neither the task nor the file. The owner confirmed on 2026-12-14 that
-  D-25 covers clapet.
+- Shipping the third-party notices with any binary or image that is
+  distributed: the description of #129 says this is needed first. The
+  repository records the dependency check only as a note in the D-25 row.
 - A release in containers (what exists and what is missing is in
   `deploy/podman/KEYS-AND-CONFIG.md`), and a Docker run of the appliance.
 
@@ -189,7 +190,8 @@ updated; the heading of a file is not its status.
   the role certificate names of T-005 (item 25), the sample modules of T-252
   and the two deliberate breaks in the canary catalog (`docs/requests/T-240.md`).
 - Allowing the edits to existing mutual TLS tests that the role certificate
-  rule of #108 needs (`docs/requests/T-005.md`, item 25).
+  rule of #108 needs, beyond the one edit the owner approved, provisionally,
+  on 2026-12-11 (`docs/requests/T-005.md`, item 25).
 - How much of a key in a program's output is enough to fail a test (D-39).
 - Reading the retrieval entries of the architecture and the threat model
   (T-156).
@@ -207,16 +209,15 @@ updated; the heading of a file is not its status.
   HIGH-DROP alone for receipts, so a LOW transfer that is not promotable is
   never reconciled: either CONTROL also takes LOW-DROP's receipts, or policy
   requires every LOW transfer to be promotable (section 10).
-- The LICENSE file for D-25 (planned task T-269): its plan and the file have
-  yet to reach `main`.
 - Pushing the T-204 workflow commit (local branch `night/T-204-ci` on the build
   host).
 - Merging the T-220 gate self-test fixtures (commit `b3d6452`, on the local
   branch `night/T-202-fixtures-T-220`); the owner's answer 13 of 2026-11-30 was
   to merge them right after T-220 (`docs/requests/T-220.md`).
-- Moving the plugin pin. `docs/requests/T-204.md`, question 4, recommends
-  doing it in the same change as a plugin update; nothing compares the pinned
-  commit with the installed plugin.
+- Moving the plugin pin. The validator reads the loader of later versions
+  (#128), but the pin is still v0.185.2, while the daemon's plugin was seen at
+  v0.218.11 on 2026-12-14; nothing compares the two (`docs/requests/T-204.md`,
+  question 4).
 - Whether to install the nightly canary timer (`scripts/canary.py schedule`).
 - What counts as a release: see "Questions for the owner" below.
 - The evaluation D-01 calls for, after the first milestone and the soak suite,

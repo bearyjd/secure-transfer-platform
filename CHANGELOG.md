@@ -6,9 +6,8 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` at `346f695`, #64, together with #66, #68, #71 and
-#108). Which point counts as
-the first release is the owner's to say (see
+date with `origin/main` at `b72fb44`, #127, together with #129). Which point
+counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -151,9 +150,9 @@ valid signed receipt.
 ### Clapet and the CDS
 
 - clapet, the software cross-domain device, was in the first commit (`6a284fe`)
-  and no commit on `main` has changed `clapet/` since. Its README gives the
-  status of each part. The network drivers and wire protocol between separate
-  machines are not started (D-05).
+  and the one change to `clapet/` since is the licence sentence in its README
+  (T-269, #129). That README gives the status of each part. The network drivers
+  and wire protocol between separate machines are not started (D-05).
 - CDS spool client in `integration/cds`, its check program and a build-tagged
   mock (`cdsmock`, refused under a production configuration), tested against
   the real `clapet-sim`. T-030, #45, PROVISIONAL.
@@ -273,7 +272,9 @@ valid signed receipt.
 - `harness`: validates the playbooks with the plugin's loader at a pinned
   commit, then runs `make gate-selftest`. T-204, #62, PROVISIONAL. **The CI
   half of T-204 is not done:** the workflow that validates the playbooks on
-  every change to `.paseo/` has to be pushed by a person.
+  every change to `.paseo/` has to be pushed by a person. The validator also
+  reads the loader of later plugin versions, and the pinned commit is not moved
+  (#128).
 - `task` is composed of `spec_tests`, `units`, `quality`, `gate`, `review`, a
   person's approval and `deliver`. T-230, #64, PROVISIONAL. It starts with a
   unit spec of Go functions, so it cannot build a task that has none.
@@ -303,13 +304,16 @@ valid signed receipt.
   T-212 (#109); T-150 to T-156 and AT-31 to AT-33 for retrieval, PROVISIONAL
   (#110); T-252 added (#120); T-260 to T-268, roles on separate hosts and a
   remote test runner (#123). T-260 to T-268 are **not done**: only their plan
-  is on `main`, though `plan.py done` lists T-260.
+  is on `main`, though `plan.py done` lists T-260. T-221 made to depend on
+  T-220 as well, and T-269 added for the LICENSE file (#127, whose commit on
+  `main`, `b72fb44`, carries no number).
 - Known gaps: **the current composed playbooks have no recorded run on a Paseo
   daemon.** An earlier, single-file `task` playbook ran once on one (T-003,
-  2026-11-27). The tests of the current ones use the plugin's loader and
-  runtime in a test process with a fake daemon and stand-ins, and neither
-  `make verify` nor CI runs them. No scheduled canary run has happened, and no full canary run has been
-  made against current main: the last attempt's control run did not finish
+  2026-11-27; its run record is kept on the build host, not in the repository).
+  The tests of the current ones use the plugin's loader and runtime in a test
+  process with a fake daemon and stand-ins, and neither `make verify` nor CI
+  runs them. No scheduled canary run is recorded, and no full canary run has
+  been made against current main: the last attempt's control run did not finish
   within its limit on a loaded host (`docs/requests/T-240.md`).
 
 ### Decisions and documents
@@ -321,8 +325,11 @@ valid signed receipt.
   T-004 (#38), T-005 (#39), T-006 (#41).
 - Decisions recorded: D-27 (#9); D-28 to D-30 proposed (#11); D-31 (#20);
   D-32 (#25 and #36); D-33 (#74); the owner's decisions of 2026-12-03 for
-  D-25 (AGPL-3.0-or-later; no LICENSE file yet), D-09, D-24, D-26, D-31 to D-33,
-  and ADR 0015 (#81).
+  D-25 (AGPL-3.0-or-later), D-09, D-24, D-26, D-31 to D-33, and ADR 0015 (#81).
+- `LICENSE` holds the GNU AGPL-3.0 text; `README.md` and `clapet/README.md` say
+  the licence is AGPL-3.0-or-later (D-25, which the owner confirmed on
+  2026-12-14 covers `clapet/`). The register row notes that the file was added
+  after a check that dependencies are compatible. T-269, #129.
 - **D-03, D-04, D-05 and D-19 moved from Open to Provisional** on the owner's
   answers of 2026-12-11 (#106) and 2026-12-12 (#117). D-03, D-04: buy no
   diode and no switch before the evaluation D-01 calls for. D-05: assign no

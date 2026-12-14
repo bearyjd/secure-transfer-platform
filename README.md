@@ -27,7 +27,8 @@ version tag and no GitHub release. What `main` holds, as of the last update of
   the bytes), and of a test environment on DigitalOcean. No cloud L4 run of
   the second is recorded in the repository, and AT-20 and AT-21 are unproven.
   The current composed agent playbooks have no recorded run on a Paseo daemon,
-  and no scheduled canary run has happened.
+  no scheduled canary run is recorded, and no full canary run has been made
+  against current `main`.
 - **Specified only:** the L4 and L6 behaviours (AT-20, AT-21, AT-23, AT-24),
   which have no test; role certificates that name their drop; judging secrets
   in what a program writes; and the designs in `docs/requests/`.
@@ -37,8 +38,6 @@ version tag and no GitHub release. What `main` holds, as of the last update of
   no program uses them: X25519 is what runs. `internal/crypto/samples` holds
   examples only. Cryptographic code written by agents has not been reviewed by
   a person.
-- **License:** AGPL-3.0-or-later is decided (D-25); the LICENSE file is not on
-  `main` yet.
 - **Not merged:** open pull requests are not on `main`. `gh pr list` shows
   them.
 
