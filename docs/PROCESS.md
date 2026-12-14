@@ -202,7 +202,9 @@ L4 row above says what is intended, not what happens today.
 
 A defect found at a higher level than it could have been caught is fixed
 twice: once in the code, once by adding the lower-level test that would
-have caught it.
+have caught it. For a merged task whose fix is in Go, the `escape_fix`
+playbook (section 12) takes the test first and has a script see it fail
+before the fix is written.
 
 ## 11. The cloud test environment
 
@@ -224,49 +226,155 @@ a real boundary and not a shared one.
 ## 12. Running it with Paseo playbooks
 
 The workflow is defined as YAML playbooks for the Paseo Playbooks plugin
-(`lerenn/paseo-playbooks`), in `.paseo/plugins/playbooks/`.
+(`lerenn/paseo-playbooks`), in `.paseo/plugins/playbooks/`. The choices made
+in building them are **provisional**: they are listed in
+[requests/T-212.md](requests/T-212.md), [requests/T-204.md](requests/T-204.md),
+[requests/T-230.md](requests/T-230.md),
+[requests/T-231.md](requests/T-231.md) and
+[requests/T-241.md](requests/T-241.md).
 
 | File | What it does |
 | --- | --- |
-| `task.yaml` | One task: implement, gate script, adversarial review, human approval, open the pull request |
-| `milestone.yaml` | Finds every ready task and runs `task` for each, three at a time, then looks again |
-| `roles/implementer/` | Builds one task under `AGENTS.md` |
-| `roles/reviewer/` | Read-only, different provider, looks for ways to pass the gate and still be wrong |
-| `roles/planner/` | Read-only, reports what `tools/plan.py ready --git` prints |
+| `factory.yaml` | One wave: `harness`, `plan`, `build`, `integrate` |
+| `harness.yaml` | Validates the playbooks with the plugin's loader at a pinned commit, then runs `make gate-selftest`; ends `pass` or `fail` |
+| `task.yaml` | One task: `spec_tests`, `units`, `quality`, `gate`, `review`, a person's approval, `deliver` |
+| `spec_tests.yaml` | A tests writer commits the unit spec and the failing tests; a script checks the commit |
+| `units.yaml` | An implementer builds one function at a time until a script finds all finished |
+| `quality.yaml` | A script runs `make verify-quality` and `make verify-mutation` (D-28 and D-29, provisional) |
+| `gate.yaml` | A script runs `scripts/gate.sh` against `origin/main` |
+| `review.yaml` | A read-only reviewer on another provider than the implementer |
+| `deliver.yaml` | A script checks that HEAD is the commit the gate passed; the integrator pushes it and opens the pull request |
+| `escape_fix.yaml` | One escaped defect: record it, the lower-level test, seen to fail, then the fix, seen to turn it green, then as `task` from the quality checks on |
+| `metrics.yaml` | The after-task of `task` and `escape_fix`: one record of what the run saw (section 13) |
+| `milestone.yaml` | Hidden. The earlier name; it runs `factory` and nothing else |
+| `roles/tests-writer/` | Writes a task's unit spec and tests, not its code |
+| `roles/unit-implementer/` | Builds one function |
+| `roles/regression-tests-writer/` | Writes the test an escaped defect slipped past, not its fix |
+| `roles/implementer/` | Fixes a task that was sent back, under `AGENTS.md` |
+| `roles/reviewer/` | Read-only, looks for ways to pass the gate and still be wrong |
 | `roles/integrator/` | Pushes the branch and opens the pull request; never merges |
-| `scripts/gate` | Runs `scripts/gate.sh` for the task named in the branch's commit messages |
+| `scripts/` | The script steps. Every verdict but the review's and the person's is theirs |
 | `defaults/main.yaml` | Default provider; set a model here to pin one |
 
-How the pieces of this process map onto a playbook run:
+Files named `toy_*.yaml` and `spike_*.yaml` are hidden stand-ins for tests.
 
-- **The gate decides.** `gate` is a script step. Its exit status, not an
-  agent's opinion, sends the run forward or back to `implement`.
-- **Bounded loops.** Gate failures loop to `implement` at most five times
-  and review rejections at most three. Past the limit the plugin opens a
-  gate for a person.
-- **Honest stops.** The implementer's `blocked` outcome ends the run with a
-  request file committed.
-- **Isolation.** `task` runs in its own git worktree off `origin/main`.
-- **A person approves** before any pull request is opened. Remove the
-  `approve` step from `task.yaml` once you trust the gate and review.
+### The factory
+
+Each step needs the one before it.
+
+1. **harness.** If it does not end `pass`, the run fails and no task starts.
+2. **plan.** A script fetches `origin/main` and lists the ready tasks
+   (`tools/plan.py ready --git`). The factory builds those of role
+   `implementer`; it names the other ready tasks and does not start them,
+   because `task` begins with a unit spec of Go functions. The step fails the
+   run if `origin/main` has moved since the run started in the playbooks, the
+   gate, its self-test or the plan.
+3. **build.** `task` for each listed task, three at a time. A task that ends
+   blocked or fails does not stop the others.
+4. **integrate.** For each task that reported a pull request, a script takes
+   the commit that passed that task's gate, requires it to be the head of a
+   branch on `origin` and to change only what its task may, merges them all
+   onto a fresh `origin/main` in a temporary clone, and runs `make verify`
+   there, then `make verify-acceptance` with the ids those tasks require. It
+   pushes nothing and merges nothing into main. The pull request's address is
+   as the integrator reported it: nothing asks the forge about it.
+
+| The run ends | When |
+| --- | --- |
+| `success` | No task was ready; or every ready task has a pull request and the merged commits passed |
+| `incomplete` | What was checked passed, or there was nothing to check, but a ready task has no pull request |
+| failed | The harness did not pass; a step gave no verdict; a commit could not be checked, changed more than it may, conflicted, or the merged tree did not pass |
+
+A pull request opened by a run that then fails stays open. `success` is not a
+merge, and it does not say the pull requests pass together after `origin/main`
+moves again.
+
+One run is one wave. The factory does not look at open pull requests, so start
+it again only after the last wave's pull requests are merged or closed;
+otherwise it builds those tasks a second time.
+
+Ready tasks of the other roles are built by hand or with
+`scripts/run-task.sh`.
+
+### One task
+
+- **Scripts decide.** The unit loop, the quality checks and the gate are script
+  steps. Their exit status and output, not an agent's opinion, send the run
+  forward or back.
+- **Bounded loops.** At most five attempts for each function and twenty
+  functions in a unit spec (D-30, provisional). The quality checks and the gate
+  each send a task back at most four times and the review three times; past a
+  limit the plugin asks a person. A person's own rejection has no limit.
+- **Honest stops.** A task that cannot finish ends `blocked`.
+- **Own worktree.** `task` runs in its own git worktree off `origin/main`.
+- **A person approves** before any pull request is opened.
+- **Not run:** no step of `task` runs the red-first check (`make verify-red`);
+  `escape_fix` does.
 - **Done is read from git.** A task counts as done, so that the tasks
   depending on it are ready, when a commit subject on `origin/main` starts
   `T-NNN: ` (id, colon, space). Merge pull requests by squash with such a
   title and keep it as the subject. The ratchet (section 5) is wider: any
   subject starting with the id.
 
-To start: install and pin the plugin, commit the folder, ask any agent to
-call `validate_playbooks`, then start `task` with a task id from the
-Playbooks panel. Run `milestone` once single tasks work.
+### An escaped defect
 
-These files were written from the plugin's reference and have not been
-loaded by the plugin. Its format is pre-1.0 and may change between minor
-releases, so validate before the first run and after every plugin upgrade.
+`escape_fix` takes the task whose code holds the defect, a short name for the
+defect, the level it was found at (L4, L5 or L6) and what was seen. It builds a
+fix only for a task that is merged.
+
+1. A script records the escape, so that it is counted however the run ends.
+2. The regression tests writer, on another provider than the implementer, adds
+   new test files only.
+3. A script runs `make verify-red`: every added test must run on the code as it
+   is and fail there. A test that does not build there is rejected.
+4. The implementer fixes the code and may not change those tests.
+5. A script runs `make verify-red` again, which must pass: the same tests fail
+   on base and pass on the branch.
+6. The quality checks, the gate, the review, a person's approval and the pull
+   request, as in `task`.
+
+The order of test and fix is in the branch and its pull request; a squash merge
+puts both into one commit of main. The scripts show that the tests tell the code
+before the fix from the code after it, not that they test the defect: that is
+for the review and the person. A defect that only a test outside the task's
+paths can show (an acceptance test, a test of another language) ends the run
+blocked.
+
+### Starting it
+
+Install and pin the plugin, commit the folder, ask any agent to call
+`validate_playbooks`, then start `task` with a task id from the Playbooks
+panel. Start `factory` once single tasks work.
+
+These playbooks have been loaded and run by the plugin's own loader and runtime
+inside a test process, with a fake daemon and with stand-ins for the agents and
+for slow tools. **None has been run on a Paseo daemon.** The plugin's format is
+pre-1.0 and may change between minor releases, so validate before the first run
+and after every plugin upgrade, and change the pin in `validate/pin.json` in
+the same change.
 
 `scripts/run-task.sh` remains as a way to start one agent without the
 plugin.
 
 ## 13. What to measure
+
+Each run of `task` and of `escape_fix` that ends, completed or failed, leaves
+one record: the attempts (units, the fix passes of `escape_fix`, rework,
+quality, gate and review runs), the tests seen to pass only sometimes, the mutation score of the last quality run
+that reached one, and the escapes. It is a line of `records.jsonl` in a private
+directory outside the checkout (`STP_METRICS_STATE_DIR`, else
+`$XDG_STATE_HOME/stp-metrics`, else `~/.local/state/stp-metrics`), on the host
+that ran it. A run restarted and
+ended again leaves another line with the same run id; the last one counts. What
+this does not cover **(provisional, [requests/T-241.md](requests/T-241.md))**:
+
+- A canceled run, and work done outside these playbooks, leave no record.
+- The flaky count is a lower bound: it holds only what the gate's repeat steps,
+  the unit loop and the red check saw. It is `null` when nothing in the run
+  looked.
+- An escape is counted only when `escape_fix` is started for it.
+- Much of a record is read from the output of processes that ran the change's
+  own code. It is for looking at the process, and no verdict rests on it.
 
 | Measure | Why |
 | --- | --- |

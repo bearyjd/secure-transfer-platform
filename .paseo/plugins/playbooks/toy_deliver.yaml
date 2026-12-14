@@ -1,0 +1,30 @@
+# T-230 toy of deliver: script stubs. Hidden, no agents.
+title: "Toy: open the pull request"
+description: >-
+  T-230 toy. Nothing is compared, pushed or opened.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  task_id: { type: string, default: toy-task }
+  commit: { type: string, default: "0000000000000000000000000000000000000000" }
+
+outputs:
+  pr_url: { type: string, value: "{{ steps.open_pr.outputs.pr_url }}" }
+
+steps:
+  - id: unchanged
+    script: { run: toy-checks }
+    outcomes: [no_verdict, unchanged]
+    on:
+      no_verdict: fail
+      unchanged: complete
+    timeout: 1m
+
+  - id: open_pr
+    needs: [unchanged]
+    script: { run: toy-checks }
+    inputs: [task_id]
+    outputs:
+      pr_url: { type: string }
+    timeout: 1m

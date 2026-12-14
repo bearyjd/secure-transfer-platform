@@ -1,35 +1,16 @@
-title: Build every ready task
+# T-231: factory replaces milestone. This hidden name only runs factory: the
+# T-200 spike's test (docs/spikes/factory/harness.test.ts) loads a playbook
+# called milestone (docs/requests/T-231.md).
+title: Build every ready task (now factory)
 description: >-
-  Finds the tasks whose dependencies are merged and runs "Build one task"
-  for each, a few at a time, then looks again.
-manager:
-  prompt: >-
-    You only brief steps and choose outcomes. Never edit files yourself.
+  Replaced by the playbook factory, which this runs and nothing else.
+hidden: true
+isolation: worktree
+manager: { mode: none }
+outcomes: [success, incomplete]
 
 steps:
-  - id: plan
-    role:
-      name: planner
-      prompt: >-
-        Run `git fetch origin` then `python3 tools/plan.py ready --git`.
-        Return one item per line it prints, as a list of objects with a single
-        field `id` holding the task id. If it prints nothing, choose the
-        outcome none_ready.
-    outputs:
-      items: { type: list }
-    outcomes: [ready, none_ready]
+  - id: factory
+    playbook: { name: factory }
     on:
-      none_ready: end
-
-  - id: build
-    needs: [plan]
-    inputs: { items: "{{ steps.plan.outputs.items }}" }
-    fanout:
-      playbook: task
-      items: "{{ inputs.items }}"
-      key: "{{ item.id }}"
-      inputs: { task_id: "{{ item.id }}" }
-      max_active: 3
-    on:
-      all_completed: complete
-      some_failed: complete
+      incomplete: { end: incomplete }

@@ -1,0 +1,68 @@
+# T-231: the super playbook, in four steps: harness, plan, build, integrate. Each
+# needs the one before it. A harness that does not pass fails the run, so no task
+# starts. It runs in a worktree of its own off origin/main, so that the harness
+# judges what a build starts from and not the files someone is editing.
+# What it builds and what integrate checks are provisional choices
+# (docs/requests/T-231.md). No step merges anything or pushes.
+title: Build every ready task
+description: >-
+  Checks the playbooks and the gate, then runs "Build one task" for each ready
+  task of role implementer, a few at a time, then checks that the commits their
+  pull requests were opened from merge with origin/main and pass together. One
+  wave per run. Ends success only when no ready task is left without a pull
+  request. It never merges into main.
+isolation: worktree
+manager: { mode: none }
+outcomes: [success, incomplete]
+
+steps:
+  - id: harness
+    playbook: { name: harness }
+    on:
+      fail: fail
+
+  # A script lists the ready tasks, not an agent.
+  - id: plan
+    needs: [harness]
+    script: { run: factory-plan }
+    outputs:
+      items: { type: list }
+      left: { type: string }
+    outcomes: [no_verdict, ready, nothing_ready, none_buildable]
+    on:
+      no_verdict: fail
+      ready: complete
+      nothing_ready: { end: success }
+      none_buildable: { end: incomplete }
+    timeout: 10m
+
+  # A child that fails, or ends blocked, stops no other: integrate reports it.
+  - id: build
+    needs: [plan]
+    inputs: { items: "{{ steps.plan.outputs.items }}" }
+    fanout:
+      playbook: task
+      items: "{{ inputs.items }}"
+      key: "{{ item.id }}"
+      inputs: { task_id: "{{ item.id }}" }
+      max_active: 3
+    on:
+      all_completed: complete
+      some_failed: complete
+
+  - id: integrate
+    needs: [build]
+    script: { run: factory-integrate }
+    inputs:
+      items: "{{ steps.plan.outputs.items }}"
+      results: "{{ steps.build.outputs.results }}"
+      left: "{{ steps.plan.outputs.left }}"
+    outputs:
+      reason: { type: string }
+    outcomes: [no_verdict, integrated, incomplete, broken]
+    on:
+      no_verdict: fail
+      integrated: { end: success }
+      incomplete: { end: incomplete }
+      broken: fail
+    timeout: 3h

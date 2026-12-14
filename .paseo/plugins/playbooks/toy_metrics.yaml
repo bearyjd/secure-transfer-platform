@@ -1,0 +1,20 @@
+# T-241 toy of metrics: the step is a script stub with the real step's id and
+# outcomes. It records nothing. Hidden, no agents.
+title: "Toy: record what a run saw"
+description: >-
+  T-241 toy. The stub reports recorded and writes nothing.
+hidden: true
+manager: { mode: none }
+
+inputs:
+  task_id: { type: string, default: toy-task }
+
+steps:
+  - id: record
+    script: { run: toy-checks }
+    inputs: [task_id]
+    outcomes: [no_record, recorded]
+    on:
+      no_record: fail
+      recorded: complete
+    timeout: 1m
