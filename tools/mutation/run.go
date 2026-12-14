@@ -12,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,8 +21,10 @@ import (
 )
 
 const (
-	// maxOutput is the most one go command may print.
-	maxOutput = 32 << 20
+	// maxOutput is how much of the start of one go command's output is kept,
+	// and tailOutput how much of the end of what comes after it.
+	maxOutput  = 32 << 20
+	tailOutput = 1 << 20
 	// acceptanceDir holds the acceptance tests, and acceptanceTests names
 	// them, as the Makefile's ACCEPTANCE_TESTS does: they judge code and
 	// fail until it lands, so only make verify-acceptance runs them.
@@ -61,26 +65,53 @@ func (l limits) editTimeout(slowest time.Duration) time.Duration {
 	return min(l.baseline, allowed)
 }
 
+// errTooMuch is a go command that printed more than maxOutput. It comes with
+// the exit status, and with the start and the end of what was printed.
+var errTooMuch = errors.New("printed more than " + strconv.Itoa(maxOutput) + " bytes")
+
 // goRunner runs the go command in dir, with env added to the environment, and
 // returns what it printed on standard output, then on standard error, and its
-// exit status. An error means there is no status to go by.
+// exit status. An error other than errTooMuch means there is no status to go
+// by.
 type goRunner func(ctx context.Context, dir string, env []string, args ...string) (stdout, stderr []byte, status int, err error)
 
-// capped keeps the first maxOutput bytes written to it and notes that there
-// were more.
+// capped keeps the first maxOutput bytes written to it, notes that there were
+// more, and keeps the last tailOutput bytes of those: the go command says at
+// the end how a run of tests went.
 type capped struct {
 	buf  bytes.Buffer
 	over bool
+	// tail is the end of what did not fit in buf, and past how much did not.
+	tail []byte
+	past int
 }
 
 func (c *capped) Write(p []byte) (int, error) {
-	if room := maxOutput - c.buf.Len(); len(p) > room {
+	n := len(p)
+	if room := maxOutput - c.buf.Len(); n > room {
 		c.over = true
 		c.buf.Write(p[:room])
+		c.past += n - room
+		c.tail = append(c.tail, p[room:]...)
+		// Cut down only now and then, so that each byte is moved once.
+		if len(c.tail) > 2*tailOutput {
+			c.tail = append(c.tail[:0], c.tail[len(c.tail)-tailOutput:]...)
+		}
 	} else {
 		c.buf.Write(p)
 	}
-	return len(p), nil
+	return n, nil
+}
+
+// kept is what was written, or its start and its end. Where something is left
+// out between them, the line the start ends in is closed and the one the end
+// begins in is dropped, so that no two parts read as one line.
+func (c *capped) kept() []byte {
+	if c.past <= tailOutput {
+		return append(c.buf.Bytes(), c.tail...)
+	}
+	_, end, _ := bytes.Cut(c.tail[len(c.tail)-tailOutput:], []byte("\n"))
+	return slices.Concat(c.buf.Bytes(), []byte("\n"), end)
 }
 
 // goCommand runs the toolchain's go command in a process group of its own,
@@ -113,18 +144,20 @@ func goCommand(ctx context.Context, dir string, env []string, args ...string) ([
 	if ctx.Err() != nil {
 		return nil, nil, 0, fmt.Errorf("go %s did not finish: %w", strings.Join(args, " "), ctx.Err())
 	}
-	if stdout.over || stderr.over {
-		return nil, nil, 0, fmt.Errorf("go %s printed more than %d bytes", strings.Join(args, " "), maxOutput)
-	}
+	status := 0
 	var exit *exec.ExitError
 	switch {
 	case err == nil, errors.Is(err, exec.ErrWaitDelay):
 		// With ErrWaitDelay the command itself exited with status 0.
-		return stdout.buf.Bytes(), stderr.buf.Bytes(), 0, nil
 	case errors.As(err, &exit) && exit.ExitCode() > 0:
-		return stdout.buf.Bytes(), stderr.buf.Bytes(), exit.ExitCode(), nil
+		status = exit.ExitCode()
+	default:
+		return nil, nil, 0, fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
 	}
-	return nil, nil, 0, fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+	if stdout.over || stderr.over {
+		return stdout.kept(), stderr.kept(), status, fmt.Errorf("go %s %w", strings.Join(args, " "), errTooMuch)
+	}
+	return stdout.kept(), stderr.kept(), status, nil
 }
 
 // outcome is what a run of a package's tests, or the lack of one, says about
@@ -153,7 +186,8 @@ func (o outcome) kills() bool { return o == killed || o == timedOut }
 // ran is what one run said.
 type ran struct {
 	outcome outcome
-	// elapsed is how long the tests ran, if they passed.
+	// elapsed is how long the tests ran, as the go command says at the end of a
+	// run that passed or failed.
 	elapsed time.Duration
 	// printed is the text a reader wants to see.
 	printed string
@@ -198,6 +232,7 @@ func readRun(stdout []byte, status int) ran {
 			r.elapsed = time.Duration(ev.Elapsed * float64(time.Second))
 		case "fail":
 			failed = true
+			r.elapsed = time.Duration(ev.Elapsed * float64(time.Second))
 		}
 	}
 	r.printed = printed.String()
@@ -293,10 +328,19 @@ func (r runner) test(ctx context.Context, dir string, m *mutant, source []byte, 
 	ctx, cancel := context.WithTimeout(ctx, allowed+r.limits.build)
 	defer cancel()
 	stdout, stderr, status, err := r.goTool(ctx, r.root, []string{"TMPDIR=" + tmp}, append(args, pattern(dir))...)
-	if err != nil {
+	// An edit can make a test print without end, which says nothing against the
+	// other edits: that run is judged by what was kept of it. Without an edit
+	// it is the package's own doing, and nothing can be judged.
+	if err != nil && (m == nil || !errors.Is(err, errTooMuch)) {
 		return ran{}, fmt.Errorf("run the tests of %s: %w", dir, err)
 	}
 	result = readRun(stdout, status)
+	// The test binary's own line about its timer can land in the middle of a
+	// line the test is printing, and then readRun does not see it. A run that
+	// failed after all the time it was allowed ran out of it all the same.
+	if result.outcome == killed && result.elapsed >= allowed {
+		result.outcome = timedOut
+	}
 	result.printed += string(stderr)
 	return result, nil
 }

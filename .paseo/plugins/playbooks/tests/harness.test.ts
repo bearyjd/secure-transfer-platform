@@ -332,6 +332,8 @@ describe("the composed task playbook", () => {
       "Feedback: {{ inputs.feedback }}",
       "{{ inputs.spec_commit }}: change no file it added or changed",
       "nothing under .paseo/, scripts/, tools/ or deploy/dev/, nor the Makefile or go.work",
+      "no _test.go file or testdata file that is there at that commit",
+      "not go.mod, go.sum or vendor/",
       "`make verify-quality BASE=origin/main`",
       "`make verify-mutation BASE=origin/main`",
       "`scripts/gate.sh {{ inputs.task_id }} origin/main`",

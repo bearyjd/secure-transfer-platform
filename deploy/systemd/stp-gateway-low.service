@@ -1,0 +1,16 @@
+# One run of the LOW gateway: one upload attempt for each queued package. Exit
+# status 3, a package quarantined or held, leaves the unit failed for a person
+# to see; the path and timer units still start later runs.
+[Unit]
+Description=Secure transfer platform: LOW gateway, one run
+Requires=stp-networks.service
+After=stp-networks.service stp-drop-low.service
+# No start limit: with systemd's default (5 starts in 10 s) a few spool changes in
+# a row would fail the path unit, which then stays failed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B @APPLIANCE@ run --root @ROOT@ gateway-low
+TimeoutStartSec=900
+ExecStopPost=-/usr/bin/podman rm --force --ignore @NAME@-gateway-low

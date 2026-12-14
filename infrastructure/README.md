@@ -22,6 +22,9 @@ tofu providers lock -platform=linux_amd64 -platform=linux_arm64 \
 
 ## What is restricted
 
+The image is a variable: `ubuntu-24-04-x64` unless
+`deploy/digitalocean/l4.sh` asks for `debian-13-x64`.
+
 Inbound traffic, by one cloud firewall per droplet:
 
 | Droplet | TCP 22 from | TCP 443 from |
@@ -46,11 +49,13 @@ monitoring agent or console agent.
   match on those addresses. The separate VPCs only mean there is no shared
   private network between the three; they do not restrict the public path, and
   are not what keeps one droplet from another.
-- **Source addresses are all the firewalls check.** Mutual TLS and separate
-  route identities belong to services that do not exist yet.
+- **Source addresses are all the firewalls check.** Mutual TLS and the route
+  identities are the services', which only a run of `l4.sh` deploys.
 - **On each droplet** nothing further is hardened: root accepts the run's SSH
   key, there is no host firewall, and user data, including that droplet's
-  private host key, is readable from the metadata service.
+  private host key, is readable from the metadata service. A run of `l4.sh`
+  gives the containers that have a network their host's network, and lets every
+  unprivileged process on a drop host listen from port 443 up.
 - **One team and one token** can change any of this. HIGH and LOW are not
   administratively separate.
 - **Nothing caps cost.** The expiry is a tag; something has to act on it.
@@ -61,7 +66,8 @@ monitoring agent or console agent.
 ## Left behind by design
 
 The environment, run and expiry tags are created along with the droplets and
-not managed here: deleting the shared environment tag in one run would remove it
+not managed here (`deploy/digitalocean/leftovers.py` removes an unused run and
+expiry tag after a run of `l4.sh`): deleting the shared environment tag in one run would remove it
 from another run's droplets and hide them from the reaper. They remain in the
 account after a destroy. The region's default VPC, made once by hand, also
 stays.

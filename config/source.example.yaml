@@ -1,0 +1,9 @@
+{
+  "policy_version": 1,
+  "purpose": "synthetic-test",
+  "routes": {
+    "HIGH": {"issuers": ["control-01"], "max_validity_seconds": 86400, "max_attempts": 2},
+    "LOW": {"issuers": ["control-01"], "max_validity_seconds": 86400, "max_attempts": 2,
+            "promotable": true}
+  }
+}
