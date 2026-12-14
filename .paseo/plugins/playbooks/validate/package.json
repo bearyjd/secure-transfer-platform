@@ -1,0 +1,10 @@
+{
+  "name": "stp-validate-playbooks",
+  "private": true,
+  "description": "What validate.mjs needs to build and run the paseo-playbooks loader.",
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  }
+}

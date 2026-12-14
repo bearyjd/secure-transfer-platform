@@ -1,0 +1,30 @@
+# T-204: the factory's own tooling is checked before any build. Anything that is
+# not an explicit pass ends the run with fail: a script that exits 0 without a
+# verdict takes no_verdict, the first outcome of its step.
+title: Check the playbooks and the gate before any build
+description: >-
+  Validates the playbooks with the paseo-playbooks loader at a pinned commit,
+  then runs make gate-selftest. Ends pass or fail. Both steps use the network.
+hidden: true
+outcomes: [pass, fail]
+manager: { mode: none }
+
+steps:
+  - id: validate
+    script: { run: validate-playbooks }
+    outcomes: [no_verdict, passed]
+    on:
+      no_verdict: { end: fail }
+      passed: complete
+      failure: { end: fail }
+    timeout: 15m
+
+  - id: selftest
+    needs: [validate]
+    script: { run: harness-selftest }
+    outcomes: [no_verdict, passed]
+    on:
+      no_verdict: { end: fail }
+      passed: { end: pass }
+      failure: { end: fail }
+    timeout: 3h

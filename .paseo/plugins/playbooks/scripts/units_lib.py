@@ -1,5 +1,5 @@
-"""Shared by the scripts of the spec_tests and units playbooks. A module, not a
-step.
+"""Shared by the scripts of the spec_tests, units and harness playbooks. A
+module, not a step.
 
 Every script reads its inputs from PLAYBOOK_* variables and ends with one report
 line (docs/spikes/factory.md). A script exits 0 only when it prints a report;
