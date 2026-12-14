@@ -43,7 +43,10 @@ Acceptance tests judge the code from outside. A lead writes down what a test
 may call, in [ACCEPTANCE.md](ACCEPTANCE.md), before the tests are written;
 that file is the contract and states these rules exactly.
 
-- Tests link only the Go standard library and code under `tests/acceptance/`.
+- Tests import only the Go standard library, code under `tests/acceptance/`
+  and, to decrypt packages with keys they made, the package `filippo.io/age`
+  (none below it), whose own dependencies they therefore link. The fake
+  programs of the self-tests may encrypt with it to make such packages.
   They build the code under test with `go build`, run it as a separate
   program, and check its answers, files and network calls.
 - Each task's program lies inside the paths the task already has.

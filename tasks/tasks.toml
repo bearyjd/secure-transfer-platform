@@ -20,7 +20,7 @@ id = "T-001"
 title = "Threat model and decision records for every provisional default"
 role = "lead"
 depends = []
-paths = ["docs/THREAT-MODEL.md", "docs/adr/", "docs/DECISIONS.md"]
+paths = ["docs/THREAT-MODEL.md", "docs/adr/", "docs/DECISIONS.md", "docs/reviews/"]
 acceptance = []
 done = "Every threat in the handoff's list has a row; every provisional decision has an ADR."
 
@@ -38,7 +38,7 @@ id = "T-003"
 title = "Go module, pinned toolchain container, gate wiring and CI"
 role = "lead"
 depends = []
-paths = ["go.mod", "go.sum", "Makefile", ".github/", "deploy/dev/", "scripts/", "tools/"]
+paths = ["go.mod", "go.sum", "Makefile", ".github/", "deploy/dev/", "deploy/podman/Containerfile", "scripts/", "tools/"]
 acceptance = []
 done = "make verify runs format, vet, lint, vulnerability and test steps inside the pinned container."
 
@@ -70,6 +70,24 @@ acceptance = []
 done = "docs/ACCEPTANCE.md fixes the SOURCE program, once the owner has said what separates a replay from an authorized retry and set a test policy file format."
 
 [[task]]
+id = "T-007"
+title = "Code map and a current README"
+role = "lead"
+depends = []
+paths = ["tests/gate-selftest/README.md", "tests/gate-selftest/cases.toml"]
+acceptance = []
+done = "docs/CODEMAP.md says where things are on main; README.md and the gate self-test notes claim nothing that main does not hold."
+
+[[task]]
+id = "T-008"
+title = "Change log and roadmap, and the README and code map kept current"
+role = "lead"
+depends = []
+paths = ["README.md", "CHANGELOG.md", "docs/ROADMAP.md", "docs/CODEMAP.md"]
+acceptance = []
+done = "CHANGELOG.md lists what is on main under Unreleased, each entry naming its pull request or task; docs/ROADMAP.md lists what is planned, decided, open and unproven; README.md and docs/CODEMAP.md claim nothing that main does not hold."
+
+[[task]]
 id = "T-010"
 title = "Cryptographic wrappers: Ed25519, age recipients, SHA-256"
 role = "implementer"
@@ -77,6 +95,30 @@ depends = ["T-002", "T-003"]
 paths = ["internal/crypto/", "go.mod", "go.sum"]
 acceptance = []
 done = "Wrappers reproduce every crypto golden vector; no primitive is implemented here."
+
+# T-011, the dependencies on it and on T-020, and T-070's done line are a
+# provisional change to the plan (docs/requests/T-011.md), not approved by the
+# owner.
+[[task]]
+id = "T-011"
+title = "Pinned mutual TLS and a random source"
+role = "implementer"
+depends = ["T-005", "T-010"]
+paths = ["internal/crypto/mtls/", "internal/crypto/random.go", "internal/crypto/random_test.go"]
+acceptance = []
+done = "Over TLS 1.3 only: a client sends no HTTP byte unless the server certificate is the pinned one, chains to the given CA, is valid for the URL's host and is current by the system clock; a server answers no request unless the client certificate is one of its role certificates byte for byte, chains to the client CA and is current; no resumed session goes without these checks; no caller is handed a TLS configuration; an untrusted server is told apart with errors.Is; every PEM loader has a fuzz test; internal/crypto hands out the system's random source."
+
+# T-012 and the ids AT-28 to AT-30 are the owner's answers 8 and 10 of
+# 2026-11-30. T-042's dependency on T-012 and the ids in T-041's done line
+# follow from them and are provisional (docs/requests/T-012.md).
+[[task]]
+id = "T-012"
+title = "Acceptance tests may decrypt packages"
+role = "lead"
+depends = ["T-203", "T-005"]
+paths = ["AGENTS.md", "docs/PROCESS.md", "docs/ACCEPTANCE.md", "tools/rulecheck/"]
+acceptance = []
+done = "Packages under tests/acceptance/ may import filippo.io/age and no other third-party cryptography; rule 7 is unchanged everywhere else; tools/rulecheck tests show both."
 
 [[task]]
 id = "T-040"
@@ -94,13 +136,13 @@ role = "tests"
 depends = ["T-040", "T-005"]
 paths = ["tests/acceptance/"]
 acceptance = []
-done = "One test per id AT-09, 11, 13, 14, 16 to 19, 25 and 27, named Test_AT_NN, failing for the right reason; the tests compile on a base without the implementation."
+done = "One test per id AT-09, 11, 13, 14, 16 to 19, 25 and 27 to 30, named Test_AT_NN, failing for the right reason; the tests compile on a base without the implementation."
 
 [[task]]
 id = "T-042"
 title = "Acceptance tests: SOURCE"
 role = "tests"
-depends = ["T-040", "T-006"]
+depends = ["T-040", "T-006", "T-012"]
 paths = ["tests/acceptance/"]
 acceptance = []
 done = "One test per id AT-06, 07, 08, 10, 22 and 26, named Test_AT_NN, failing for the right reason; the tests compile on a base without the implementation."
@@ -136,7 +178,7 @@ done = "A HIGH transfer is never written to any LOW flow directory under any fai
 id = "T-060"
 title = "CONTROL service: five Ws, authorization issue, label rendering"
 role = "implementer"
-depends = ["T-020", "T-005"]
+depends = ["T-020", "T-005", "T-011"]
 paths = ["cmd/control/", "internal/printer/", "web/control/", "config/control.example.yaml", "go.mod", "go.sum"]
 acceptance = []
 done = "A label image is produced at 62 mm width whose QR decodes to the signed authorization."
@@ -145,18 +187,18 @@ done = "A label image is produced at 62 mm width whose QR decodes to the signed 
 id = "T-070"
 title = "Gateway service: verify, enforce route, persistent queue, upload"
 role = "implementer"
-depends = ["T-030", "T-010", "T-041"]
+depends = ["T-030", "T-010", "T-011", "T-020", "T-041"]
 paths = ["cmd/gateway/", "internal/queue/", "config/gateway-high.example.yaml", "config/gateway-low.example.yaml", "go.mod", "go.sum"]
-acceptance = ["AT-09", "AT-11", "AT-16", "AT-17"]
-done = "Killing the process at any point and restarting loses nothing and uploads nothing twice."
+acceptance = ["AT-09", "AT-11", "AT-16", "AT-17", "AT-28"]
+done = "Killing the process at any point and restarting loses nothing, sends again only what it holds no answer for, and the receiver stores it once."
 
 [[task]]
 id = "T-080"
 title = "Receiver service: ingest, validate, store, quarantine, signed receipts"
 role = "implementer"
-depends = ["T-010", "T-040", "T-041"]
+depends = ["T-010", "T-011", "T-020", "T-040", "T-041"]
 paths = ["cmd/receiver/", "internal/receipts/", "internal/storage/", "internal/api/", "config/receiver-high.example.yaml", "config/receiver-low.example.yaml", "go.mod", "go.sum"]
-acceptance = ["AT-13", "AT-14", "AT-21", "AT-27"]
+acceptance = ["AT-13", "AT-14", "AT-21", "AT-27", "AT-29", "AT-30"]
 done = "The promotion identity can call the promotion endpoint and nothing else."
 
 [[task]]
@@ -172,7 +214,7 @@ done = "A promoted package carries its original authorization, manifest and hash
 id = "T-100"
 title = "Accountability: receipt verification and reconciliation in CONTROL"
 role = "implementer"
-depends = ["T-060", "T-080"]
+depends = ["T-011", "T-060", "T-080"]
 paths = ["cmd/control/", "internal/audit/", "web/control/"]
 acceptance = ["AT-18", "AT-25"]
 done = "A transfer is shown reconciled only after a valid signed HIGH receipt for its id."
@@ -213,6 +255,72 @@ paths = ["tests/soak/"]
 acceptance = []
 done = "A scheduled run kills processes, fills disks and skews clocks, and reports any lost or duplicated transfer."
 
+# Retrieving and opening a collected package, offline. The owner's instruction
+# of 2026-12-11 was to continue through end-to-end functionality with the
+# recommended choices; the choices are provisional (docs/requests/T-150.md).
+[[task]]
+id = "T-150"
+title = "Acceptance interface: offline export and the opener"
+role = "lead"
+depends = ["T-005", "T-006"]
+paths = ["docs/ACCEPTANCE.md"]
+acceptance = []
+done = "docs/ACCEPTANCE.md fixes the receiver's offline export command and the opener program, with their checks, codes and refusal cases, and the form of a development recipient key file."
+
+[[task]]
+id = "T-151"
+title = "Acceptance tests: export and opener"
+role = "tests"
+depends = ["T-040", "T-012", "T-050", "T-080", "T-150"]
+paths = ["tests/acceptance/"]
+acceptance = []
+done = "One test per id AT-31 to AT-33, named Test_AT_NN; the cases of ACCEPTANCE.md sections 12 and 13 are tests that fail for the right reason, with self-tests inside the time budget of section 2.8; the tests compile on a base without the implementation."
+
+[[task]]
+id = "T-152"
+title = "Receiver: offline export of a collected package and its receipt"
+role = "implementer"
+depends = ["T-080", "T-151"]
+paths = ["cmd/receiver/", "internal/storage/"]
+acceptance = ["AT-31"]
+done = "receiver export is as ACCEPTANCE.md section 12: it opens no connection, writes nothing under --state and adds nothing to the receiver's API; each exported parser of untrusted input has a fuzz test."
+
+[[task]]
+id = "T-153"
+title = "Opener: verify an export offline, then decrypt, failing closed"
+role = "implementer"
+depends = ["T-010", "T-020", "T-080", "T-151"]
+paths = ["cmd/opener/", "internal/retrieval/"]
+acceptance = ["AT-32", "AT-33"]
+done = "opener is as ACCEPTANCE.md section 13; reading the export, verifying the receipt and opening the package are small interfaces in internal/retrieval, so each can be replaced alone; no other abstraction is added; each exported parser of untrusted input has a fuzz test."
+
+[[task]]
+id = "T-154"
+title = "dev init keeps the synthetic recipient private keys in a directory of their own"
+role = "implementer"
+depends = ["T-110", "T-150"]
+paths = ["cmd/transferctl/"]
+acceptance = []
+done = "dev init writes the recipient identities as ACCEPTANCE.md section 13.5 says, and prints no byte of them; the choice of how they are kept is reviewed by a person."
+
+[[task]]
+id = "T-155"
+title = "Appliance and demonstration: export, open and compare the bytes"
+role = "infra"
+depends = ["T-120", "T-152", "T-153", "T-154"]
+paths = ["deploy/podman/", "tests/end-to-end/"]
+acceptance = []
+done = "The demonstrations export a HIGH and a LOW package, open them in a container with no network and find the bytes SOURCE was given; no service and no container with a network is given a recipient private key; the L4 bench definition and its tests are unchanged and pass."
+
+[[task]]
+id = "T-156"
+title = "Record the retrieval path in the architecture and the threat model"
+role = "lead"
+depends = ["T-150"]
+paths = ["docs/ARCHITECTURE.md", "docs/THREAT-MODEL.md"]
+acceptance = []
+done = "ARCHITECTURE.md lists the export of a package from a drop and where it is opened as a data path, and THREAT-MODEL.md has its threats; a person has read both."
+
 [[task]]
 id = "T-900"
 title = "Physical isolation evaluation"
@@ -221,6 +329,18 @@ depends = ["T-120"]
 paths = ["docs/evaluations/"]
 acceptance = ["AT-23", "AT-24"]
 done = "A person not on the build team signs a written evaluation."
+
+# The owner's answer 12 of 2026-11-30: the proof that 1024-byte labels scan
+# reliably moves to a task that has the printer and the scanner. No acceptance
+# id covers it.
+[[task]]
+id = "T-901"
+title = "Label scanning evaluation: 1024-byte labels on the printer and scanner"
+role = "human"
+depends = ["T-060"]
+paths = ["docs/evaluations/"]
+acceptance = []
+done = "A person prints labels carrying 1024 bytes, scans them with the scanner and records in a written evaluation whether they scan reliably (L6)."
 
 # The factory: tests built into the playbooks themselves. The design is in
 # docs/PROCESS.md; each task below is one block of it. The thresholds named in
@@ -267,7 +387,7 @@ done = "Skips, sleeps, retries, network use in tests and crypto imports outside 
 id = "T-204"
 title = "harness sub-playbook: validate playbooks and run gate-selftest before any build"
 role = "lead"
-depends = ["T-200", "T-201"]
+depends = ["T-200", "T-201", "T-212"]
 paths = [".paseo/plugins/playbooks/", ".github/"]
 acceptance = []
 done = "A hidden harness playbook runs validate_playbooks and gate-selftest and ends pass or fail; CI runs validate_playbooks on every change to .paseo/."
@@ -397,3 +517,139 @@ depends = []
 paths = ["renovate.json", "go.mod", "go.sum"]
 acceptance = []
 done = "Renovate opens Go module updates titled 'T-250: ...'; a human merges each one only after its gate passes. Container images and GitHub Actions stay manual."
+
+# T-251 is the owner's choice of 2026-12-11, provisional: option (b) of the
+# T-250 request. T-250 cannot reach the calls that age 1.4.0 deprecates.
+[[task]]
+id = "T-251"
+title = "Take filippo.io/age 1.4.0 and keep the X25519 keys"
+role = "lead"
+depends = ["T-010", "T-012"]
+paths = ["go.mod", "go.sum", "internal/crypto/encrypt.go", "tests/acceptance/ageopen/"]
+acceptance = []
+done = "go.mod requires filippo.io/age v1.4.0; every call it deprecates carries //nolint:staticcheck with the reason; keys, wire format, golden vectors and test assertions are unchanged."
+
+# T-252 is the owner's request of 2026-12-12 for sample crypto modules built on
+# the D-19 recommendation (X25519 now, hybrid post-quantum later). Examples
+# only: no program uses them, no wire format, key size, schema or vector
+# changes. Cryptographic: needs a person's review.
+[[task]]
+id = "T-252"
+title = "Sample crypto modules behind one small interface (provisional, examples only)"
+role = "lead"
+depends = ["T-010", "T-012", "T-251"]
+paths = ["internal/crypto/samples/", "docs/requests/T-252.md"]
+acceptance = []
+done = "internal/crypto/samples defines one seal/open interface and one sign/verify interface, a conformance suite any module is checked by in one call, and sample modules for X25519 age, hybrid post-quantum age and, only if the pinned standard library has one, a post-quantum signature; nothing imports the package outside its own tests; docs/requests/T-252.md says what they are not and how a person reviews them."
+
+# ---------------------------------------------------------------------------
+# Roles on separate devices (proposal of 2026-12-12, for the lead and owner).
+#
+# Why: the owner is assembling four Raspberry Pi 5 devices and wants one role
+# per device over a real network, so that hardware tests can run. Today's
+# appliance is single-host (two internal podman networks, fixed internal
+# addresses, drop certificates for those addresses).
+#
+# What this block does NOT decide: D-05 (network assignments) is provisional,
+# "assign nothing yet"; D-03 and D-04 are provisional. So no address, subnet,
+# interface or switch is named below. The addresses live in one topology file
+# the owner writes (T-260); every other task reads it. The single-host layout
+# is the default topology, so nothing that works today changes.
+#
+# What this block does NOT cover: the spool leg between SOURCE, clapet and the
+# gateways across hosts. That is the wire leg of profiles B and C
+# (docs/ARCHITECTURE.md, "Deployment profiles"). T-268 holds it and cannot
+# start until the owner records D-05 (T-267). Until then only the network legs
+# can be split: gateway to drop (LOW and HIGH) and CONTROL to drop (receipts).
+#
+# Order: T-260 -> T-261 -> (T-262, T-265) -> T-263 -> (T-264, T-266).
+# T-263 is the first task that needs T-155 and T-156 merged, because T-263
+# edits the same files as T-155.
+# ---------------------------------------------------------------------------
+
+[[task]]
+id = "T-260"
+title = "Contract: one topology file naming each role's host and address; certificates and pins per host (provisional, assigns nothing)"
+role = "lead"
+depends = ["T-120", "T-011"]
+paths = ["docs/MULTIHOST.md", "schemas/topology/"]
+acceptance = []
+done = "docs/MULTIHOST.md and a schema fix the topology file (hosts, roles per host, listen and peer addresses and names, ports, clock source note), the single-host layout as the default special case, what stays on one host (clapet and its three spool directories, SOURCE with its spool), how each drop certificate and every pin is generated for the names and addresses in the file, how pins reach each host, what fails closed (unknown role, missing pin, name not in the certificate, a HIGH gateway pointed at a LOW drop); it names no address, subnet or interface and says D-05 stays provisional; a person has read it."
+
+[[task]]
+id = "T-261"
+title = "Topology loader and validator with the single-host default and a three-host example"
+role = "infra"
+depends = ["T-260"]
+paths = ["deploy/hosts/topology.py", "deploy/hosts/examples/", "deploy/hosts/tests/test_topology.py"]
+acceptance = []
+done = "One function loads and validates a topology file against the schema and returns each role's host, listen address and peer addresses; the default topology reproduces today's single-host layout exactly; invalid files (duplicate role, unknown role, HIGH gateway pointed at a LOW drop, overlapping addresses, a role on two hosts) are rejected by offline tests; the examples use only reserved documentation addresses and synthetic names."
+
+[[task]]
+id = "T-262"
+title = "Generate drop certificates and pins for the names and addresses in a topology"
+role = "infra"
+depends = ["T-261"]
+paths = ["deploy/hosts/certs/"]
+acceptance = []
+done = "A small program built on internal/crypto/mtls makes development keys at run time, one certificate per drop whose names are exactly those the topology lists, and one pin file per host holding only the pins that host needs; no key or certificate is committed; offline tests show a wrong name and a wrong pin are rejected and a LOW pin never opens a HIGH route."
+
+[[task]]
+id = "T-263"
+title = "Appliance driven by a topology: one role or a subset of roles per host, single-host default unchanged"
+role = "infra"
+depends = ["T-155", "T-156", "T-261", "T-262"]
+paths = ["deploy/podman/"]
+acceptance = []
+done = "appliance.py takes an optional topology and a host name and starts only the roles placed on that host, with peer addresses, listen addresses and certificate names read from the topology instead of constants; with no topology the existing single-host run and the demonstration pass unchanged; the README and KEYS-AND-CONFIG.md describe the per-host run; offline tests (mocked podman) show no address is hard-coded and a role not in the topology is never started. Nothing is claimed delivered without a valid signed receipt."
+
+[[task]]
+id = "T-264"
+title = "Per-host systemd user units generated from a topology"
+role = "infra"
+depends = ["T-263"]
+paths = ["deploy/systemd/hosts/"]
+acceptance = []
+done = "For a host in a topology, one command writes the user units and one target for exactly the roles on that host, with no address in the unit text beyond what the topology gives; the existing single-host units are untouched; offline tests check the generated text for a three-host example."
+
+[[task]]
+id = "T-265"
+title = "Remote test runner in the repository: Host interface with local and ssh implementations, per-device history"
+role = "infra"
+depends = ["T-155", "T-261"]
+paths = ["deploy/lab/"]
+acceptance = []
+done = "A runner takes a device inventory and a Host (LocalHost by subprocess, SshHost by the system ssh with BatchMode, strict host keys, argv lists and a hard local timeout); it ships a pinned checkout (commit recorded, dirty refused), runs on the device, fetches the result, and appends one JSON line per run to history/<device>/<yyyymm>.jsonl with the fields of ~/stp-lab/hw/LADDER.md part 4; a run that loses contact is recorded lost-contact, never passed; no path of one machine is hard-coded; offline tests use a fake Host and no network."
+
+[[task]]
+id = "T-266"
+title = "Acceptance tests: roles on separate loopback addresses, pinned mutual TLS, wrong-pin and wrong-route rejection"
+role = "tests"
+depends = ["T-263"]
+paths = ["tests/acceptance/multihost/"]
+acceptance = []
+done = "With each role bound to its own loopback address (127.0.0.0/8 aliases, no root and no real hardware) from a topology file, the gateway-to-drop and CONTROL-to-drop legs work with pinned mutual TLS; a wrong pin, a wrong name, an expired authorization and a HIGH transfer offered to a LOW path are each rejected and leave nothing behind; the run uses loopback only and no external network; no claim of delivery without a signed receipt shown RECONCILED."
+
+# D-05 is the owner's. This task exists so the wire leg below cannot become
+# ready before the owner records the decision. It is a human task: the owner
+# writes the decision; a lead then records it in docs/DECISIONS.md.
+[[task]]
+id = "T-267"
+title = "Owner decides D-05: network interface assignments for the wire leg (open)"
+role = "human"
+depends = ["T-260"]
+paths = ["docs/requests/D-05.md"]
+acceptance = []
+done = "The owner has written which interfaces and addresses profiles B and C use, or has said again to assign nothing; only then may T-268 start."
+
+# BLOCKED on D-05 (T-267). Not designed here: no protocol, framing or loss
+# policy is proposed. A send-only wire leg is software that drops inbound
+# traffic at the sender; it is not a diode, and no word of the kind is used.
+[[task]]
+id = "T-268"
+title = "BLOCKED on D-05: clapet wire leg for profiles B and C"
+role = "lead"
+depends = ["T-267", "T-263"]
+paths = ["clapet/", "docs/ARCHITECTURE.md"]
+acceptance = []
+done = "To be written by the lead after D-05 is decided and a design is reviewed; until then this task is not started."

@@ -1,42 +1,78 @@
 # secure-transfer-platform (working name)
 
 A data collection, transfer, routing and accountability platform: an
-operator authorizes a transfer on one appliance, an isolated appliance
-packages and routes it across a one-way device, gateways deliver it to cloud
-collection points, and signed receipts close the loop.
+operator authorizes a transfer on one appliance, an appliance with no network
+packages it and routes it through the cross-domain device, gateways upload it
+to cloud collection points, and signed receipts close the loop.
 
 **Synthetic data only.** Nothing here is accredited or assessed.
 
 ## State of this repository
 
-This is the starting point for an agent-built implementation. It contains
-the plan and the machinery that judges the work, and no service code yet.
+An agent-built implementation in progress. There has been no release: no
+version tag and no GitHub release. What `main` holds, as of the last update of
+[CHANGELOG.md](CHANGELOG.md):
+
+- **Built, and provisional in many choices:** the six programs of the
+  platform (`cmd/control`, `cmd/source`, `cmd/gateway`, `cmd/receiver`,
+  `cmd/promotion`, `cmd/transferctl`), their packages, the mutual TLS wrapper,
+  and `make demo`, which runs the milestone demonstration on loopback with
+  synthetic keys and data. Also built: taking a collected package out of a
+  drop (`receiver export`) and opening it offline (`cmd/opener`); nothing is
+  called delivered without a valid signed receipt. How many tasks are done is
+  `python3 -I tools/plan.py done`, which counts a plan commit that carries a
+  task id; [docs/ROADMAP.md](docs/ROADMAP.md) says which are really not done.
+- **Built and not yet run for real:** the definitions of a single-host
+  appliance of containers (its demonstration also exports, opens and compares
+  the bytes), and of a test environment on DigitalOcean. The second has never
+  run an L4 test, so AT-20 and AT-21 are unproven.
+- **Specified only:** the L4 and L6 behaviours (AT-20, AT-21, AT-23, AT-24),
+  which have no test, and the designs in `docs/requests/`.
+- **Not here:** a physical diode, accreditation, printer and scanner
+  integration, separate appliances. Hybrid post-quantum recipients (D-19) are
+  the chosen direction and nothing uses them: X25519 is what runs.
+  Cryptographic code written by agents has not been reviewed by a person.
+- **Not merged:** open pull requests, among them the architecture and threat
+  model entries for retrieval, sample crypto modules and a plan for separate
+  hosts, are not on `main`. `gh pr list` shows them.
+
+[docs/CODEMAP.md](docs/CODEMAP.md) shows what is where;
+[docs/ROADMAP.md](docs/ROADMAP.md) says what is planned, open and unproven.
 
 | What | Where |
 | --- | --- |
+| Change log | [CHANGELOG.md](CHANGELOG.md) |
+| Roadmap: planned, open, unproven | [docs/ROADMAP.md](docs/ROADMAP.md) |
+| Code map | [docs/CODEMAP.md](docs/CODEMAP.md) |
 | Integrated architecture | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Cross-domain integration | [docs/CDS-INTEGRATION.md](docs/CDS-INTEGRATION.md) |
-| Decisions: decided, provisional, open | [docs/DECISIONS.md](docs/DECISIONS.md) |
+| Record encoding and verification | [docs/PROTOCOL.md](docs/PROTOCOL.md), [schemas/](schemas/) |
+| Acceptance test interface | [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) |
+| Threat model | [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) |
+| Decisions: decided, provisional, open | [docs/DECISIONS.md](docs/DECISIONS.md), [docs/adr/](docs/adr/README.md) |
+| Requests for a person | [docs/requests/](docs/requests/) |
+| The owner's handoff, a source of requirements | [docs/HANDOFF.md](docs/HANDOFF.md) |
 | How agents build this | [docs/PROCESS.md](docs/PROCESS.md) |
 | Rules for agents | [AGENTS.md](AGENTS.md) |
+| Clapet, the software cross-domain device | [clapet/README.md](clapet/README.md) |
+| Single-host appliance | [deploy/podman/](deploy/podman/README.md), [deploy/systemd/](deploy/systemd/README.md) |
+| Test environment definitions | [local bench](deploy/virtual/README.md), [DigitalOcean](deploy/digitalocean/README.md) |
 | Hardware | [hardware/BOM.md](hardware/BOM.md) |
-| Acceptance tests, 25 | [acceptance/matrix.toml](acceptance/matrix.toml) |
-| Tasks, 18, to the first milestone | [tasks/tasks.toml](tasks/tasks.toml) |
+| Acceptance matrix | [acceptance/matrix.toml](acceptance/matrix.toml) |
+| Tasks | [tasks/tasks.toml](tasks/tasks.toml) |
 | Paseo playbooks that run the workflow | [.paseo/plugins/playbooks/](.paseo/plugins/playbooks/) |
 
 ## Try the machinery
 
 ```sh
 python3 tools/plan.py check                      # the plan is consistent
-DONE= python3 tools/plan.py ready                # tasks that can start now
+python3 tools/plan.py ready --git                # tasks whose dependencies are done, read from commit subjects on origin/main
 python3 tools/plan.py prompt T-030               # the brief an agent receives
+make verify                                      # format, vet, lint, vulnerability scan, tests; needs podman or docker
+make demo                                        # the milestone demonstration, with its output
+python3 -I -B deploy/podman/demo.py              # the same, in containers, then export and open; needs rootless podman 5
 ```
 
-## First steps
+What a person still does is in [docs/PROCESS.md](docs/PROCESS.md), section 14.
 
-1. A person reviews `docs/DECISIONS.md` and the acceptance matrix.
-2. The lead agent does T-001, T-002 and T-003. A person approves each.
-3. The tests task T-040 writes the failing acceptance tests.
-4. Implementation tasks run in parallel from there.
-
-The cross-domain device is clapet, in `clapet/`.
+The cross-domain device is clapet, in `clapet/`. It is software.

@@ -6,7 +6,7 @@ PROG=status.sh
 
 usage() {
 	cat <<'EOF'
-usage: status.sh [--environment NAME]
+usage: status.sh [--environment NAME] [--runs-dir DIR]
 
 Lists the local run directories, then asks DigitalOcean (read only) for the
 environment's droplets. Without DIGITALOCEAN_TOKEN only the local part is
@@ -14,7 +14,7 @@ shown, and the exit status says the rest was not done.
 EOF
 }
 
-parse_args "--environment" "$@"
+parse_args "--environment --runs-dir" "$@"
 check_environment
 
 log "local runs in $RUNS:"

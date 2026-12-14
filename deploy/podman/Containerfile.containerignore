@@ -1,0 +1,11 @@
+# The build context is what the two build stages copy, and nothing else.
+*
+!go.mod
+!go.sum
+!cmd
+!integration
+!internal
+!clapet
+!deploy/podman/demotool
+clapet/build
+**/__pycache__
