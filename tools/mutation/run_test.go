@@ -183,6 +183,33 @@ func TestOnlyARunWithAnEditMayPrintTooMuch(t *testing.T) {
 	}
 }
 
+// A run that used all its time ran out of it, with or without the line that
+// says so.
+func TestAFailedRunThatUsedAllItsTimeRanOutOfIt(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"p/p.go": "package p\n"})
+	edit := mutant{file: "p/p.go", start: 8, end: 9, with: "q"}
+	for name, c := range map[string]struct {
+		elapsed string
+		want    outcome
+	}{
+		"less":  {"4.999", killed},
+		"all":   {"5", timedOut},
+		"later": {"6.5", timedOut},
+	} {
+		events := eventStart + `{"Action":"output","Package":"p","Output":"xxxxpanic: test timed out after 5s\n"}` + "\n" +
+			`{"Action":"fail","Package":"p","Elapsed":` + c.elapsed + `}` + "\n"
+		fails := func(context.Context, string, []string, ...string) ([]byte, []byte, int, error) {
+			return []byte(events), nil, 1, nil
+		}
+		r := runner{goTool: fails, root: root, work: t.TempDir()}
+		got, err := r.test(context.Background(), "p", &edit, []byte("package p\n"), 5*time.Second)
+		if err != nil || got.outcome != c.want {
+			t.Errorf("%s: outcome %d, %v", name, got.outcome, err)
+		}
+	}
+}
+
 // goScript puts a script named go first on the path.
 func goScript(t *testing.T, script string) {
 	t.Helper()
