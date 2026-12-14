@@ -79,4 +79,4 @@ docs/            design, integration contract, assurance
 
 ## License
 
-Not yet chosen. Add a LICENSE file before publishing.
+AGPL-3.0-or-later (D-25). The text of the license is in [LICENSE](../LICENSE).
