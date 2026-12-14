@@ -297,8 +297,8 @@ valid signed receipt.
   the bugs deliberately break a check in `internal/crypto`, in scratch copies
   only, and need a person's review.
 - Metrics and `escape_fix`: a run of `task` or `escape_fix` leaves one record
-  on the host that ran it, except a canceled run or one whose manager is lost,
-  which leaves none; `escape_fix` has the lower-level test seen to
+  on the host that ran it, except where it is canceled, its manager is lost or
+  the record cannot be written; `escape_fix` has the lower-level test seen to
   fail before the fix (`docs/PROCESS.md` sections 10, 12 and 13). T-241, #71,
   PROVISIONAL.
 - Renovate for Go modules only. T-250, #16.

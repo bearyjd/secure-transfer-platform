@@ -194,8 +194,7 @@ updated; the heading of a file is not its status.
 - The same review of the TLS and key handling of the cloud test, `l4.sh` (#69,
   `docs/requests/T-130.md` section 3), and of the soak (T-140).
 - The same review of the test code that signs, verifies or handles keys (T-004,
-  T-012, T-040, T-041, T-042), of the reference decoder (T-222; the owner
-  accepted its use of `openssl`, which is not a review of the code), of the role
+  T-012, T-040, T-041, T-042), of the reference decoder (T-222), of the role
   certificate names of T-005 (item 25), of the sample modules of T-252 and of
   the two deliberate breaks in the canary catalog (T-240). Each request is
   `docs/requests/T-NNN.md`.
@@ -244,19 +243,15 @@ updated; the heading of a file is not its status.
   others still Provisional need confirming before real use.
 - Whether to install the nightly soak timer on a host (`tests/soak/schedule/`).
 - A cloud L4 run from a commit on `main`, judged by tests of AT-20 and AT-21.
-  Drafts of those tests are on local branches on the build host only, and are
-  not reviewed. A run costs money.
-- Recording in the repository the owner's answers about where a cloud run may
-  be made. They are kept on the build host: a standing approval of runs, with
-  limits on time and spend (answer 28), and a waiver of the dedicated-team
-  prerequisite, which allows the shared team that holds other servers (answer
-  31). The conditions there: never run `reap.sh --apply`, which has no account
-  guard; set the run's account guard to what the account holds; compare the
-  inventory before and after, which must differ by nothing but the run's own
-  resources; and stop on any difference. The repository does not say this:
-  `deploy/digitalocean/README.md` still asks for a dedicated team and says that
-  `l4.sh` has never run, and `infrastructure/README.md` says that nothing has
-  been applied to a real account.
+  Drafts of those tests are on local branches on the build host only, reviewed
+  by agents and not by a person; a person approves their choices and merges
+  their plan. A run costs money.
+- Recording in the repository the owner's answers about where and under what
+  conditions a cloud run may be made. They are kept outside it. Until then
+  `deploy/digitalocean/README.md` asks for a dedicated team; ask the owner
+  before using a shared one. That file also still says that `l4.sh` has never
+  run, and `infrastructure/README.md` that nothing has been applied to a real
+  account.
 
 ## Not proven
 

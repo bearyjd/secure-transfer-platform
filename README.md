@@ -24,9 +24,9 @@ version tag and no GitHub release. What `main` holds, as of the last update of
   task id; [docs/ROADMAP.md](docs/ROADMAP.md) says which are really not done.
 - **Built, not shown in real use:** the definitions of a single-host
   appliance of containers (its demonstration also exports, opens and compares
-  the bytes), and of a test environment on DigitalOcean. One cloud run of the
-  second was made from a commit that is not on `main`; its record is kept on the
-  build host and it is not L4 evidence. AT-20 and AT-21 are unproven.
+  the bytes), and of a test environment on DigitalOcean. One run of `l4.sh` was
+  made from a commit that is not on `main`; its record is kept on the build host
+  and it is not L4 evidence. AT-20 and AT-21 are unproven.
   The current composed agent playbooks have no recorded run on a Paseo daemon,
   no scheduled canary run is recorded, and no full canary run has been made
   against current `main`.
