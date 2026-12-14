@@ -37,8 +37,8 @@ None has a date. Each says what is true now.
    made from a commit that is not on `main`; its record is kept on the build
    host, not in the repository, and it is not L4 evidence. No run from a commit
    on `main` is recorded, and no judged test of either id is on `main`. The team
-   that the agents' token sees is shared and holds other servers: the conditions
-   for a run there are under "Waiting on the owner".
+   that the agents' token sees is shared and holds other servers: ask the owner
+   before using it.
 5. **Multi-host and Raspberry Pi hardware.** The plan for roles on separate
    hosts and a remote test runner, T-260 to T-268, is on `main` (#123); none of
    it is built. D-05 (network interface assignments and the wire leg) is
