@@ -22,6 +22,9 @@ echo "== tests the change is judged by keep every failing check they had at base
 judged="$(python3 -I tools/plan.py required "$task")"
 make verify-judged BASE="$base" IDS="$judged"
 
+echo "== quality: changed lines of Go run by tests (D-28), fuzz targets for exported functions that take input"
+make verify-quality BASE="$base"
+
 echo "== acceptance tests that must pass: everything already passing, plus this task's own"
 ids="$(python3 -I tools/plan.py required "$task")"
 make verify-acceptance IDS="$ids"
