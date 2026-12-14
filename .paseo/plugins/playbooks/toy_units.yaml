@@ -1,0 +1,62 @@
+# T-212 toy of units, on T-200's toy task: every step is a script with the real
+# step's id, outcomes, outputs and routes; pick keeps the real count of attempts
+# (D-30). Hidden, no agents.
+title: "Toy: build a task one function at a time"
+description: >-
+  T-212 toy. The pick stub hands out toy functions; each is finished at the
+  attempt its input names, so one over 5 stops the loop.
+hidden: true
+manager: { mode: none }
+outcomes: [success, blocked]
+
+inputs:
+  task_id: { type: string, default: toy-task }
+  spec_commit: { type: string, default: "0000000000000000000000000000000000000000" }
+  units: { type: string, default: "parse:1,verify:3" }
+
+steps:
+  - id: deps
+    script: { run: spike-stub }
+    outputs: { result: { type: string } }
+    timeout: 1m
+
+  - id: pick
+    needs: [deps]
+    script: { run: toy-units-next }
+    inputs: [units]
+    outputs:
+      item: { type: string }
+      package: { type: string }
+      function: { type: string }
+      tests: { type: string }
+      attempt: { type: number }
+      reason: { type: string }
+    outcomes: [item, empty, stop]
+    on:
+      empty: end
+      stop: complete
+    timeout: 1m
+
+  - id: implement
+    needs: [pick]
+    when: { steps.pick.outcome: item }
+    script: { run: spike-stub }
+    inputs:
+      item: "{{ steps.pick.outputs.item }}"
+    outputs: { result: { type: string } }
+    outcomes: [success, blocked]
+    on:
+      success: { goto: pick, max_loops: 100 }
+      blocked: { end: blocked }
+    timeout: 1m
+
+  - id: request
+    needs: [pick, implement]
+    when: { steps.pick.outcome: stop }
+    script: { run: spike-stub }
+    inputs:
+      item: "{{ steps.pick.outputs.reason }}"
+    outputs: { result: { type: string } }
+    on:
+      success: { end: blocked }
+    timeout: 1m

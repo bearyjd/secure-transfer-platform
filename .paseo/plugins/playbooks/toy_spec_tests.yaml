@@ -1,0 +1,39 @@
+# T-212 toy of spec_tests, on T-200's toy task: both steps are scripted stubs
+# with the real steps' ids, outcomes and outputs. Hidden, no agents.
+title: "Toy: write a task's unit spec and tests"
+description: >-
+  T-212 toy. The write stub reports a commit; the check stub sends it back once.
+hidden: true
+manager: { mode: none }
+outcomes: [success, blocked]
+
+inputs:
+  task_id: { type: string, default: toy-task }
+
+outputs:
+  spec_commit: { type: string, value: "{{ steps.check.outputs.spec_commit }}" }
+
+steps:
+  - id: write
+    script: { run: toy-spec }
+    inputs: [task_id]
+    outputs:
+      spec_commit: { type: string }
+    outcomes: [success, blocked]
+    on:
+      blocked: { end: blocked }
+    timeout: 1m
+
+  - id: check
+    needs: [write]
+    script: { run: toy-spec }
+    inputs:
+      task_id: ~
+      spec_commit: "{{ steps.write.outputs.spec_commit }}"
+    outputs:
+      spec_commit: { type: string }
+      units: { type: number }
+    outcomes: [success, rejected]
+    on:
+      rejected: { goto: write, max_loops: 2 }
+    timeout: 1m

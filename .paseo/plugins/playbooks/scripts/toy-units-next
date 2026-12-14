@@ -1,0 +1,41 @@
+#!/usr/bin/env -S python3 -I
+"""Toy (T-200's toy task): step pick of the toy_units playbook, with the
+outcomes and outputs of units-next and the same count of attempts (D-30). Input
+units is a list such as "parse:1,verify:3": each function and the number of the
+attempt that finishes it. It builds nothing and judges nothing."""
+import importlib.util
+import os
+import pathlib
+import re
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+UNITS = re.compile(r"(?:[a-z][a-z0-9_]{0,30}:[0-9]{1,2})(?:,[a-z][a-z0-9_]{0,30}:[0-9]{1,2}){0,19}")
+
+
+def step():
+    units = [u.split(":") for u in lib.env("PLAYBOOK_INPUT_UNITS", UNITS).split(",")]
+    attempts = lib.Attempts(lib.checkout())
+    nothing = {"item": "none", "package": "none", "function": "none", "tests": "none", "attempt": 0}
+    for name, needs in units:
+        if attempts.before(name) >= int(needs):
+            continue
+        number = attempts.record(name)
+        if number is None:
+            why = f"D-30: {name} is not finished after {lib.MAX_ATTEMPTS} attempts"
+            return lib.report("stop", why, reason=why, **nothing)
+        return lib.report("item", f"next unit {name}, attempt {number} of {lib.MAX_ATTEMPTS}", item=name,
+                          package="toy", function=name, tests="TestToy", attempt=number, reason="none")
+    lib.report("empty", f"all {len(units)} toy unit(s) are finished", reason="none", **nothing)
+
+
+if __name__ == "__main__":
+    lib.main(step)
