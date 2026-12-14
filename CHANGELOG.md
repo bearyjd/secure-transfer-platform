@@ -6,7 +6,8 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` at `d8b60c9`, #124). Which point counts as
+date with `origin/main` at `346f695`, #64, together with #66, #68, #71 and
+#108). Which point counts as
 the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -26,15 +27,9 @@ How to read an entry:
 - **Built** means code and tests are on `main`. **Specified** means a
   contract or document is on `main` and nothing yet implements or proves it.
 - **Cryptographic code written by agents has had no review by a person.**
-  `docs/requests/T-011.md` and the T-012, T-020, T-060, T-120, T-150 and T-154
-  requests say where one is still owed.
-- **Open pull requests are not on `main`.** At the time of writing: #101 (this
-  change log and the roadmap), #107 (T-004, judging secrets in what a program
-  writes, D-39), #108 (T-005, each role certificate names its drop), #121
-  (T-156, the architecture and the threat model list the export and opener
-  paths), #122 (T-252, sample cryptographic modules), #123 (T-260 to T-268,
-  roles on separate hosts and a remote test runner) and the factory pull
-  requests (#49, #55, #57, #62, #64, #66, #68, #71). `gh pr list` shows them.
+  `docs/requests/T-011.md` and the T-005, T-012, T-020, T-060, T-120, T-150,
+  T-154 and T-252 requests say where one is still owed.
+- **Open pull requests are not on `main`.** `gh pr list` shows them.
 
 ## [Unreleased]
 
@@ -86,6 +81,13 @@ containers on one host. None has run on separate appliances.
   `control sync` and `control import`; signed receipt counts (option D) are
   not decided, so a withheld receipt is not detected.
 
+- **Specified, not built:** each role certificate names its drop, and a drop
+  refuses one that does not (ACCEPTANCE sections 5.1 to 5.3). T-005, #108,
+  PROVISIONAL, cryptographic, needs a person. No code or test changed, so no
+  program refuses such a certificate yet. The order of the code and test
+  changes, and the edits to existing tests that the owner has to allow first,
+  are in `docs/requests/T-005.md`, item 25.
+
 ### Retrieval: export a package and open it, offline
 
 Built, all PROVISIONAL (`docs/requests/T-150.md`), and nothing here has been
@@ -104,10 +106,12 @@ valid signed receipt.
 - `opener run-once` (`cmd/opener`, `internal/retrieval`): verifies the export
   offline, then decrypts it with a recipient key and writes the content and
   the sealed authorization, and nothing if any check fails. T-153, #119.
+- The architecture lists the export and opener paths, and the threat model has
+  their threats (TM-39 to TM-44). T-156, #121, PROVISIONAL. AT-31 to AT-33
+  cover those threats only in part.
 - Known gaps: which keys the opener trusts and how it decrypts are
-  cryptographic choices that no person has reviewed. The architecture and the
-  threat model do not yet list this path: that is T-156, open pull request
-  #121.
+  cryptographic choices that no person has reviewed. No record says that a
+  person has read the T-156 text, which its task asks for.
 
 ### Crypto and mutual TLS
 
@@ -135,8 +139,12 @@ valid signed receipt.
   the test made. T-012, #56, PROVISIONAL, cryptographic, needs a person.
 - **Hybrid post-quantum recipients are the chosen direction (D-19,
   PROVISIONAL, #106 and #117) and nothing uses them.** X25519 is what runs
-  and what the keys are. The sample modules for trying the choice (T-252) are
-  in open pull request #122 and not on `main`.
+  and what the keys are.
+- Sample modules for trying that choice, `internal/crypto/samples`: one
+  seal/open and one sign/verify interface, a conformance suite, and example
+  modules that call `internal/crypto`, `filippo.io/age` or the standard
+  library. Examples only: no program imports the package. T-252, #122,
+  PROVISIONAL, needs a person.
 - **No person has reviewed this code.** The T-011 review in
   `docs/reviews/` is an agent review and says it is not one.
 
@@ -236,17 +244,52 @@ valid signed receipt.
   `tools/plan.py promote`; the ratchet rests on the task ids in commit
   subjects. Acceptance tests exist for 29 of the 33 ids: AT-20 and AT-21 (L4)
   and AT-23 and AT-24 (L6) have none.
-  Whether the judged tests fail a run that writes a secret to its streams is
-  decided only provisionally (D-39) and nothing on `main` judges it yet; its
-  contract change is open pull request #107.
+- **Specified, not built:** the judged tests of SOURCE, the gateway, the
+  receiver, promotion and CONTROL are to fail a run whose standard output or
+  error holds a secret (ACCEPTANCE section 2.3; D-39). T-004, #107,
+  PROVISIONAL. No test judges it yet, and how much of a key is enough to fail
+  is open and needs a person.
+- `make verify-quality`: at least 90% of the changed lines of Go are run by
+  their package's tests (D-28), and an exported function that takes input from
+  outside has a fuzz target. The gate runs it. T-220, #49, PROVISIONAL. The
+  gate self-test fixtures for it, which its task asks for, are not on `main`.
+- `make verify-mutation`: the tests must fail on at least 70% of the edits
+  made to the changed functions (D-29). **The gate does not run it**; the
+  `task` playbook does. T-221, #55, PROVISIONAL; a bare function in a package
+  with no test now fails, and a run that prints too much is judged, #125; a
+  failed run that used all its time is called timed out, #126.
 
 ### Process and playbooks
 
-- Playbooks of the Paseo Playbooks plugin in `.paseo/plugins/playbooks/`
-  (`task`, `milestone`, five `spike_*` files and four roles); the proof of the
-  nesting unknowns on a toy playbook. T-200, #12.
+- Playbooks of the Paseo Playbooks plugin in `.paseo/plugins/playbooks/`; the
+  proof of the nesting unknowns on a toy playbook. T-200, #12.
+- `spec_tests` and `units`: a tests writer on another provider writes the unit
+  spec and the failing tests, and an implementer builds one function at a time,
+  within the D-30 limits. T-212, #57, PROVISIONAL.
+- `harness`: validates the playbooks with the plugin's loader at a pinned
+  commit, then runs `make gate-selftest`. T-204, #62, PROVISIONAL. **The CI
+  half of T-204 is not done:** the workflow that validates the playbooks on
+  every change to `.paseo/` has to be pushed by a person.
+- `task` is composed of `spec_tests`, `units`, `quality`, `gate`, `review`, a
+  person's approval and `deliver`. T-230, #64, PROVISIONAL. It starts with a
+  unit spec of Go functions, so it cannot build a task that has none.
+- `factory`: one wave of `harness`, `plan`, `build` and `integrate`; it builds
+  only the ready tasks of role `implementer`, and merges nothing into main.
+  `milestone` is now a hidden name that runs it, and the planner role is gone.
+  `docs/PROCESS.md` section 12 is rewritten. T-231, #66, PROVISIONAL.
+- Canary: `scripts/canary.py` injects five known bugs
+  (`tools/canary/canaries.toml`) into scratch copies of main and requires
+  main's gate to reject each; the playbook `canary` runs it. It prints a
+  nightly systemd timer and installs nothing. T-240, #68, PROVISIONAL. Two of
+  the bugs deliberately break a check in `internal/crypto`, in scratch copies
+  only, and need a person's review.
+- Metrics and `escape_fix`: each run of `task` and `escape_fix` leaves one
+  record on the host that ran it; `escape_fix` has the lower-level test seen to
+  fail before the fix (`docs/PROCESS.md` sections 10, 12 and 13). T-241, #71,
+  PROVISIONAL.
 - Renovate for Go modules only. T-250, #16.
-- A code map and a README that claim nothing `main` does not hold. T-007, #77.
+- A change log, a roadmap, a README and a code map that claim nothing `main`
+  does not hold. T-007, #77; T-008, #101.
 - Plan changes, each by a lead: the factory tasks T-200 to T-241 (#10); T-205
   and T-206 (#19); T-250 (#15); T-010 and T-040 unblocked, merged tasks' tests
   required, T-300 (#28); judge acceptance tests from outside the code under
@@ -254,14 +297,15 @@ valid signed receipt.
   T-007 (#76); T-001 may hold review documents (#79), PROVISIONAL; T-003 may
   change `deploy/podman/Containerfile` (#104); T-251 added and T-204 depends on
   T-212 (#109); T-150 to T-156 and AT-31 to AT-33 for retrieval, PROVISIONAL
-  (#110); T-252 added (#120). T-252 is **not done**: only its plan is on
-  `main`, though `plan.py done` lists it.
-- Known gaps: the sub-playbooks and the factory (T-204, T-212, T-220, T-221,
-  T-230, T-231, T-240, T-241) are in open pull requests and not on `main`;
-  neither is T-156 (#121), T-252 (#122) or the plan for roles on separate
-  hosts, T-260 to T-268 (#123).
-  `docs/PROCESS.md` section 12 says the playbook files have not been loaded
-  by the plugin.
+  (#110); T-252 added (#120); T-260 to T-268, roles on separate hosts and a
+  remote test runner (#123). T-260 to T-268 are **not done**: only their plan
+  is on `main`, though `plan.py done` lists T-260.
+- Known gaps: **none of the playbooks has been run on a Paseo daemon with real
+  agents.** Their tests use the plugin's loader and runtime in a test process
+  with a fake daemon and stand-ins, and neither `make verify` nor CI runs
+  them. No scheduled canary run has happened, and no full canary run has been
+  made against current main: the last attempt's control run did not finish
+  within its limit on a loaded host (`docs/requests/T-240.md`).
 
 ### Decisions and documents
 
@@ -285,7 +329,7 @@ valid signed receipt.
   merged in #90 and #91. D-39: the judged tests are to fail a run whose
   standard output or error holds a key the program was given, a content, a
   random provenance text or a package the test made; the contract changes
-  first. D-40: Design 1 (today's separate paths) stays in force and AGENTS.md
+  first (that contract change is #107, above). D-40: Design 1 (today's separate paths) stays in force and AGENTS.md
   rule 8 is unchanged; Design 3 goes to the evaluation D-01 calls for.
   `docs/requests/D-39.md` and `docs/requests/D-40.md` still carry the word
   OPEN in their titles.
