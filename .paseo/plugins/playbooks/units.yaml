@@ -1,0 +1,82 @@
+# T-212: the unit loop. One function at a time, from the unit spec in the tests
+# author's commit, within D-30 (provisional, ADR 0014): at most 20 functions in
+# the spec and 5 attempts for each. Past a limit the loop stops and a request is
+# filed. The gate is not run here and alone decides.
+title: Build a task one function at a time
+description: >-
+  Takes the next unfinished function of the unit spec, has it implemented, and
+  looks again, until all are finished (success) or the loop stops with a request
+  (blocked).
+hidden: true
+outcomes: [success, blocked]
+
+inputs:
+  task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+  spec_commit: { type: string, required: true, description: "Full id of the tests author's commit, as spec_tests reports it" }
+
+steps:
+  - id: deps
+    script: { run: units-deps }
+    timeout: 30m
+
+  - id: pick
+    needs: [deps]
+    script: { run: units-next }
+    inputs: [task_id, spec_commit]
+    outputs:
+      item: { type: string }
+      package: { type: string }
+      function: { type: string }
+      tests: { type: string }
+      attempt: { type: number }
+      reason: { type: string }
+    outcomes: [item, empty, stop]
+    on:
+      empty: end
+      stop: complete
+    timeout: 30m
+
+  # max_loops is a backstop that pick never lets the run reach: 20 functions of
+  # 5 attempts are at most 100 passes, and the pick after the last one reports
+  # empty or stop. Reaching it would open a gate that waits for a person.
+  - id: implement
+    needs: [pick]
+    when: { steps.pick.outcome: item }
+    role:
+      name: unit-implementer
+      prompt: >-
+        Task {{ inputs.task_id }}. Build one function: {{ inputs.item }}, so
+        that its tests ({{ inputs.tests }}) pass. This is attempt
+        {{ inputs.attempt }} of 5 for it. The tests author's commit is
+        {{ inputs.spec_commit }}; check your work with
+        `make unit-check SPEC=docs/units/{{ inputs.task_id }}.toml
+        SPEC_COMMIT={{ inputs.spec_commit }} UNIT={{ inputs.item }}`. Commit
+        with a message starting "{{ inputs.task_id }}: ".
+    inputs:
+      task_id: ~
+      spec_commit: ~
+      item: "{{ steps.pick.outputs.item }}"
+      tests: "{{ steps.pick.outputs.tests }}"
+      attempt: "{{ steps.pick.outputs.attempt }}"
+    outcomes: [success, blocked]
+    on:
+      success: { goto: pick, max_loops: 100 }
+      blocked: { end: blocked }
+    timeout: 1h
+
+  - id: request
+    needs: [pick, implement]
+    when: { steps.pick.outcome: stop }
+    role:
+      name: unit-implementer
+      prompt: >-
+        The unit loop of task {{ inputs.task_id }} stopped: {{ inputs.reason }}.
+        Change no code and no test. Write docs/requests/{{ inputs.task_id }}.md
+        as AGENTS.md says, with that reason and the exact failing output, add it
+        to any text already there, and commit it.
+    inputs:
+      task_id: ~
+      reason: "{{ steps.pick.outputs.reason }}"
+    on:
+      success: { end: blocked }
+    timeout: 1h

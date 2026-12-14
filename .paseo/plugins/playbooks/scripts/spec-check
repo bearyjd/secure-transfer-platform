@@ -1,0 +1,159 @@
+#!/usr/bin/env -S python3 -I
+"""Step check of the spec_tests playbook: is the tests author's commit one the
+unit loop can be built on?
+
+Inputs: task_id, spec_commit (the id the tests author reported). Outcomes:
+
+  success   spec_commit is HEAD, and everything since the branch left
+            origin/main adds only the unit spec, new test files and test data
+            within the task's paths, and the task's request
+  rejected  it is not; the summary says why, and goes back to the tests author
+
+It checks the shape of the change, not whether the tests are any good, and not
+who made the commit.
+"""
+import importlib.util
+import os
+import pathlib
+import re
+import sys
+import tomllib
+import unicodedata
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+# A test, fuzz target or example (TestMain is one) declared at the start of a
+# line, as gofmt writes it. This only finds names; make unit-check reads the Go
+# and is what judges the files.
+DECLARED = re.compile(r"^func[ \t]+((Test|Fuzz|Example)[^ \t\r\n(\[]*)[ \t]*[(\[]", re.MULTILINE)
+
+
+class Rejected(Exception):
+    pass
+
+
+def load(root, name, path):
+    spec = importlib.util.spec_from_file_location(name, root / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def task_paths(root, task):
+    doc = tomllib.loads((root / "tasks" / "tasks.toml").read_text(encoding="utf-8"))
+    found = [t["paths"] for t in doc.get("task", []) if t.get("id") == task]
+    if len(found) != 1:
+        raise lib.Refused(f"tasks/tasks.toml does not hold exactly one task {task}")
+    return found[0]
+
+
+def under(package, paths):
+    """Whether a task with these paths may change files of the package."""
+    prefix = "" if package == "." else package + "/"
+    return any((p.endswith("/") and prefix.startswith(p)) or
+               (p.endswith(".go") and p.rpartition("/")[0] == prefix.rstrip("/")) for p in paths)
+
+
+def declarations(source):
+    """The functions of a test file that tools/unitloop counts as tests: by go
+    test's rule, the prefix and then nothing or no lower-case letter."""
+    found = []
+    for name, prefix in DECLARED.findall(source):
+        rest = name[len(prefix):]
+        if not rest or unicodedata.category(rest[0]) != "Ll":
+            found.append(name)
+    return found
+
+
+def judge(root, task, spec_commit):
+    """The number of units of an acceptable commit. Raises Rejected."""
+    if spec_commit != lib.head(root):
+        raise Rejected(f"spec_commit {spec_commit} is not HEAD; report the full id of your last commit")
+    # An ignored file counts if go could build it.
+    dirty = [e for e in lib.uncommitted(root, ["."])
+             if "__pycache__/" not in e and (not e.startswith("!! ") or e.endswith((".go", "/")))]
+    if dirty:
+        raise Rejected(f"uncommitted changes: {', '.join(dirty)}")
+    fork = lib.fork_point(root, spec_commit)
+    subjects = lib.git(root, "log", "--format=%s", f"{fork}..{spec_commit}", "--").decode("utf-8", "replace")
+    wrong = [s for s in subjects.splitlines() if not s.startswith(task + ": ")]
+    if wrong or not subjects:
+        raise Rejected(f"every commit must start with '{task}: ', and there must be one: {wrong}")
+    spec_path, request = lib.UNIT_SPEC.format(task), lib.REQUEST.format(task)
+    files = lib.changed(root, fork, spec_commit)
+    added = set()
+    for status, path in files:
+        if path in (spec_path, request) and status in ("A", "M"):
+            continue
+        if status == "A" and (path.endswith("_test.go") or "/testdata/" in "/" + path):
+            added.add(path)
+            continue
+        raise Rejected(f"{path}: the tests author adds only the unit spec, new test files and test data")
+    if spec_path not in [p for _, p in files]:
+        raise Rejected(f"{spec_path} is not added")
+    allowed = lib.run([sys.executable, "-I", "tools/plan.py", "changes", task, fork], root)
+    if allowed.returncode != 0:
+        said = allowed.stderr.decode("utf-8", "replace")
+        if not all(line.startswith("plan: ") for line in said.splitlines()) or not said:
+            # The check itself failed: nothing the tests author can fix.
+            raise lib.Refused(f"tools/plan.py changes failed: {said.strip().rsplit(chr(10), 1)[-1]}")
+        raise Rejected(said)
+    ui = load(root, "unit_input", "scripts/unit-input.py")
+    try:
+        spec = ui.read_spec(root, spec_commit, spec_path)
+    except ui.InputError as e:
+        raise Rejected(str(e)) from e
+    if spec["task"] != task:
+        raise Rejected(f"the unit spec is for {spec['task']}, not {task}")
+    paths = task_paths(root, task)
+    owner = {}
+    for u in spec["units"]:
+        if not under(u["package"], paths):
+            raise Rejected(f"{u['package']}:{u['function']}: the package is outside the paths of {task}")
+        for t in u["tests"]:
+            owner[(u["package"], t)] = u["function"]
+    declared = {}
+    for path in sorted(p for p in added if p.endswith("_test.go")):
+        package, _, file = path.rpartition("/")
+        package = package or "."
+        if file.startswith(("_", ".")):
+            # go does not build it.
+            continue
+        here = declarations(lib.git(root, "show", f"{spec_commit}:{path}").decode("utf-8", "replace"))
+        # None stands for a test no unit lists, TestMain and examples included.
+        units = {owner.get((package, name)) for name in here}
+        if len(units) > 1:
+            raise Rejected(f"{path}: each unit's tests need a file of their own, with no other test, "
+                           "TestMain or example in it")
+        for name in here:
+            if (package, name) in owner and declared.setdefault((package, name), path) != path:
+                raise Rejected(f"{package}:{name} is declared in more than one file: "
+                               f"{declared[(package, name)]} and {path}")
+    missing = sorted(f"{package}:{name}" for package, name in owner.keys() - declared.keys())
+    if missing:
+        raise Rejected(f"listed tests that no added test file declares: {' '.join(missing)}")
+    return len(spec["units"])
+
+
+def step():
+    root = lib.checkout()
+    task = lib.env("PLAYBOOK_INPUT_TASK_ID", lib.TASK)
+    given = os.environ.get("PLAYBOOK_INPUT_SPEC_COMMIT", "")
+    try:
+        if not lib.COMMIT_ID.fullmatch(given):
+            raise Rejected("spec_commit must be the full commit id, as git rev-parse HEAD prints it")
+        count = judge(root, task, given)
+    except Rejected as e:
+        return lib.report("rejected", str(e), spec_commit="none", units=0)
+    lib.report("success", f"{count} unit(s) of {task} at {given}", spec_commit=given, units=count)
+
+
+if __name__ == "__main__":
+    lib.main(step)

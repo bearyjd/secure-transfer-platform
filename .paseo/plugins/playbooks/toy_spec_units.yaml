@@ -1,0 +1,28 @@
+# T-212: both toys in turn, as sub-playbooks, the tests author's commit passed
+# from the first to the second. Hidden, no agents.
+title: "Toy: tests first, then one function at a time"
+description: >-
+  T-212 toy. Runs toy_spec_tests, then toy_units on its result.
+hidden: true
+manager: { mode: none }
+outcomes: [success, blocked]
+
+inputs:
+  task_id: { type: string, default: toy-task }
+  units: { type: string, default: "parse:1,verify:3" }
+
+steps:
+  - id: spec
+    playbook: { name: toy_spec_tests }
+    on:
+      blocked: { end: blocked }
+
+  - id: build
+    needs: [spec]
+    playbook: { name: toy_units }
+    inputs:
+      task_id: ~
+      units: ~
+      spec_commit: "{{ steps.spec.outputs.spec_commit }}"
+    on:
+      blocked: { end: blocked }
