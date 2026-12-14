@@ -110,7 +110,8 @@ type candidate struct {
 
 // candidates is the mutants the tests of a loaded package can be run against.
 // The functions whose files the package is not built from are counted as
-// unseen.
+// unseen, as is each function of a package without a test that has no mutant,
+// whether or not there was anything in it to edit.
 func (c *checker) candidates(pkg *loaded, funcs []function) ([]candidate, error) {
 	var found []candidate
 	for _, f := range funcs {
@@ -148,13 +149,20 @@ func (c *checker) candidates(pkg *loaded, funcs []function) ([]candidate, error)
 			if len(found)+len(c.results) > before {
 				continue
 			}
-			// Said out loud: no edit of this function is tried. If there were
-			// edits to try, the function does not pass for want of them.
+			// Said out loud: no edit of this function is tried. It does not
+			// pass for want of them if no test is there to run, or if there
+			// were edits to try.
 			c.report.say("verify-mutation: %s:%d: %s: no mutant of it can be made", f.file, f.line, f.name)
-			if len(made) > 0 {
-				c.results = append(c.results, judged{mutant: nothingToEdit(f), declaredAt: f.line, outcome: unseen,
-					why: "the type checker rejects every edit of it"})
+			why := ""
+			switch {
+			case !c.head.hasTests(path.Dir(f.file)):
+				why = "the package has no test"
+			case len(made) > 0:
+				why = "the type checker rejects every edit of it"
+			default:
+				continue
 			}
+			c.results = append(c.results, judged{mutant: nothingToEdit(f), declaredAt: f.line, outcome: unseen, why: why})
 		}
 	}
 	return found, nil
