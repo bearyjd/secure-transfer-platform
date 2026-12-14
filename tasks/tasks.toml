@@ -653,3 +653,12 @@ depends = ["T-267", "T-263"]
 paths = ["clapet/", "docs/ARCHITECTURE.md"]
 acceptance = []
 done = "To be written by the lead after D-05 is decided and a design is reviewed; until then this task is not started."
+
+[[task]]
+id = "T-269"
+title = "Add the LICENSE file for D-25 (AGPL-3.0-or-later)"
+role = "lead"
+depends = []
+paths = ["LICENSE", "README.md", "clapet/README.md", "docs/DECISIONS.md", "docs/adr/0011-license-agpl.md"]
+acceptance = []
+done = "After a check that the dependencies are compatible, LICENSE holds the unmodified GNU AGPL-3.0 text, README.md and clapet/README.md say the licence is AGPL-3.0-or-later (the owner said on 2026-12-14 that D-25 covers clapet), and the D-25 row note and ADR 0011 say the file is present; the decision itself is not changed."
