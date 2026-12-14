@@ -33,12 +33,12 @@ None has a date. Each says what is true now.
    PROVISIONAL. Not finished or not shown: the CI half of T-204, the gate
    self-test fixtures of T-220, a recorded run of the composed playbooks on a
    Paseo daemon, any scheduled canary run. See "Not done" and "Not proven".
-4. **The cloud L4 test, AT-20 and AT-21.** Unproven: no cloud run of `l4.sh`
-   is recorded in the repository. `deploy/digitalocean/README.md` asks for a
-   dedicated team used for nothing else. The token available to the agents
-   sees a shared team that holds other servers, a production one among them,
-   and the repository records no permission to use it for this and no
-   go-ahead for a run.
+4. **The cloud L4 test, AT-20 and AT-21.** Unproven. One run of `l4.sh` was
+   made from a commit that is not on `main`; its record is kept on the build
+   host, not in the repository, and it is not L4 evidence. No run from a commit
+   on `main` is recorded, and no judged test of either id is on `main`. The team
+   that the agents' token sees is shared and holds other servers: the conditions
+   for a run there are under "Waiting on the owner".
 5. **Multi-host and Raspberry Pi hardware.** The plan for roles on separate
    hosts and a remote test runner, T-260 to T-268, is on `main` (#123); none of
    it is built. D-05 (network interface assignments and the wire leg) is
@@ -83,6 +83,7 @@ not been shown:
 
 | Task | Missing or not shown |
 | --- | --- |
+| T-130 | Its done line, one command that builds, runs the L4 suite and leaves nothing behind, is not shown from a commit on `main` |
 | T-156 | No record that a person has read the architecture and threat model text |
 | T-212, T-230 | The toy task ran in a test process with a fake daemon; no daemon run of the composed `task` is recorded |
 | T-220 | The gate self-test has no fixture for the coverage floor or the fuzz check |
@@ -184,15 +185,29 @@ updated; the heading of a file is not its status.
 
 - A person's cryptographic review of the agent-written code: the mutual TLS
   wrapper (`docs/requests/T-011.md`; `docs/reviews/T-011-mtls-agent-review.md`
-  is an agent review and says it is not one), the authorization, SOURCE's
-  choice of recipient keys and signing key, the receipt and promotion
-  signatures, and the handling of keys and certificates in containers; also
-  the role certificate names of T-005 (item 25), the sample modules of T-252
-  and the two deliberate breaks in the canary catalog (`docs/requests/T-240.md`).
+  is an agent review and says it is not one), the authorization (T-020),
+  SOURCE's choice of recipient keys and signing key (T-006, T-050), the
+  signature and trust checks of CONTROL, the gateway, the receiver, promotion
+  and `transferctl` (T-060, T-070, T-080, T-090, T-100, T-110), the opener and
+  the kept recipient keys (T-150, T-154), and keys and certificates in
+  containers (T-120).
+- The same review of the TLS and key handling of the cloud test, `l4.sh` (#69,
+  `docs/requests/T-130.md` section 3), and of the soak (T-140).
+- The same review of the test code that signs, verifies or handles keys (T-004,
+  T-012, T-040, T-041, T-042), of the reference decoder (T-222; the owner
+  accepted its use of `openssl`, which is not a review of the code), of the role
+  certificate names of T-005 (item 25), of the sample modules of T-252 and of
+  the two deliberate breaks in the canary catalog (T-240). Each request is
+  `docs/requests/T-NNN.md`.
 - Allowing the edits to existing mutual TLS tests that the role certificate
   rule of #108 needs, beyond the one edit the owner approved, provisionally,
   on 2026-12-11 (`docs/requests/T-005.md`, item 25).
 - How much of a key in a program's output is enough to fail a test (D-39).
+- The gate step of the `task` playbook (`docs/requests/T-230.md`, choice 10). It
+  rejects every ignored or untracked file, so a worktree in which an agent's
+  hooks wrote files is rejected. A person has to choose before the step is
+  relied on: keep the rule and turn those hooks off for playbook runs, let a
+  short list of names through, or run the gate on a fresh checkout.
 - Reading the retrieval entries of the architecture and the threat model
   (T-156).
 - The topology contract of T-260: a lead first has to write
@@ -228,15 +243,28 @@ updated; the heading of a file is not its status.
 - Moving a status in the register: only a person does. D-09, D-14 and the
   others still Provisional need confirming before real use.
 - Whether to install the nightly soak timer on a host (`tests/soak/schedule/`).
-- A cloud run of `l4.sh`, which costs money: the dedicated DigitalOcean team
-  its README asks for, and a go-ahead.
+- A cloud L4 run from a commit on `main`, judged by tests of AT-20 and AT-21.
+  Drafts of those tests are on local branches on the build host only, and are
+  not reviewed. A run costs money.
+- Recording in the repository the owner's answers about where a cloud run may
+  be made. They are kept on the build host: a standing approval of runs, with
+  limits on time and spend (answer 28), and a waiver of the dedicated-team
+  prerequisite, which allows the shared team that holds other servers (answer
+  31). The conditions there: never run `reap.sh --apply`, which has no account
+  guard; set the run's account guard to what the account holds; compare the
+  inventory before and after, which must differ by nothing but the run's own
+  resources; and stop on any difference. The repository does not say this:
+  `deploy/digitalocean/README.md` still asks for a dedicated team and says that
+  `l4.sh` has never run, and `infrastructure/README.md` says that nothing has
+  been applied to a real account.
 
 ## Not proven
 
 - **AT-20 and AT-21 (L4).** `python3 tools/plan.py check` prints them as NOT
-  PROVEN on every run. No cloud run of `l4.sh` is recorded in the repository,
-  and no judged test of them exists; the probes of
-  `deploy/digitalocean/l4/suite.py` are provisional. Even a passing run would not be authenticated (TM-38).
+  PROVEN on every run. The one run of `l4.sh` was made from a commit that is not
+  on `main` and is not L4 evidence. No judged test of either id is on `main`,
+  and the probes of `deploy/digitalocean/l4/suite.py` are provisional. Even a
+  passing run would not be authenticated (TM-38).
 - **AT-23 and AT-24 (L6).** Physical reverse communication and alternative
   network paths: tests by people on real equipment.
 - **No physical diode.** None is bought (D-03). The cross-domain device is

@@ -26,8 +26,10 @@ How to read an entry:
 - **Built** means code and tests are on `main`. **Specified** means a
   contract or document is on `main` and nothing yet implements or proves it.
 - **Cryptographic code written by agents has had no review by a person.**
-  `docs/requests/T-011.md` and the T-005, T-012, T-020, T-060, T-120, T-150,
-  T-154 and T-252 requests say where one is still owed.
+  The requests of T-004, T-005, T-006, T-011, T-012, T-020, T-040, T-041,
+  T-042, T-050, T-060, T-070, T-080, T-090, T-100, T-110, T-120, T-130, T-140,
+  T-150, T-154, T-222, T-240 and T-252 in `docs/requests/` say where one is
+  still owed.
 - **Open pull requests are not on `main`.** `gh pr list` shows them.
 
 ## [Unreleased]
@@ -132,8 +134,9 @@ valid signed receipt.
 - `NewServer` refuses a server key that is a server's or a role's key under
   the other drop, and a role key that is a server's key there. A role key
   used as a role at both drops is not refused, so this is the first step only
-  and the binding of a role certificate to its drop stays an open request
-  (`docs/requests/T-011.md` section 9). T-011, #95, PROVISIONAL.
+  (`docs/requests/T-011.md` section 10). The second, binding a role certificate
+  to its drop, is now in the contract (T-005, #108) and not in the code.
+  T-011, #95, PROVISIONAL.
 - Acceptance tests may import `filippo.io/age` to decrypt packages with keys
   the test made. T-012, #56, PROVISIONAL, cryptographic, needs a person.
 - **Hybrid post-quantum recipients are the chosen direction (D-19,
@@ -200,11 +203,13 @@ valid signed receipt.
   real, #85.
 - Soak and fault-injection suite on loopback (`tests/soak/`). T-140, #70,
   PROVISIONAL. No scheduled soak has been run.
-- Known gaps: **no cloud run of `l4.sh` is recorded in the repository, and
-  AT-20 and AT-21 are unproven**. The record of a cloud run is not
-  authenticated (threat row TM-38, #86). The one live run on DigitalOcean
-  that `deploy/digitalocean/README.md` records is the bench run of
-  2026-12-01, which was not an L4 run.
+- Known gaps: **AT-20 and AT-21 are unproven.** One run of `l4.sh` was made
+  from a commit that is not on `main`; its record is kept on the build host and
+  it is not L4 evidence. No run from a commit on `main` is recorded, and no
+  judged test of either id is on `main`. The record of a cloud run is not
+  authenticated (threat row TM-38, #86). `deploy/digitalocean/README.md`
+  records the bench run of 2026-12-01, which was not an L4 run, and still says
+  that `l4.sh` has never run against a cloud.
 
 ### Testing and the gate
 
@@ -277,7 +282,10 @@ valid signed receipt.
   (#128).
 - `task` is composed of `spec_tests`, `units`, `quality`, `gate`, `review`, a
   person's approval and `deliver`. T-230, #64, PROVISIONAL. It starts with a
-  unit spec of Go functions, so it cannot build a task that has none.
+  unit spec of Go functions, so it cannot build a task that has none. Its gate
+  step rejects every ignored or untracked file, so a worktree in which an
+  agent's hooks wrote files is rejected; a person has to choose how to handle
+  that before the step is relied on (`docs/requests/T-230.md`, choice 10).
 - `factory`: one wave of `harness`, `plan`, `build` and `integrate`; it builds
   only the ready tasks of role `implementer`, and merges nothing into main.
   `milestone` is now a hidden name that runs it, and the planner role is gone.
@@ -288,8 +296,9 @@ valid signed receipt.
   nightly systemd timer and installs nothing. T-240, #68, PROVISIONAL. Two of
   the bugs deliberately break a check in `internal/crypto`, in scratch copies
   only, and need a person's review.
-- Metrics and `escape_fix`: each run of `task` and `escape_fix` leaves one
-  record on the host that ran it; `escape_fix` has the lower-level test seen to
+- Metrics and `escape_fix`: a run of `task` or `escape_fix` leaves one record
+  on the host that ran it, except a canceled run or one whose manager is lost,
+  which leaves none; `escape_fix` has the lower-level test seen to
   fail before the fix (`docs/PROCESS.md` sections 10, 12 and 13). T-241, #71,
   PROVISIONAL.
 - Renovate for Go modules only. T-250, #16.
