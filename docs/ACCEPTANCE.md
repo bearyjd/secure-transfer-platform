@@ -817,10 +817,10 @@ read, or is not in its form, makes the run `CONFIG_INVALID`. All three forms
 are **(provisional)** and a cryptographic choice (requests/T-005.md, item 3).
 
 A program does not judge a configured certificate's issuer, host, validity or
-usage when it reads the file, nor the drop name of a certificate it pins.
-Section 5.1 judges them at each connection **(provisional**, cryptographic;
-requests/T-005.md, item 2**)**. Five things are judged when the files are read,
-and a file that fails one is not in its form:
+usage when it reads the file, nor the drop name of a server certificate a
+client pins. Section 5.1 judges them at each connection **(provisional**,
+cryptographic; requests/T-005.md, item 2**)**. Five things are judged when the
+files are read, and a file that fails one is not in its form:
 
 - `--server-ca` and `--client-ca` hold a certificate authority's certificate:
   its basic constraints say so, and its key usage extension, if it has one,
