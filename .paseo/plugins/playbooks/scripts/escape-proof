@@ -43,7 +43,7 @@ def untrusted(root, task, test_commit, judged):
     why = lib.tampered(root, task, test_commit, JUDGE, unit_spec=False)
     if why:
         return why
-    left = lib.dirty(root)
+    left = lib.dirty(root) or lib.unseen_edits(root)
     return f"uncommitted changes, which are not judged: {', '.join(left)}" if left else None
 
 

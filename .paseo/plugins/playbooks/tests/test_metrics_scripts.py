@@ -653,6 +653,12 @@ class EscapeRed(Escape):
         self.rejected("uncommitted changes", commit)
         self.assertEqual(self.calls(), [])
 
+    def test_an_edit_git_status_does_not_see_is_not_judged(self):
+        commit = self.regression()
+        self.hide_edit("internal/a/a.go", "merged", "hidden")
+        self.rejected("differs from HEAD: internal/a/a.go", commit)
+        self.assertEqual(self.calls(), [])
+
     def test_a_checkout_changed_while_the_tests_ran_is_rejected(self):
         commit = self.regression()
         self.rejected("the checkout changed while make verify-red ran", commit,
@@ -733,6 +739,15 @@ class EscapeProof(Escape):
 
     def test_a_checkout_changed_while_the_tests_ran_is_rejected(self):
         self.rejected("uncommitted changes", env={"FAKE_TOUCH": str(self.repo / "internal/a/a.go")})
+
+    def test_an_edit_git_status_does_not_see_is_not_proven(self):
+        for name, old, new in (("internal/a/a.go", "fixed", "other"), ("Makefile", "next", "nest")):
+            with self.subTest(name):
+                self.git("reset", "-q", "--hard", self.fixed)
+                self.hide_edit(name, old, new)
+                self.rejected(name)
+                self.write(name, (self.repo / name).read_text().replace(new, old))
+        self.assertEqual(self.calls(), [])
 
     def test_bad_inputs_give_no_judgement(self):
         for kwargs, why in (({"tests": "none"}, "TESTS"), ({"tests": "a:T,"}, "TESTS"), ({"tests": ""}, "TESTS")):

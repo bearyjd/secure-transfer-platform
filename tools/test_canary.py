@@ -891,6 +891,14 @@ class ScheduleTest(unittest.TestCase):
         pipelines = len(entries) + len({e["task"] for e in entries})
         self.assertGreater(int(found[0]) * 3600, pipelines * (canary.TIMEOUT + canary.GRACE))
 
+    def test_the_playbook_step_has_the_same_limit_as_the_service(self):
+        step = (ROOT / ".paseo/plugins/playbooks/canary.yaml").read_text()
+        self.assertEqual(re.findall(r"^    timeout: (\S+)$", step, re.MULTILINE), [canary.UNIT_TIMEOUT])
+
+    def test_one_pipeline_run_has_time_over_a_measured_gate_run(self):
+        # CI runs of the gate took up to 77 minutes on 2026-12-14.
+        self.assertGreaterEqual(canary.TIMEOUT, 2 * 77 * 60)
+
     def test_a_time_or_a_path_it_cannot_write_is_refused(self):
         for at in ("24:00", "3:17", "03:60", "03:17:00", "daily", "03:17\nExecStartPre=/bin/true"):
             with self.subTest(at):

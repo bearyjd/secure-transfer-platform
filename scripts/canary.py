@@ -82,13 +82,13 @@ MAX_TARGET_BYTES = 1 << 20
 MAX_LINE_BYTES = 64 << 10
 MAX_LOG_BYTES = 32 << 20
 # Seconds one pipeline run may take, and what a stopped one gets to end in.
-TIMEOUT = 3600
+TIMEOUT = 3 * 3600
 GRACE = 30
 # Seconds one git call may take, so that a fetch that stalls ends the run.
 GIT_TIMEOUT = 600
 # The bound of the printed service on a whole run: systemd sets none for a
 # oneshot service by itself.
-UNIT_TIMEOUT = "8h"
+UNIT_TIMEOUT = "24h"
 # The ref of the source that is judged unless the caller names one.
 SOURCE_REF = "refs/heads/main"
 

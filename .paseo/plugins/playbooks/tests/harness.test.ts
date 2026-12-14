@@ -340,6 +340,8 @@ describe("the composed task playbook", () => {
       "Feedback: {{ inputs.feedback }}",
       "{{ inputs.spec_commit }}: change no file it added or changed",
       "nothing under .paseo/, scripts/, tools/ or deploy/dev/, nor the Makefile or go.work",
+      "no _test.go file or testdata file that is there at that commit",
+      "not go.mod, go.sum or vendor/",
       "`make verify-quality BASE=origin/main`",
       "`make verify-mutation BASE=origin/main`",
       "`scripts/gate.sh {{ inputs.task_id }} origin/main`",
@@ -1147,6 +1149,16 @@ describe("the escape_fix playbook as written", () => {
     expect(sources("metrics.record")).toEqual({ task_id: TASK_ID, workflow: "escape_fix", run_status: "{{ run.status }}", pr_url: "{{ run.outputs.pr_url }}" });
     const task = entries.get("task")!.playbook!.steps.find((s) => s.id === "metrics.record")!;
     expect(task.inputs.workflow!.source).toBe("task");
+  });
+
+  it("tells the fix what it may not change", () => {
+    for (const text of [
+      "Change no file that commit added except your request file",
+      "nothing under .paseo/, scripts/, tools/ or deploy/dev/, nor the Makefile or go.work",
+      "no _test.go file or testdata file that is there at that commit",
+      "not go.mod, go.sum or vendor/",
+      "You may add new test files",
+    ]) expect(step("fix").prompt).toContain(text);
   });
 
   it.each(["open", "red", "sent_back", "proof", "quality", "quality_verdict", "gate.run", "gate_verdict", "review_verdict", "deliver.unchanged"])("reads no verdict into an unread report of %s", (id) => {

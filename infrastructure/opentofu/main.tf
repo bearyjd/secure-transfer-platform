@@ -10,7 +10,6 @@ locals {
   # deploy/digitalocean/lib.sh.
   max_ttl = "8h"
 
-  image = "ubuntu-24-04-x64"
   nodes = toset(["bench", "high-drop", "low-drop"])
 
   # Created by DigitalOcean with the droplet. Not managed as resources: the
@@ -154,7 +153,7 @@ resource "digitalocean_droplet" "bench" {
   name              = "${local.name}-bench"
   region            = var.region
   size              = "s-8vcpu-16gb"
-  image             = local.image
+  image             = var.image
   vpc_uuid          = digitalocean_vpc.bench.id
   ssh_keys          = [digitalocean_ssh_key.run.fingerprint]
   tags              = concat(local.run_tags, [digitalocean_tag.node["bench"].name])
@@ -211,7 +210,7 @@ resource "digitalocean_droplet" "low_drop" {
   name              = "${local.name}-low-drop"
   region            = var.region
   size              = "s-2vcpu-4gb"
-  image             = local.image
+  image             = var.image
   vpc_uuid          = digitalocean_vpc.low_drop.id
   ssh_keys          = [digitalocean_ssh_key.run.fingerprint]
   tags              = concat(local.run_tags, [digitalocean_tag.node["low-drop"].name])
@@ -271,7 +270,7 @@ resource "digitalocean_droplet" "high_drop" {
   name              = "${local.name}-high-drop"
   region            = var.region
   size              = "s-2vcpu-4gb"
-  image             = local.image
+  image             = var.image
   vpc_uuid          = digitalocean_vpc.high_drop.id
   ssh_keys          = [digitalocean_ssh_key.run.fingerprint]
   tags              = concat(local.run_tags, [digitalocean_tag.node["high-drop"].name])

@@ -1,0 +1,11 @@
+# What the path unit misses, and what an earlier run left pending, is taken by a
+# later run. The cadence is provisional (docs/requests/T-120.md).
+[Unit]
+Description=Secure transfer platform: run the HIGH gateway every minute
+
+[Timer]
+OnCalendar=minutely
+Unit=stp-gateway-high.service
+
+[Install]
+WantedBy=stp.target

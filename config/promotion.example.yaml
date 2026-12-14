@@ -1,0 +1,19 @@
+# Example for the promotion program beside LOW-DROP. Synthetic-data development
+# only.
+#
+# The program reads no YAML. Each entry below is one flag of
+# "promotion run-once" (docs/ACCEPTANCE.md section 8): "name: value" stands for
+# "--name value". The paths are placeholders. Keys and certificates are made
+# outside this repository; how production ones are made, rotated and revoked is
+# an open decision (D-19).
+appliance: /etc/promotion/appliance.cbor    # record 10, role LOW-DROP
+signing-key: /etc/promotion/promotion.key   # 32-byte seed, own promotion-signing key
+outbox: /var/lib/receiver/outbox            # the receiver's promotion outbox; only read, as the receiver's user
+state: /var/lib/promotion/state             # existing directory, owned by this program alone, apart from the outbox
+destination: high-drop-01                   # HIGH-DROP's appliance_id
+mode: AUTOMATIC                             # no default; the one mode implemented (D-17 is provisional)
+high-drop: "https://high-drop.synthetic.invalid:8443"
+server-ca: /etc/promotion/high-drop-ca.pem
+server-cert: /etc/promotion/high-drop.pem   # HIGH-DROP's very certificate; must name high-drop.synthetic.invalid
+client-cert: /etc/promotion/client.pem      # the promotion identity HIGH-DROP is given
+client-key: /etc/promotion/client.key

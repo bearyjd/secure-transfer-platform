@@ -6,9 +6,11 @@ it). Outcomes:
 
   item   build the function named by the outputs
   empty  make next-unit finds every unit finished (feedback, not the gate)
-  stop   no function is handed out: D-30's attempts are spent, a file the tests
-         author committed or a file that judges the loop was changed, or
-         make next-unit gave no judgement. The reason output says which.
+  stop   no function is handed out: D-30's attempts are spent; the unit spec,
+         a test file or test data of the tests author's commit, or a file that
+         judges the loop was changed; a stored object it reads does not match
+         its id; or make next-unit gave no judgement. The reason output says
+         which.
 """
 import importlib.util
 import json

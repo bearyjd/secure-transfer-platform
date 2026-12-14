@@ -42,8 +42,9 @@ class Rejected(Exception):
 
 def left(root):
     """What is not committed; an ignored file counts if go could build it."""
-    return [e for e in lib.uncommitted(root, ["."])
+    seen = [e for e in lib.uncommitted(root, ["."])
             if "__pycache__/" not in e and (not e.startswith("!! ") or e.endswith((".go", "/")))]
+    return seen or lib.unseen_edits(root)
 
 
 def shape(root, task, test_commit):

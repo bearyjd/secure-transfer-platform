@@ -26,4 +26,4 @@ steps:
       detected: { end: detected }
       missed: fail
       failure: fail
-    timeout: 8h
+    timeout: 24h

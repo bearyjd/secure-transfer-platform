@@ -6,6 +6,7 @@ line (docs/spikes/factory.md). A script exits 0 only when it prints a report;
 Refused, raised when no judgement can be made, ends it with status 1.
 """
 import collections
+import hashlib
 import importlib.util
 import json
 import os
@@ -37,9 +38,18 @@ SHADOWS = ("GNUmakefile", "makefile")
 # What could make make run less than the recipes say (-n, -i, -t) or read
 # another makefile, if the caller's environment holds it.
 MAKE_VARIABLES = ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKEOVERRIDES", "MAKELEVEL")
-# What judges the unit loop: the playbooks and their scripts, make next-unit and
-# all it runs. A change to any of these after the tests author's commit stops it.
-JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.work")
+# What judges the loop: the playbooks and their scripts, make next-unit and all
+# it runs, and what says which code go builds the tests with. A change to any of
+# these after the tests author's commit stops it.
+JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.work", "go.mod", "go.sum",
+         "vendor")
+
+
+# For every git this process starts, and those make and the scripts it runs
+# start: no graft, no replaced object and no commit-graph, each of which can give
+# a commit another history or tree than its own bytes name.
+GIT_ENV = {"GIT_GRAFT_FILE": os.devnull, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CONFIG_COUNT": "1",
+           "GIT_CONFIG_KEY_0": "core.commitGraph", "GIT_CONFIG_VALUE_0": "false"}
 
 # The plugin keeps the last 4,000 characters of a script's output and reads the
 # report from its last line. A longer line arrives without its start, is read as
@@ -119,6 +129,7 @@ def main(step):
     """Run a script's step function and turn Refused into a failed step."""
     # No script may leave compiled files in the checkout.
     sys.dont_write_bytecode = True
+    os.environ.update(GIT_ENV)
     try:
         step()
     except (Refused, OSError, UnicodeError) as e:
@@ -131,7 +142,10 @@ def run(args, cwd):
 
 
 def git(root, *args):
-    out = run(["git", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", *args], root)
+    # A filesystem monitor could keep an edit from status, and ignoring case
+    # an added file.
+    out = run(["git", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs",
+               "-c", "core.fsmonitor=false", "-c", "core.ignorecase=false", *args], root)
     if out.returncode != 0:
         said = out.stderr.decode("utf-8", errors="replace").strip()
         raise Refused(said or f"git {args[0]} failed with status {out.returncode}")
@@ -177,6 +191,74 @@ def uncommitted(root, paths):
     included."""
     return names(git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
                      "--ignored=matching", "--", *paths))
+
+
+def object_id(kind, data, like):
+    """The id git gives an object, with the hash that made the id like."""
+    algorithm = "sha1" if len(like) == 40 else "sha256"
+    return hashlib.new(algorithm, b"%s %d\0" % (kind.encode("ascii"), len(data)) + data).hexdigest()
+
+
+def read_object(root, kind, oid):
+    """The contents of an object, only if they are what its id names: git does
+    not check that of a stored object when it reads one."""
+    data = git(root, "cat-file", kind, oid)
+    if object_id(kind, data, oid) != oid:
+        raise Refused(f"the object {oid} does not hold what its id says")
+    return data
+
+
+def tree_files(root, commit):
+    """{path: (mode, id)} of every entry of commit's tree that is not a folder.
+    The commit and each tree are checked against their ids, so the answer follows
+    from the id of the commit and from nothing that can be moved or rewritten."""
+    first = read_object(root, "commit", commit).split(b"\n", 1)[0].split(b" ")
+    if len(first) != 2 or first[0] != b"tree":
+        raise Refused(f"cannot read the commit {commit}")
+    found, folders, size = {}, [("", first[1].decode("ascii"))], len(commit) // 2
+    while folders:
+        prefix, oid = folders.pop()
+        data, at, here = read_object(root, "tree", oid), 0, set()
+        while at < len(data):
+            # mode, a space, the name, a zero byte, the id in binary.
+            end = data.find(b"\0", at)
+            mode, space, name = data[at:end].partition(b" ")
+            entry = data[end + 1:end + 1 + size]
+            if end < 0 or not space or not name or b"/" in name or name in here or len(entry) != size:
+                raise Refused(f"cannot read the tree {oid}")
+            here.add(name)
+            at = end + 1 + size
+            path = prefix + os.fsdecode(name)
+            if mode == b"40000":
+                folders.append((path + "/", entry.hex()))
+            else:
+                found[path] = (mode.decode("ascii"), entry.hex())
+    return found
+
+
+def differing(root, files):
+    """The paths of files ({path: (mode, id)}, as tree_files gives them) that
+    hold something else on disk. The bytes are hashed as they are: no index
+    entry, filter or file time is asked. The stored object of each file is
+    checked too, since make next-unit is given what is stored, not what is on
+    disk."""
+    found = []
+    for path, (mode, blob) in sorted(files.items()):
+        file = root / path
+        if file.parent.resolve() != file.parent:
+            # A folder above it is a link: what else is there goes unseen.
+            data = None
+        elif mode == "120000":
+            data = os.fsencode(os.readlink(file)) if file.is_symlink() else None
+        elif mode in ("100644", "100755"):
+            data = file.read_bytes() if not file.is_symlink() and file.is_file() else None
+        else:
+            data = None
+        if data is None or object_id("blob", data, blob) != blob:
+            found.append(path)
+        else:
+            read_object(root, "blob", blob)
+    return found
 
 
 def shadowing(root):
@@ -306,14 +388,21 @@ def dirty(root):
     return names(git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"))
 
 
+def unseen_edits(root):
+    """The files that hold other bytes on disk than HEAD stores, whatever git
+    status says of them: it trusts what git has cached of a file."""
+    return [f"differs from HEAD: {p}" for p in differing(root, tree_files(root, head(root)))]
+
+
 def unlike_head(root):
     """Everything by which the files of the checkout can differ from the commit
     at HEAD: each entry of git status, ignored files included (go builds them,
-    and the change can commit the .gitignore that hides one), and each file git
-    is told not to compare, as git ls-files -v marks it. No entry is let
-    through."""
+    and the change can commit the .gitignore that hides one), each file git is
+    told not to compare, as git ls-files -v marks it, and each file that holds
+    other bytes on disk than HEAD stores: git status trusts what git has cached
+    of a file. No entry is let through."""
     unseen = [e for e in names(git(root, "ls-files", "-v", "-z")) if not e.startswith("H ")]
-    return uncommitted(root, ["."]) + unseen
+    return uncommitted(root, ["."]) + unseen + unseen_edits(root)
 
 
 def compiled(root, judge):
@@ -328,10 +417,22 @@ def compiled(root, judge):
     return sorted(found)
 
 
+def judges(path, judge):
+    return any(path == top or path.startswith(top + "/") for top in judge)
+
+
+def guarded_files(files, spec, judge):
+    """The files of the tests author's commit that must stay as they are: the
+    unit spec, every test file and all test data in its tree, whoever wrote them,
+    and what judges the change."""
+    return {path: entry for path, entry in files.items()
+            if path == spec or path.endswith("_test.go") or "testdata" in path.split("/") or judges(path, judge)}
+
+
 def tampered(root, task, spec_commit, judge=JUDGE, unit_spec=True):
     """Why the change can no longer be judged by what its tests author committed
     and by the files under judge, or None. unit_spec: the tests author's commit
-    must add the task's unit spec; a regression test of escape_fix has none."""
+    must hold the task's unit spec; a regression test of escape_fix has none."""
     now = head(root)
     if run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", spec_commit, now],
            root).returncode != 0:
@@ -342,19 +443,37 @@ def tampered(root, task, spec_commit, judge=JUDGE, unit_spec=True):
     caches = compiled(root, judge)
     if caches:
         return f"compiled Python files among what judges the loop, to be deleted: {', '.join(caches)}"
-    request = REQUEST.format(task)
-    authored = [p for _, p in changed(root, fork_point(root, spec_commit), spec_commit) if p != request]
-    if unit_spec and UNIT_SPEC.format(task) not in authored:
-        return f"the tests author's commit does not add {UNIT_SPEC.format(task)}"
-    if not authored:
-        return f"the tests author's commit {spec_commit} adds nothing"
-    guarded = [*authored, *judge]
-    different = names(git(root, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
-                          spec_commit, now, "--", *guarded))
-    if different:
-        return f"changed since the tests author's commit: {' '.join(different)}"
-    # Ignored files too: go builds them.
-    left = uncommitted(root, guarded)
-    if left:
-        return f"uncommitted changes to files the loop depends on: {', '.join(left)}"
+    # Nothing here is taken from a ref or from history: what is guarded and what
+    # it must hold follow from spec_commit's id alone.
+    try:
+        then, current = tree_files(root, spec_commit), tree_files(root, now)
+        spec = UNIT_SPEC.format(task)
+        guarded, authored = guarded_files(then, spec, judge), set()
+        if unit_spec:
+            if spec not in then:
+                return f"the tests author's commit does not add {spec}"
+        else:
+            # Without a unit spec, whatever the author's commits changed is
+            # guarded too, of any name.
+            request = REQUEST.format(task)
+            authored = {p for _, p in changed(root, fork_point(root, spec_commit), spec_commit) if p != request}
+            if not authored:
+                return f"the tests author's commit {spec_commit} adds nothing"
+            guarded.update({p: then[p] for p in authored if p in then})
+        # A file added to what judges the loop counts; an added test file does not.
+        different = sorted(path for path in guarded.keys() | authored | {p for p in current if judges(p, judge)}
+                           if guarded.get(path) != current.get(path))
+        if different:
+            return f"changed since the tests author's commit: {' '.join(different)}"
+        # Ignored files too: go builds them.
+        left = uncommitted(root, [*guarded, *judge])
+        if left:
+            return f"uncommitted changes to files the loop depends on: {', '.join(left)}"
+        # git status trusts what git has cached of a file; make and Python read it.
+        hidden = differing(root, guarded)
+    except Refused as e:
+        return str(e)
+    if hidden:
+        return ("differs on disk from the tests author's commit, though git reports no change: "
+                f"{', '.join(hidden)}")
     return None

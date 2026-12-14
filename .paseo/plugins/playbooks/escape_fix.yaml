@@ -111,7 +111,9 @@ steps:
         fail because of it: {{ inputs.tests }}. Fix the code so that they pass.
         Change no file that commit added except your request file, and nothing
         under .paseo/, scripts/, tools/ or deploy/dev/, nor the Makefile or
-        go.work. Add no test that passes without your fix. Check with
+        go.work. Change no _test.go file or testdata file that is there at that
+        commit, and not go.mod, go.sum or vendor/. You may add new test files,
+        but add no test that passes without your fix. Check with
         `make verify-red BASE=origin/main`,
         `make verify-quality BASE=origin/main`,
         `make verify-mutation BASE=origin/main` and

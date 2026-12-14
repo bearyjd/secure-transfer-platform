@@ -1,0 +1,15 @@
+# One run of promotion: eligible LOW packages to HIGH-DROP. It reads LOW-DROP's
+# outbox and cannot write to it.
+[Unit]
+Description=Secure transfer platform: promotion, one run
+Requires=stp-networks.service
+After=stp-networks.service stp-drop-high.service stp-drop-low.service
+# No start limit: with systemd's default (5 starts in 10 s) a few outbox changes in
+# a row would fail the path unit, which then stays failed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B @APPLIANCE@ run --root @ROOT@ promotion
+TimeoutStartSec=900
+ExecStopPost=-/usr/bin/podman rm --force --ignore @NAME@-promotion

@@ -1,6 +1,7 @@
 # ADR 0011: AGPL-3.0-or-later
 
-- Register: D-25. Status in the register: **Provisional**.
+- Register: D-25. Status in the register: **Decided**
+  (owner, 2026-12-03). The repository is public; no LICENSE file exists yet.
 
 ## Context
 

@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 PLAYBOOKS = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = PLAYBOOKS / "scripts"
@@ -160,6 +161,21 @@ class Repo(unittest.TestCase):
         self.assertTrue(line.startswith("{"), f"the plugin would read no report: {line[:200]!r}")
         return json.loads(line)
 
+    def hide_edit(self, name, old_text, new_text):
+        """A same-size edit of a committed file that git status does not see."""
+        file = self.repo / name
+        self.git("config", "core.trustctime", "false")
+        self.git("config", "core.checkStat", "minimal")
+        old = file.stat().st_mtime_ns - 100 * 10**9
+        os.utime(file, ns=(old, old))
+        self.git("update-index", "--refresh")
+        text = file.read_text()
+        self.assertEqual(len(old_text), len(new_text))
+        self.assertIn(old_text, text)
+        file.write_text(text.replace(old_text, new_text))
+        os.utime(file, ns=(old, old))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
     def assert_no_judgement(self, out, why):
         self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
         self.assertNotIn('"outcome"', out.stdout)
@@ -295,7 +311,12 @@ class SpecCheck(Repo):
         self.assert_no_judgement(self.script("spec-check", task_id="", spec_commit=commit), "TASK_ID")
 
 
-class UnitsNext(Repo):
+HIDDEN = "differs on disk from the tests author's commit, though git reports no change: "
+
+
+class Picking(Repo):
+    """A repository ready for units-next, with a stand-in for make."""
+
     def setUp(self):
         super().setUp()
         self.spec_commit = self.author()
@@ -327,6 +348,8 @@ class UnitsNext(Repo):
         self.assertIn(why, got["outputs"]["reason"])
         self.assertEqual([got["outputs"][k] for k in ("item", "attempt")], ["none", 0])
 
+
+class UnitsNext(Picking):
     def test_hands_out_the_unit_make_names_with_what_the_spec_says_of_it(self):
         got = self.got()
         self.assertEqual((got["outcome"], got["outputs"]), ("item", {
@@ -468,6 +491,112 @@ class UnitsNext(Repo):
                 self.stops("__pycache__", run=f"p{i}")
         self.assertEqual(self.calls(), [])
 
+    def test_a_compiled_file_the_tests_author_committed_stops_the_loop(self):
+        # git sees nothing changed here: only the search for such folders does.
+        self.write("scripts/__pycache__/x.pyc", "x")
+        self.commit()
+        self.stops("compiled Python files", commit=self.git("rev-parse", "HEAD").strip())
+        self.assertEqual(self.calls(), [])
+
+    def test_an_index_flag_that_hides_edits_stops_the_loop(self):
+        paths = ("Makefile", "scripts/unit-input.py", SPEC_PATH, *TESTS)
+        for i, flag in enumerate(("--skip-worktree", "--assume-unchanged")):
+            for j, path in enumerate(paths):
+                with self.subTest(f"{flag} {path}"):
+                    before = (self.repo / path).read_text()
+                    self.git("update-index", flag, path)
+                    self.write(path, before + "# hidden\n")
+                    self.stops(f"{HIDDEN}{path}", run=f"f{i}_{j}")
+                    self.write(path, before)
+                    self.git("update-index", flag.replace("--", "--no-"), path)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_clean_filter_that_hides_an_edit_stops_the_loop(self):
+        saved = self.tmp / "saved"
+        shutil.copy(self.repo / "Makefile", saved)
+        self.git("config", "filter.h.clean", f"cat {saved}")
+        (self.repo / ".git/info/attributes").write_text("Makefile filter=h\n")
+        self.write("Makefile", "next-unit:\n\ttrue\n")
+        self.git("add", "Makefile")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.stops(f"{HIDDEN}Makefile")
+        self.assertEqual(self.calls(), [])
+
+    def test_stat_settings_that_hide_an_edit_stop_the_loop(self):
+        file = self.repo / "Makefile"
+        self.git("config", "core.trustctime", "false")
+        self.git("config", "core.checkStat", "minimal")
+        old = file.stat().st_mtime_ns - 100 * 10**9
+        os.utime(file, ns=(old, old))
+        self.git("update-index", "--refresh")
+        text = file.read_text()
+        file.write_text(text.replace("next-unit", "next-unix"))
+        os.utime(file, ns=(old, old))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.stops(f"{HIDDEN}Makefile")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_filesystem_monitor_is_not_asked(self):
+        hook = self.tmp / "monitor"
+        hook.write_text("#!/bin/sh\nprintf 'tok\\0'\n")
+        hook.chmod(0o755)
+        self.git("config", "core.fsmonitor", str(hook))
+        self.git("update-index", "--fsmonitor")
+        self.git("status")
+        self.git("status")
+        self.write("Makefile", "next-unit:\n\ttrue\n")
+        # The setup does hide it from a git that asks the monitor.
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.stops("uncommitted changes to files the loop depends on:  M Makefile")
+        self.assertEqual(self.calls(), [])
+
+    def hide(self, path):
+        self.git("update-index", "--skip-worktree", path)
+
+    def test_a_file_that_is_gone_or_now_a_link_stops_the_loop(self):
+        # The link leads to the same bytes: what differs is that it is one.
+        copy = self.tmp / "copy"
+        shutil.copy(self.repo / "Makefile", copy)
+        self.hide("Makefile")
+        (self.repo / "Makefile").unlink()
+        self.stops(f"{HIDDEN}Makefile", run="gone")
+        (self.repo / "Makefile").symlink_to(copy)
+        self.stops(f"{HIDDEN}Makefile", run="link")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_link_the_tests_author_committed_is_compared_by_where_it_leads(self):
+        link = self.repo / "scripts/link"
+        link.symlink_to("unit-input.py")
+        commit = self.commit()
+        self.assertEqual(self.got(run="same", commit=commit)["outcome"], "item")
+        self.hide("scripts/link")
+        link.unlink()
+        link.symlink_to("elsewhere")
+        self.stops(f"{HIDDEN}scripts/link", commit=commit, run="other")
+        link.unlink()
+        link.write_text("unit-input.py")
+        self.stops(f"{HIDDEN}scripts/link", commit=commit, run="file")
+
+    def test_a_folder_above_what_judges_swapped_for_a_link_stops_the_loop(self):
+        self.write("tools/unitloop/x.go", "package main\n")
+        commit = self.commit()
+        shutil.move(self.repo / "tools", self.tmp / "tools")
+        (self.repo / "tools").symlink_to(self.tmp / "tools")
+        for path in self.git("ls-files", "tools").splitlines():
+            self.hide(path)
+        (self.tmp / "tools/unitloop/extra.go").write_text("package main\n")
+        self.stops(f"{HIDDEN}tools/", commit=commit)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_file_added_beside_one_that_differs_only_in_case_stops_the_loop(self):
+        self.write("tools/unitloop/main.go", "package main\n")
+        commit = self.commit()
+        self.git("config", "core.ignorecase", "true")
+        self.write("tools/unitloop/Main.go", "package main\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.stops("Main.go", commit=commit)
+        self.assertEqual(self.calls(), [])
+
     def test_a_makefile_read_before_makefile_stops_the_loop(self):
         for i, name in enumerate(("GNUmakefile", "makefile")):
             with self.subTest(name):
@@ -534,6 +663,99 @@ class UnitsNext(Repo):
         self.assertEqual(self.reported(out)["outcome"], "item")
         reports = [line for line in out.stdout.split("\n") if line.startswith("{")]
         self.assertEqual(len(reports), 1, out.stdout)
+
+
+class UnitsNextTrust(Picking):
+    """What the check trusts, moved by whoever builds the functions."""
+    GUTTED = "package a\n\nfunc TestPut(t *testing.T) {} // gutted\n"
+    PUT = "internal/a/put_test.go"
+
+    def gut(self):
+        self.write(self.PUT, self.GUTTED)
+        self.commit("T-020: gut")
+
+    def test_moving_origin_main_into_the_tests_authors_commits_hides_nothing(self):
+        first = self.spec_commit
+        self.write(SPEC_PATH, SPEC + "# second\n")
+        second = self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", first)
+        self.gut()
+        self.stops(f"changed since the tests author's commit: {self.PUT}", commit=second)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_graft_hides_nothing(self):
+        spec = self.spec_commit
+        self.git("rm", "-q", "--cached", SPEC_PATH)
+        fake = self.git("commit-tree", self.git("write-tree").strip(), "-m", "x").strip()
+        self.git("reset", "-q")
+        (self.repo / ".git/info/grafts").write_text(f"{spec} {fake}\n")
+        self.git("update-ref", "refs/remotes/origin/main", fake)
+        self.gut()
+        self.stops(f"changed since the tests author's commit: {self.PUT}")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_shallow_file_and_a_moved_origin_main_hide_nothing(self):
+        (self.repo / ".git/shallow").write_text(self.spec_commit + "\n")
+        self.git("update-ref", "refs/remotes/origin/main", self.spec_commit)
+        self.gut()
+        self.stops(f"changed since the tests author's commit: {self.PUT}")
+
+    def test_tests_and_test_data_from_before_the_tests_authors_commit_are_kept(self):
+        self.write("internal/a/testdata/golden", "good\n")
+        before = self.commit()
+        self.write(SPEC_PATH, SPEC + "# second\n")
+        spec = self.commit()
+        for i, path in enumerate(("internal/a/old_test.go", "internal/a/testdata/golden")):
+            with self.subTest(path):
+                self.git("reset", "-q", "--hard", spec)
+                self.write(path, "package a // weaker\n")
+                self.stops("uncommitted changes", commit=spec, run=f"u{i}")
+                self.commit()
+                self.stops(f"changed since the tests author's commit: {path}", commit=spec, run=f"c{i}")
+        self.assertNotEqual(before, spec)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_change_to_the_modules_stops_the_loop(self):
+        for i, path in enumerate(("go.mod", "go.sum", "vendor/modules.txt")):
+            with self.subTest(path):
+                self.git("reset", "-q", "--hard", self.spec_commit)
+                self.git("clean", "-qfd")
+                self.write(path, "x\n")
+                self.stops("uncommitted changes", run=f"u{i}")
+                self.commit()
+                self.stops(f"changed since the tests author's commit: {path}", run=f"c{i}")
+        self.assertEqual(self.calls(), [])
+
+    def overwrite(self, oid, kind, data):
+        """Replaces the stored object oid by other contents."""
+        path = self.repo / ".git/objects" / oid[:2] / oid[2:]
+        path.chmod(0o644)
+        path.write_bytes(zlib.compress(b"%s %d\0" % (kind.encode(), len(data)) + data))
+
+    def raw(self, kind, rev):
+        return subprocess.run(["git", "cat-file", kind, rev], cwd=self.repo, env=self.env, check=True,
+                              capture_output=True).stdout
+
+    def test_a_rewritten_tree_object_hides_nothing(self):
+        old = self.git("rev-parse", f"{self.spec_commit}:internal/a").strip()
+        self.gut()
+        self.overwrite(old, "tree", self.raw("tree", "HEAD:internal/a"))
+        self.stops(f"the object {old} does not hold what its id says")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_rewritten_blob_object_is_not_judged(self):
+        oid = self.git("rev-parse", f"{self.spec_commit}:{self.PUT}").strip()
+        self.overwrite(oid, "blob", self.GUTTED.encode())
+        self.stops(f"the object {oid} does not hold what its id says")
+        self.assertEqual(self.calls(), [])
+
+    def test_make_and_what_it_runs_ask_no_graft_replacement_or_commit_graph(self):
+        seen = self.tmp / "seen"
+        (self.make / "make").write_text(
+            f'#!/bin/sh\necho "$GIT_GRAFT_FILE $GIT_NO_REPLACE_OBJECTS $(git config core.commitGraph)" >{seen}\n'
+            f"cat {self.out}\n")
+        self.assertEqual(self.got()["outcome"], "item")
+        self.assertEqual(seen.read_text().split(), [os.devnull, "1", "false"])
 
 
 class RealMake(Repo):
@@ -648,6 +870,17 @@ class Others(Repo):
         self.assertEqual(self.reported(self.script("units-deps"))["outcome"], "success")
         self.assert_no_judgement(self.script("units-deps", env={"FAIL": "1"}), "make dev-deps failed")
 
+    def test_the_other_steps_run_no_planted_compiled_file(self):
+        commit = self.author()
+        self.write("Makefile", "dev-deps:\n")
+        scripts = self.repo / ".paseo/plugins/playbooks/scripts"
+        for name, inputs in (("units-deps", {}), ("spec-check", {"task_id": "T-020", "spec_commit": commit})):
+            with self.subTest(name):
+                marker = plant_compiled(self.tmp, scripts / "units_lib.py")
+                out = self.script(name, **inputs)
+                self.assertFalse(marker.exists(), out.stdout + out.stderr)
+                self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
     def test_the_toy_pick_keeps_the_same_limit(self):
         def pick(attempt, units):
             return self.reported(self.script("toy-units-next", attempt=attempt, units=units))
@@ -760,6 +993,21 @@ class Quality(Repo):
                 self.write(name, "changed\n")
                 self.commit()
                 self.rejected("changed since the tests author's commit")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_change_to_what_go_builds_with_is_rejected(self):
+        for name in ("go.mod", "go.sum", "vendor/modules.txt"):
+            with self.subTest(name=name):
+                self.git("reset", "-q", "--hard", self.built)
+                self.write(name, "replace example.com/x => ./x\n")
+                self.commit()
+                self.rejected(f"changed since the tests author's commit: {name}")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_weakened_test_from_before_the_tests_writer_is_rejected(self):
+        self.write("internal/a/old_test.go", "package a // weakened\n")
+        self.commit()
+        self.rejected("changed since the tests author's commit: internal/a/old_test.go")
         self.assertEqual(self.calls(), [])
 
     def test_new_tests_of_the_implementer_do_not_stop_it(self):
@@ -894,6 +1142,12 @@ class Gate(Repo):
                 self.git("reset", "-q", "--hard", start)
                 self.git("clean", "-qfdx")
                 self.write(".git/info/exclude", "")
+
+    def test_an_edit_git_status_does_not_see_is_rejected_before_the_gate_runs(self):
+        self.work()
+        self.hide_edit("internal/a/a.go", "change", "edited")
+        self.rejected("differs from HEAD: internal/a/a.go")
+        self.assertEqual(self.calls(), [])
 
     def test_an_ignored_file_written_while_the_gate_runs_is_rejected(self):
         self.write(".git/info/exclude", "zz.go\n")
@@ -1061,6 +1315,12 @@ class Unchanged(Repo):
         self.git("update-index", "--assume-unchanged", "internal/a/.gitignore")
         self.assert_no_judgement(self.check(commit), "h internal/a/.gitignore")
 
+    def test_an_edit_git_status_does_not_see_is_not_unchanged(self):
+        commit = self.author()
+        self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
+        self.hide_edit("internal/a/a.go", "package a", "package b")
+        self.assert_no_judgement(self.check(commit), "differs from HEAD: internal/a/a.go")
+
     def test_only_head_on_a_clean_tree_is_unchanged(self):
         commit = self.author()
         self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
@@ -1109,7 +1369,8 @@ class Roles(unittest.TestCase):
 
     def test_the_unit_implementer_is_told_what_stops_the_loop(self):
         text = " ".join((PLAYBOOKS / "roles/unit-implementer/instructions.md").read_text().split())
-        for name in ("`GNUmakefile`", "`makefile`", "`__pycache__`", "`go.work`"):
+        for name in ("`GNUmakefile`", "`makefile`", "`__pycache__`", "`go.work`", "`go.mod`", "`go.sum`",
+                     "`vendor/`", "`_test.go`", "`testdata/`"):
             self.assertIn(name, text)
 
     def test_the_playbooks_use_those_roles_and_override_no_agent(self):
