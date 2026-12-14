@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -58,6 +59,12 @@ OPERATORS = {
     "control status": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE_READ}),
     "control import": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE,
                                        "/inbox": ("data/control-inbox", False)}),
+    # The command a person runs to move what import took out of the inbox
+    # (docs/ACCEPTANCE.md section 9.6): it reads the state and writes the inbox
+    # and the archive.
+    "control retire": ("control", "", {"/config": ("config/control", False), **CONTROL_STATE_READ,
+                                       "/inbox": ("data/control-inbox", True),
+                                       "/archive": ("data/control-archive", True)}),
     "source send": ("source", "", {"/config": ("config/source-send", False), **SOURCE_DATA, **INBOX,
                                    "/ingest": ("data/ingest", False)}),
     "source retry": ("source", "", {"/config": ("config/source-retry", False), **SOURCE_DATA, **INBOX}),
@@ -107,6 +114,7 @@ SEEN = {
     "control label": {"appliance": CONTROL_RECORD},
     "control status": {"appliance": CONTROL_RECORD},
     "control import": {"appliance": CONTROL_RECORD},
+    "control retire": {"appliance": CONTROL_RECORD},
     "source send": {"appliance": SOURCE_RECORD, "signing.seed": SOURCE_SEED, "source-policy.json": SOURCE_POLICY},
     "source retry": {"appliance": SOURCE_RECORD, "source-policy.json": SOURCE_POLICY},
     "source status": {"appliance": SOURCE_RECORD},
@@ -262,6 +270,9 @@ class ContainerTests(unittest.TestCase):
         imported = definition.operator("control", ["import"]).args
         self.assertEqual(imported, ("import", "--appliance", "/config/appliance", "--state", "/state",
                                     "--inbox", "/inbox"))
+        retired = definition.operator("control", ["retire"]).args
+        self.assertEqual(retired, ("retire", "--appliance", "/config/appliance", "--state", "/state",
+                                   "--inbox", "/inbox", "--archive", "/archive"))
         for program, arguments in (("control", []), ("control", ["sync"]), ("control", ["--state"]),
                                    ("source", ["serve"]), ("source", []), ("transferctl", ["dev"]),
                                    ("gateway", ["run-once"])):
@@ -319,13 +330,41 @@ class SeparationTests(unittest.TestCase):
                 with self.subTest(name):
                     self.assertFalse([s for s in writable(spec).values() if in_state(s)])
 
-    def test_only_sync_writes_the_inbox(self):
+    def test_only_sync_and_retire_write_the_inbox(self):
+        """sync puts entries in. retire, which a person runs with no network,
+        takes out those that import took (owner answer 36)."""
         for name, spec in self.containers():
             mounts = [m for m in spec.mounts if m.source == "data/control-inbox"]
             with self.subTest(name):
                 self.assertEqual(
                     [m.read_only for m in mounts],
-                    {"control-sync": [False], "control import": [True]}.get(name, []))
+                    {"control-sync": [False], "control import": [True], "control retire": [False]}.get(name, []))
+
+    def test_retire_is_given_no_signing_key_no_network_and_a_state_it_cannot_write(self):
+        spec = definition.operator("control", ["retire"])
+        self.assertEqual(spec.network, "")
+        self.assertNotIn("--signing-key", spec.args)
+        self.assertEqual({m.source: m.read_only for m in spec.mounts},
+                         {"config/control": True, "data/control-state": True,
+                          "data/control-inbox": False, "data/control-archive": False})
+
+    def test_only_retire_is_given_the_archive(self):
+        """The networked container never sees what was retired, and no service
+        runs retire."""
+        for name, spec in self.containers():
+            with self.subTest(name):
+                given = [m for m in spec.mounts if m.source.startswith("data/control-archive")]
+                self.assertEqual(bool(given), name == "control retire")
+        for name in definition.SERVICES:
+            self.assertNotIn("retire", definition.service(self.appliance, name).args)
+
+    def test_retire_is_given_the_memory_limit_of_import(self):
+        """It reads the same entries, which the networked container wrote."""
+        spec = definition.operator("control", ["retire"])
+        argv = definition.podman_argv(self.appliance, spec, "control retire")
+        self.assertIn("--memory=1g", argv)
+        self.assertIn("--memory-swap=1g", argv)
+        self.assertLess(argv.index("--memory=1g"), argv.index(IMAGE_IDS[spec.image]))
 
     def test_import_is_given_no_signing_key_and_no_network(self):
         spec = definition.operator("control", ["import"])
@@ -348,7 +387,7 @@ class SeparationTests(unittest.TestCase):
 
     def test_a_container_with_no_memory_limit_is_given_none_by_accident(self):
         for name, spec in self.containers():
-            if name == "control import":
+            if name in ("control import", "control retire"):
                 continue
             with self.subTest(name):
                 argv = definition.podman_argv(self.appliance, spec, name)
@@ -369,7 +408,7 @@ class SeparationTests(unittest.TestCase):
                         self.assertIn(place.removeprefix("data/"), definition.DATA)
 
     def test_init_makes_the_directories_of_the_split(self):
-        for name in ("control-inbox", "control-state/issued", "control-state/receipts"):
+        for name in ("control-inbox", "control-archive", "control-state/issued", "control-state/receipts"):
             self.assertIn(name, definition.DATA)
         # A directory comes after the one it is in.
         for name in definition.DATA:
@@ -1181,12 +1220,473 @@ class DemonstrationTests(unittest.TestCase):
         self.assertIn("clapet", run.running)
 
 
+class LaterActionsTests(unittest.TestCase):
+    """What the demonstration runs after the milestone: a LOW transfer that is
+    not promoted, a SOURCE retry and a CONTROL retire. No container is
+    started."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.appliance = an_appliance(pathlib.Path(directory.name).resolve())
+        for name in definition.DATA:
+            (self.appliance.root / "data" / name).mkdir(parents=True, exist_ok=True)
+        self.demo = demo.Demo(self.appliance, say=lambda _: None)
+
+    def data(self, relative):
+        return self.appliance.root / "data" / relative
+
+    def test_the_actions_and_what_each_must_list(self):
+        sent = {route: demo.Transfer(route, route.lower(), f"{route}-id") for route in demo.ROUTES}
+        spare = demo.Transfer("HIGH", "spare", "spare-id")
+        misplaced = [demo.Transfer("HIGH", "misplaced-high", "m-id")]
+        waiting = demo.Transfer("LOW", "low-only", "w-id")
+        reconciled = [sent["HIGH"], sent["LOW"]]
+        issued = [*reconciled, spare, *misplaced]
+        calls = []
+
+        def low(*args):
+            calls.append(("low", args))
+            return waiting
+
+        self.demo.low_without_promotion = low
+        self.demo.retry_source = lambda *args: calls.append(("retry", args))
+        self.demo.retire_inbox = lambda *args: calls.append(("retire", args))
+        self.demo.operator_actions(sent, spare, misplaced)
+        self.assertEqual(calls, [
+            ("low", (issued, reconciled)),
+            ("retry", (sent["HIGH"], [sent["LOW"], waiting], misplaced)),
+            ("retire", ([*issued, waiting], reconciled))])
+
+    def test_a_low_transfer_that_is_not_promoted_stays_awaiting_its_receipt(self):
+        """LOW-DROP's receipt is verified, nothing is promoted, and CONTROL is
+        required to show no reconciliation."""
+        calls = []
+        receipts = {"LOW": [b"promoted"], "HIGH": [b"one", b"two"]}
+
+        def authorize(route, name):
+            return demo.Transfer(route, name, "w-id", "a-digest")
+
+        def pack(t, policy=None):
+            t.package_digest = "p"
+            calls.append(("pack", t.promotable, policy))
+
+        def service(name, status=demo.ACCEPTED, want=None):
+            calls.append((name, want))
+            if name == "gateway-low":
+                receipts["LOW"] = [b"promoted", b"new"]
+
+        self.demo.authorize = authorize
+        self.demo.label = self.demo.associate = lambda _: None
+        self.demo.pack = pack
+        self.demo.policy_without_promotion = lambda: "data/low-only/source-policy.json"
+        self.demo.released = lambda *_: None
+        self.demo.service = service
+        self.demo.served = lambda route: list(receipts[route])
+        self.demo.receipt = lambda envelope, t, collection, *_: calls.append(("verify", envelope, collection))
+        self.demo.control_takes_receipts = lambda accepted: calls.append(("takes", accepted))
+        self.demo.control_status = lambda want: calls.append(("status", want))
+        done = demo.Transfer("HIGH", "high", "a-id")
+        t = self.demo.low_without_promotion([done], [done])
+        self.assertEqual((t.route, t.promotable), ("LOW", False))
+        self.assertIn(("pack", False, "data/low-only/source-policy.json"), calls)
+        self.assertIn(("promotion", {**demo.promotion_line(), "ineligible": [
+            {"name": "w-id.promote", "code": "NOT_ELIGIBLE"}]}), calls)
+        self.assertIn(("verify", b"new", "LOW"), calls)
+        self.assertEqual(calls[-2:], [
+            ("takes", []),
+            ("status", {"transfers": [{"transfer_id": "a-id", "route": "HIGH", "state": "RECONCILED"},
+                                      {"transfer_id": "w-id", "route": "LOW", "state": "AWAITING_RECEIPT"}]})])
+
+    def test_the_policy_without_promotion_changes_nothing_else(self):
+        original = {"policy_version": 1, "purpose": "synthetic-test", "routes": {
+            "HIGH": {"issuers": ["control-01"]}, "LOW": {"issuers": ["control-01"], "promotable": True}}}
+        installed = self.appliance.root / "config" / "source-send" / "source-policy.json"
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.write_text(json.dumps(original))
+        source = self.demo.policy_without_promotion()
+        made = json.loads((self.appliance.root / source).read_text())
+        self.assertIs(made["routes"]["LOW"].pop("promotable"), False)
+        self.assertIs(original["routes"]["LOW"].pop("promotable"), True)
+        self.assertEqual(made, original)
+        self.assertIs(json.loads(installed.read_text())["routes"]["LOW"]["promotable"], True)
+
+    def test_another_policy_or_spool_is_all_that_a_source_container_is_given_instead(self):
+        specs = []
+        self.demo.container = lambda spec, *_, **__: specs.append(spec)
+        arguments = ["send", "--authorization", "/inbox/x", "--item", "y"]
+        usual = definition.operator("source", arguments).mounts
+        self.demo.source_container(arguments, "/config/source-policy.json", "data/low-only/source-policy.json")
+        self.demo.source_container(arguments, "/spool", "data/aside")
+        self.assertEqual(specs[0].mounts, (*usual, definition.Mount(
+            "data/low-only/source-policy.json", "/config/source-policy.json", read_only=True)))
+        self.assertEqual([(m.target, m.source) for m in specs[1].mounts if m not in usual],
+                         [("/spool", "data/aside")])
+        with self.assertRaises(demo.Failed):
+            self.demo.source_container(arguments, "/nowhere", "data/aside")
+
+    def test_a_retry_counts_an_attempt_and_makes_no_receipt(self):
+        t = demo.Transfer("HIGH", "high", "a-id", "a-digest", package_digest="p")
+        line = {"status": "PENDING", "transfer_id": "a-id", "route": "HIGH", "flow": "route-high",
+                "attempt": 2, "package_digest": "p", "authorization_digest": "a-digest"}
+        listed = []
+        self.demo.source = lambda *args, **_: line
+        self.demo.source_status = listed.append
+        self.demo.served = lambda _: [b"one"]
+        self.data("cds-ingress/route-high").mkdir(parents=True, exist_ok=True)
+        self.demo.retry_source(t, [], [demo.Transfer("LOW", "m", "b-id")])
+        self.assertEqual(listed, [{"transfers": [
+            {"transfer_id": "a-id", "route": "HIGH", "state": "CDS_SUBMITTED", "attempts": 2},
+            {"transfer_id": "b-id", "route": "LOW", "state": "UNKNOWN", "attempts": 1}]}])
+        with self.assertRaises(demo.Failed):
+            # The same line again: the demonstration counts a third attempt.
+            self.demo.retry_source(t, [], [])
+        t.attempts = 1
+        receipts = iter(([b"one"], [b"one", b"two"]))
+        self.demo.served = lambda _: next(receipts)
+        with self.assertRaises(demo.Failed):
+            self.demo.retry_source(t, [], [])
+
+    def retire(self, change=lambda: None):
+        """Runs the retire step with `control retire` played, and returns what
+        was run and which marks were there then."""
+        (self.data("control-inbox") / "batch").write_bytes(b"synthetic batch")
+        (self.data("control-state") / "record").write_bytes(b"synthetic record")
+        marks = (self.data("control-inbox/.retire-inbox"), self.data("control-archive/.retire-archive"))
+        calls = []
+
+        def operator(program, *args, status=demo.ACCEPTED, want=None):
+            calls.append((args, status, want, [mark.exists() for mark in marks]))
+            if args == ("retire",) and status == demo.ACCEPTED:
+                os.rename(self.data("control-inbox/batch"), self.data("control-archive/batch"))
+                change()
+
+        self.demo.operator = operator
+        done = demo.Transfer("HIGH", "high", "a-id")
+        self.demo.retire_inbox([done], [done])
+        return calls
+
+    def test_retire_is_refused_until_a_person_has_marked_both_directories(self):
+        calls = self.retire()
+        status = {"transfers": [{"transfer_id": "a-id", "route": "HIGH", "state": "RECONCILED"}]}
+        self.assertEqual(calls, [
+            (("retire",), demo.REFUSED, {"code": "STATE_UNAVAILABLE"}, [False, False]),
+            (("retire",), demo.ACCEPTED, {"retired": 1, "kept": [], "ignored": 0}, [True, True]),
+            (("status",), demo.ACCEPTED, status, [True, True])])
+
+    def test_a_retire_that_changes_the_state_or_loses_a_batch_fails(self):
+        for change in (lambda: (self.data("control-state") / "record").write_bytes(b"changed"),
+                       lambda: (self.data("control-archive") / "batch").unlink()):
+            with self.subTest(), self.assertRaises(demo.Failed):
+                self.retire(change)
+            for name in ("control-inbox/.retire-inbox", "control-archive/.retire-archive"):
+                self.data(name).unlink(missing_ok=True)
+            (self.data("control-archive") / "batch").unlink(missing_ok=True)
+
+    def test_wait_for_removal(self):
+        path = self.data("cds-ingress") / "x.pkg"
+        demo.wait_for_removal(path, deadline=0)
+        path.write_bytes(b"synthetic")
+        with self.assertRaises(demo.Failed):
+            demo.wait_for_removal(path, deadline=0)
+        mover = threading.Thread(target=os.rename, args=(path, path.with_name("gone")))
+        mover.start()
+        try:
+            demo.wait_for_removal(path, deadline=30)
+            self.assertFalse(path.exists())
+        finally:
+            mover.join()
+
+
+class RetrievalTests(unittest.TestCase):
+    """`export` and `open` (docs/ACCEPTANCE.md sections 12 and 13): the one
+    container given a recipient key is the opener's, with no network."""
+
+    ID = "01900000-0000-7000-8000-000000000001"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.appliance = an_appliance(pathlib.Path(directory.name).resolve())
+
+    def specs(self):
+        appliance = self.appliance
+        for name in definition.SERVICES:
+            yield name, definition.service(appliance, name)
+        for name in OPERATORS:
+            program, command = name.split()
+            yield name, definition.operator(program, [command])
+        for side in definition.SIDES:
+            yield f"export {side}", definition.export(side, self.ID)
+
+    def test_only_the_opener_is_given_a_recipient_key(self):
+        for name, spec in self.specs():
+            with self.subTest(name):
+                self.assertEqual([m for m in spec.mounts if m.source.startswith(definition.RECIPIENTS)], [])
+                self.assertNotIn("/identity", spec.args)
+        for side in definition.SIDES:
+            with self.subTest(side):
+                spec = definition.opener(side, f"{side}-{self.ID}")
+                given = [m for m in spec.mounts if m.source.startswith(definition.RECIPIENTS)]
+                self.assertEqual(given, [definition.Mount(definition.IDENTITIES[side], "/identity", True)])
+                self.assertEqual(spec.network, "")
+                self.assertIn("--network=none", definition.podman_argv(self.appliance, spec, "open"))
+
+    def test_a_key_is_not_in_any_role_directory_or_data_directory(self):
+        self.assertEqual(definition.IDENTITIES, {
+            "high": "recipients/high-recipient-01.identity", "low": "recipients/low-recipient-01.identity"})
+        for files in definition.CONFIG.values():
+            for origin in files.values():
+                self.assertNotIn("recipient", origin)
+        for name in definition.DATA:
+            self.assertFalse(name.startswith(definition.RECIPIENTS))
+
+    def test_the_opener_is_given_its_own_drop_the_controls_record_and_one_export(self):
+        for side in definition.SIDES:
+            spec = definition.opener(side, "an-export")
+            got = {m.target: (m.source, m.read_only) for m in spec.mounts}
+            self.assertEqual(got, {
+                "/config/drop.appliance": (f"config/drop-{side}/appliance", True),
+                "/config/control.appliance": ("config/control/appliance", True),
+                "/identity": (definition.IDENTITIES[side], True),
+                "/export": ("data/export/an-export", True),
+                "/opened": ("data/opened", False)})
+            self.assertEqual(spec.image, "opener")
+            self.assertEqual(spec.args[0], "run-once")
+            self.assertEqual(flag(spec.args, "--out"), "/opened/an-export")
+
+    def test_export_is_given_the_appliance_file_and_the_state_to_read_and_no_key(self):
+        for side in definition.SIDES:
+            spec = definition.export(side, self.ID)
+            got = {m.target: (m.source, m.read_only) for m in spec.mounts}
+            self.assertEqual(got, {
+                "/config/appliance": (f"config/drop-{side}/appliance", True),
+                "/state": (f"data/drop-{side}/state", True),
+                "/export": ("data/export", False)})
+            self.assertEqual((spec.image, spec.network, spec.args[0]), ("receiver", "", "export"))
+            self.assertEqual(flag(spec.args, "--out"), f"/export/{side}-{self.ID}")
+            self.assertEqual(flag(spec.args, "--transfer"), self.ID)
+
+    def test_what_open_and_export_take_is_checked(self):
+        for bad in ("", "A" * 36, self.ID[:-1] + "A", self.ID + "x", "../" + self.ID, "x:y"):
+            with self.subTest(bad), self.assertRaises(definition.Refused):
+                definition.export("high", bad)
+        with self.assertRaises(definition.Refused):
+            definition.export("both", self.ID)
+        for bad in ("", "../x", "a:b", "a,b", "A", "-a", "a/b", "x" * 101):
+            with self.subTest(bad), self.assertRaises(definition.Refused):
+                definition.opener("high", bad)
+        with self.assertRaises(definition.Refused):
+            definition.opener("both", "x")
+
+    def test_the_directories_are_made_and_the_commands_are_there(self):
+        self.assertIn("export", definition.DATA)
+        self.assertIn("opened", definition.DATA)
+        args = definition.parser().parse_args(["export", "--root", "/r", "low", self.ID])
+        self.assertEqual((args.side, args.transfer), ("low", self.ID))
+        args = definition.parser().parse_args(["open", "--root", "/r", "high", "x"])
+        self.assertEqual((args.side, args.name), ("high", "x"))
+        self.assertNotIn("opener", definition.IMAGES)
+        self.assertIn("opener", definition.DEMO_IMAGES)
+
+
+class RecipientKeyInitTests(unittest.TestCase):
+    """`init` keeps the recipient keys only where the opener's image is
+    recorded, in recipients/ and not in the provisioning directory."""
+
+    def run_init(self, images):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = pathlib.Path(directory.name).resolve()
+        (root / "images.json").write_text(json.dumps(images))
+        seen = {}
+
+        def podman(*args, check=True, **_):
+            if args[:2] == ("network", "exists"):
+                return subprocess.CompletedProcess(args, 1, b"", b"")
+            if args[:2] == ("network", "inspect"):
+                third = 4 if args[2].endswith("high") else 5
+                found = [{"labels": {definition.LABEL: "stp-test"}, "internal": True,
+                          "subnets": [{"subnet": f"10.89.{third}.0/24"}]}]
+                return subprocess.CompletedProcess(args, 0, json.dumps(found).encode(), b"")
+            if args[0] == "run":
+                mounted = {v.split(":")[1]: pathlib.Path(v.split(":")[0]) for v in volumes(args)}
+                origins = {o for files in definition.CONFIG.values() for o in files.values()}
+                if "openssl" in args[-1]:
+                    for origin in origins:
+                        if origin.startswith("tls/"):
+                            path = mounted["/out"] / origin.removeprefix("tls/")
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_text("synthetic")
+                elif "init" in args:
+                    deployment = mounted["/provision"]
+                    for origin in origins:
+                        if origin.startswith("deployment/"):
+                            path = deployment / origin
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_text("synthetic")
+                    (deployment / "deployment" / "recipients").mkdir(mode=0o700)
+                    for side in definition.SIDES:
+                        path = deployment / "deployment" / "recipients" / f"{side}-recipient-01.identity"
+                        path.write_text(f"AGE-SECRET-KEY-{side}")
+                        path.chmod(0o600)
+                else:
+                    # A check is given no recipient key.
+                    seen["check"] = [v for v in volumes(args) if "recipient" in v]
+                    seen.setdefault("checks", 0)
+                    seen["checks"] += 1
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+
+        with mock.patch.object(definition, "podman", podman):
+            definition.init(root, "stp-test")
+        return root, seen
+
+    def test_with_the_opener_the_keys_are_kept_apart(self):
+        root, seen = self.run_init({name: IMAGE_IDS[name] for name in definition.IMAGES + ("opener",)})
+        self.assertEqual(sorted(os.listdir(root)), ["appliance.json", "config", "data", "images.json", "recipients"])
+        self.assertEqual(stat.S_IMODE(os.stat(root / "recipients").st_mode), 0o700)
+        for side in definition.SIDES:
+            path = root / definition.IDENTITIES[side]
+            self.assertEqual(path.read_text(), f"AGE-SECRET-KEY-{side}")
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertEqual(seen["check"], [])
+        for base, _, files in os.walk(root / "config"):
+            for name in files:
+                self.assertNotIn("AGE-SECRET-KEY", pathlib.Path(base, name).read_text())
+
+    def test_without_the_opener_no_key_is_kept(self):
+        root, _ = self.run_init({name: IMAGE_IDS[name] for name in definition.IMAGES})
+        self.assertEqual(sorted(os.listdir(root)), ["appliance.json", "config", "data", "images.json"])
+
+    def test_init_does_not_overwrite_recipients(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = pathlib.Path(directory.name).resolve()
+        (root / "images.json").write_text(json.dumps({n: IMAGE_IDS[n] for n in definition.IMAGES + ("opener",)}))
+        (root / "recipients").write_text("kept")
+        with mock.patch.object(definition, "podman", no_podman), self.assertRaises(definition.Refused):
+            definition.init(root, "stp-test")
+        self.assertEqual((root / "recipients").read_text(), "kept")
+
+
+class RetrievalDemonstrationTests(unittest.TestCase):
+    """The retrieval steps of the demonstration fail when they must."""
+
+    ID = "01900000-0000-7000-8000-000000000001"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name).resolve()
+        self.appliance = an_appliance(self.root)
+        for name in definition.DATA:
+            (self.root / "data" / name).mkdir(parents=True, exist_ok=True)
+        (self.root / "recipients").mkdir(mode=0o700)
+        for side in definition.SIDES:
+            path = self.root / definition.IDENTITIES[side]
+            path.write_bytes(b"AGE-SECRET-KEY-1" + side.upper().encode().ljust(58, b"X"))
+            path.chmod(0o600)
+        self.run_ = demo.Demo(self.appliance, say=lambda _: None)
+        self.run_.note = lambda _: None
+
+    def test_the_keys_stay_put(self):
+        self.run_.keys_stay_put()
+
+    def test_a_key_in_another_file_is_found(self):
+        for where in ("config/drop-high/x", "data/opened/y", "a.log"):
+            path = self.root / where
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"before " + (self.root / definition.IDENTITIES["high"]).read_bytes())
+            with self.subTest(where), self.assertRaises(demo.Failed):
+                self.run_.keys_stay_put()
+            path.unlink()
+
+    def test_a_loose_key_file_or_directory_is_refused(self):
+        key = self.root / definition.IDENTITIES["low"]
+        key.chmod(0o640)
+        with self.assertRaises(demo.Failed):
+            self.run_.keys_stay_put()
+        key.chmod(0o600)
+        (self.root / "recipients").chmod(0o750)
+        with self.assertRaises(demo.Failed):
+            self.run_.keys_stay_put()
+
+    def test_a_refused_open_that_wrote_something_fails(self):
+        name = f"high-{self.ID}"
+        export = self.root / "data/export" / name
+        export.mkdir()
+        (export / "package.pkg").write_bytes(b"0123456789")
+        (export / "receipt.cose").write_bytes(b"abcdef")
+
+        def writes(*_, **__):
+            (self.root / "data/opened" / "x").write_text("plaintext")
+            return {"code": "INCONSISTENT"}
+
+        for member in ("package.pkg", "receipt.cose"):
+            with self.subTest(member), mock.patch.object(self.run_, "command", writes), \
+                    self.assertRaises(demo.Failed):
+                self.run_.refused_open("high", name, member, "INCONSISTENT")
+            (self.root / "data/opened/x").unlink()
+            shutil.rmtree(self.root / "data/export" / f"{name}-{member.split('.')[0]}-changed")
+        # The changed copy is the one the opener is given, and the original is as it was.
+        seen = []
+
+        def refuses(what, argv, status, want=None):
+            seen.append(argv[-1])
+            return want
+
+        with mock.patch.object(self.run_, "command", refuses):
+            self.run_.refused_open("high", name, "package.pkg", "INCONSISTENT")
+        self.assertEqual(seen, [f"{name}-package-changed"])
+        self.assertEqual((export / "package.pkg").read_bytes(), b"0123456789")
+        changed = (self.root / "data/export" / f"{name}-package-changed" / "package.pkg").read_bytes()
+        self.assertEqual([a ^ b for a, b in zip(changed, b"0123456789")].count(0), 9)
+
+    def test_opened_bytes_that_are_not_the_given_ones_fail(self):
+        t = demo.Transfer(demo.HIGH, "high", self.ID, "d", "p")
+        name = definition.export_name("high", self.ID)
+        (self.root / "data/control-exchange" / "high.auth").write_bytes(b"signed")
+        out = self.root / "data/opened" / name
+        out.mkdir()
+        (out / "content").write_bytes(t.content)
+        (out / "authorization.cose").write_bytes(b"signed")
+        for path in (out / "content", out / "authorization.cose"):
+            path.chmod(0o600)
+
+        def answers(what, argv, status, want=None):
+            return want
+
+        with mock.patch.object(self.run_, "command", answers):
+            self.run_.open_package("high", name, t)
+            (out / "content").write_bytes(t.content[:-1])
+            with self.assertRaises(demo.Failed):
+                self.run_.open_package("high", name, t)
+            (out / "content").write_bytes(t.content)
+            (out / "authorization.cose").write_bytes(b"other")
+            with self.assertRaises(demo.Failed):
+                self.run_.open_package("high", name, t)
+            (out / "authorization.cose").write_bytes(b"signed")
+            (out / "authorization.cose").chmod(0o644)
+            with self.assertRaises(demo.Failed):
+                self.run_.open_package("high", name, t)
+
+    def test_retrieval_numbers_are_checked(self):
+        self.run_.retrieval(1, "x")
+        with self.assertRaises(demo.Failed):
+            self.run_.retrieval(3, "x")
+
+    def test_the_demonstration_commands_are_the_definitions(self):
+        argv = self.run_.appliance_argv("open", "high", "x")
+        self.assertEqual(argv[-5:], ["open", "--root", str(self.root), "high", "x"])
+
+
 class InboxDocumentationTests(unittest.TestCase):
-    """Nothing in the appliance empties CONTROL's inbox, and `control import`
-    reads at most 256 entries of it (docs/ACCEPTANCE.md section 9.4, INBOX_LIMIT).
-    Past that, later receipts are refused and their transfers stay
-    AWAITING_RECEIPT, so the README and the request must tell a person to empty
-    the inbox, when, and how (docs/requests/T-120.md section 8)."""
+    """`control import` reads at most 256 entries of CONTROL's inbox
+    (docs/ACCEPTANCE.md section 9.4, INBOX_LIMIT). Past that, later receipts are
+    refused and their transfers stay AWAITING_RECEIPT. `control retire` moves
+    out what import took (section 9.6), and only when a person runs it, so the
+    README and the request must say when and how, and what it leaves behind
+    (docs/requests/T-120.md section 8)."""
 
     ROOT = HERE.parents[2]
 
@@ -1197,19 +1697,40 @@ class InboxDocumentationTests(unittest.TestCase):
     def test_the_limit_and_the_emptying_are_written_down(self):
         for name, text in self.texts().items():
             with self.subTest(name):
-                for what in ("INBOX_LIMIT", "256", "AWAITING_RECEIPT", "control import", "control-sync"):
+                for what in ("INBOX_LIMIT", "256", "AWAITING_RECEIPT", "control import", "control-sync",
+                             "control retire", "control-archive"):
                     self.assertIn(what, text)
                 self.assertRegex(text, r"(?i)empt(y|ied|ying) the inbox")
                 self.assertRegex(text, r"(?i)\b200\b")
 
-    def test_the_readme_shows_the_steps_and_what_it_does_not_do(self):
+    def test_the_readme_shows_the_steps_and_what_they_do_not_do(self):
         text = self.texts()["deploy/podman/README.md"]
-        self.assertIn("mv $ROOT/data/control-inbox/*", text)
+        self.assertIn("$A control --root $ROOT retire", text)
         self.assertIn("never the directory", text)
-        self.assertRegex(text, r"(?i)nothing in this appliance does anything about that")
+        for what in ("NOT_IMPORTED", "ARCHIVE_CONFLICT", "mkdir -m 700 $ROOT/data/control-archive"):
+            self.assertIn(what, text)
+        # No unit runs it, what import refuses stays, and nothing prunes the archive.
+        self.assertRegex(text, r"(?i)no unit\s+(runs|starts)\s+(it|`?control retire`?)")
+        self.assertRegex(text, r"(?i)a person\s+(must\s+)?removes?")
+        self.assertRegex(text, r"(?i)nothing\s+(here\s+)?(prunes|bounds)")
+        # The steps by hand that the command replaces are gone.
+        self.assertNotIn("mv $ROOT/data/control-inbox/*", text)
 
-    def test_the_request_leaves_a_command_to_a_person(self):
+    def test_the_readme_has_a_person_mark_the_inbox_and_the_archive(self):
+        """retire removes from and writes to marked directories alone
+        (docs/ACCEPTANCE.md section 9.6). The ledger of the state is never
+        marked."""
+        text = self.texts()["deploy/podman/README.md"]
+        for step in ("mkdir -m 700 $ROOT/data/control-archive",
+                     "touch $ROOT/data/control-inbox/.retire-inbox",
+                     "touch $ROOT/data/control-archive/.retire-archive"):
+            self.assertIn(step, text)
+        self.assertNotRegex(text, r"control-state\S*/\.retire")
+        self.assertRegex(text, r"(?i)never\s+mark\s+anything\s+under\s+`data/control-state`")
+
+    def test_the_request_records_the_command_and_what_is_left_to_a_person(self):
         text = self.texts()["docs/requests/T-120.md"]
+        self.assertRegex(text, r"(?i)owner answer 36")
         self.assertRegex(text, r"(?i)a person must decide")
 
 

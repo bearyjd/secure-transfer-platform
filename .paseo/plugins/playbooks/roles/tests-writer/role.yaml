@@ -1,0 +1,7 @@
+title: Tests writer
+readonly: false
+# Not the implementer's provider (roles/unit-implementer, roles/implementer), so
+# that one model's reading of a task does not both write and pass its tests.
+agent:
+  provider: codex
+  model: gpt-6.2-sol

@@ -31,6 +31,11 @@ it, and note that the cloud appliances run on a commercial provider.
 | 04 | LOW-GATEWAY | `gateway` (LOW config) | Internet, to LOW-DROP only |
 | 05 | HIGH-DROP | `receiver` (HIGH config) | Public ingest endpoint |
 | 06 | LOW-DROP | `receiver` (LOW config), `promotion` | Public ingest endpoint; outbound to HIGH-DROP promotion endpoint only |
+| 07 | OPENER | `opener` (not merged; PR #119, branch `night/T-153-opener`) | None. Offline. Holds a recipient private key; never on the Internet-facing side; never CONTROL (D-18, provisional) |
+
+The `receiver export` command (ACCEPTANCE.md section 12) is not a role. It is
+a second command of the `receiver` program on a drop host, run offline by a
+person with access to that drop's files.
 
 ## Data paths
 
@@ -41,7 +46,32 @@ SOURCE --spool--> clapet ingress:source
                      guard --route-low---> egress:low  --spool--> LOW-GATEWAY  --mTLS--> LOW-DROP
 LOW-DROP --upload-only--> HIGH-DROP            (promotion)
 HIGH-DROP --receipts--> CONTROL                (accountability metadata only)
+HIGH-DROP | LOW-DROP --receiver export--> export directory   (offline; ciphertext and its signed receipt)
+export directory --carried by a person--> OPENER            (offline; verify, then decrypt)
+OPENER --> content and authorization.cose, on the opener's host
 ```
+
+The last three lines are the retrieval paths (ACCEPTANCE.md sections 12 and
+13, provisional, requests/T-150.md):
+
+- **`receiver export`** reads one drop's state directory and writes a new
+  directory holding `package.pkg` (the collected package, still ciphertext) and
+  `receipt.cose` (its `COLLECTED` receipt). It opens no connection, adds no
+  endpoint, reads no signing or recipient key and decrypts nothing. It writes
+  nothing under the state and records no audit event. No identity of the
+  receiver's API can start it; whoever can run it and read the state can.
+- **The offline opener** (`opener run-once`) takes one export, verifies the
+  receipt with the drop's own receipt key, the package with the drop's trusted
+  manifest keys and the sealed authorization with CONTROL's authorization keys,
+  and only then decrypts with a recipient identity and writes `content` and
+  `authorization.cose`. It opens no connection. It is not run by CONTROL, the
+  gateways, the receivers or any service with a network, and is not placed where
+  the Internet-facing HIGH-DROP service can reach the key. The program cannot see
+  where it runs; this is the deployment's to hold.
+- Nothing carries an export between the two: a person does. No program sends
+  it and none takes it back in. Opening sends nothing to CONTROL. A receipt
+  shows that a drop collected a package, not that anyone opened it, so neither
+  path makes a transfer delivered.
 
 Nothing returns from a gateway to SOURCE. SOURCE learns only that a package
 was submitted. Delivery is confirmed to CONTROL by signed receipts from
@@ -62,6 +92,13 @@ HIGH-DROP, never inferred.
    endpoint. LOW can add; it cannot list, read, change or delete.
 5. **HIGH-DROP to CONTROL** carries receipts and status. CONTROL does not
    receive HIGH content (provisional, D-18).
+
+6. **Drop to opener** is a directory carried by a person. The export is
+   ciphertext and a signed receipt. The opener trusts only two records chosen by
+   whoever runs it: the drop's (receipt key, manifest keys, size limit) and
+   CONTROL's (authorization keys). It takes no key from the export. It opens
+   a package only if a `COLLECTED` receipt from that drop matches it. All of
+   it is provisional (requests/T-150.md).
 
 The human loop CONTROL to SOURCE to cloud to CONTROL is a deliberate
 feedback path. The threat model (T-001) must cover it.
@@ -91,7 +128,15 @@ changing any application, because applications only see spool directories.
 - A LOW package eligible for promotion is encrypted at SOURCE to both the
   LOW and HIGH recipient sets, so HIGH can read it after promotion and LOW
   never holds a HIGH private key (provisional, D-16).
-- HIGH private keys stay off the Internet-facing HIGH-DROP service.
+- HIGH private keys stay off the Internet-facing HIGH-DROP service. The
+  drop only copies ciphertext out (`receiver export`); decryption happens in
+  the offline opener, on a machine that holds a recipient key. For synthetic
+  data, `transferctl dev init` writes development recipient keys unencrypted,
+  mode 0600, in a `recipients/` directory of their own (provisional). The
+  production scheme is D-19, which is open.
+- The opener's plaintext (`content`, `authorization.cose`) is on the opener's
+  host in files under the host's permissions. Nothing in this design protects
+  it after that.
 - Signatures: CONTROL signs authorizations, SOURCE signs manifests,
   receivers sign receipts. Each key is separate.
 

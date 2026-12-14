@@ -4,8 +4,10 @@
     appliance.py build  --root DIR [--module-cache DIR] [--demo]
     appliance.py init   --root DIR --name NAME [--max-package-size BYTES]
     appliance.py run    --root DIR SERVICE
-    appliance.py control --root DIR issue|label|status|import [flags]
+    appliance.py control --root DIR issue|label|status|import|retire [flags]
     appliance.py source  --root DIR send|retry|status [flags]
+    appliance.py export --root DIR high|low TRANSFER-ID
+    appliance.py open   --root DIR high|low NAME
     appliance.py networks --root DIR create|remove
     appliance.py render-systemd --root DIR --out DIR
 
@@ -16,8 +18,8 @@ containers through it.
 It makes a development appliance with synthetic keys, for synthetic data only.
 Needs Linux, rootless podman 5 or newer and Python 3.11 or newer.
 
-Exit status: that of the program run, for run, control and source. Otherwise 0
-done and 2 refused or failed.
+Exit status: that of the program run, for run, control, source, export and
+open. Otherwise 0 done and 2 refused or failed.
 """
 import argparse
 import dataclasses
@@ -47,11 +49,14 @@ DEFAULT_LIMIT = 1048576
 # clapet's flow policy (clapet/policy/example.toml) takes no more than this.
 CLAPET_LIMIT = 67108864
 
-# The memory of `control import` (provisional, docs/requests/T-120.md).
+# The memory of `control import` and `control retire` (provisional,
+# docs/requests/T-120.md).
 IMPORT_MEMORY = "1g"
 
 IMAGES = ("control", "source", "gateway", "receiver", "promotion", "transferctl", "clapet")
-DEMO_IMAGES = ("demotool",)
+# Only demo.py needs these. The opener's image is the one place a recipient key
+# is given to a container, and only for the one run of `open`.
+DEMO_IMAGES = ("demotool", "opener")
 
 # The names docs/ACCEPTANCE.md section 5.1 gives the drops' synthetic
 # certificates.
@@ -77,9 +82,25 @@ DATA = (
     # Where sync writes the receipts it fetches, which import takes into the
     # state after verifying them (docs/requests/F1.md).
     "control-inbox",
+    # Where a person's `control retire` moves the entries of the inbox that
+    # import took (docs/ACCEPTANCE.md section 9.6). No service is given it.
+    "control-archive",
     "control-exchange",
     "source-state", "source-inbox", "ingest",
+    # `export` writes one directory here for each export, and `open` reads one.
+    # No service is given either directory.
+    "export",
+    # `open` writes the content of one package here for each run. This is
+    # plaintext: no service is given it.
+    "opened",
 )
+
+# Where `init` keeps the recipient private keys, when the opener's image is
+# recorded (docs/ACCEPTANCE.md section 13.5, provisional, D-19 open). It is under
+# the appliance's root and under neither `config` nor `data`: the one container
+# given a key is `open`, and no role's directory holds one.
+RECIPIENTS = "recipients"
+IDENTITIES = {side: f"{RECIPIENTS}/{side}-recipient-01.identity" for side in SIDES}
 
 # What each configuration directory holds: its name there, and the file of the
 # provisioning directory it is copied from. A role holds what its one program or
@@ -87,7 +108,7 @@ DATA = (
 # and no other. CONTROL and SOURCE have a role for each set of files their
 # commands read, so that signing seeds and TLS keys go only where they are used.
 CONFIG = {
-    # label, status and import.
+    # label, status, import and retire.
     "control": {
         "appliance": "deployment/control-01.appliance",
     },
@@ -158,6 +179,9 @@ CLIENTS = ("gateway-high", "gateway-low", "promotion", "management-high", "manag
 CHECKED = {"appliance": "--appliance", "signing.seed": "--signing-key", "source-policy.json": "--policy"}
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
+# The name of one export, and a transfer id (a UUID in its 36 character form).
+EXPORT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
+TRANSFER_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 # A path goes into a volume argument, where ':' and ',' separate, and into a
 # systemd unit, where '%', '$', quotes and white space mean something.
@@ -290,11 +314,12 @@ def operator(program, arguments):
     command, rest = arguments[0], tuple(arguments[1:])
     own = ("--appliance", "/config/appliance", "--state")
     if program == "control":
-        if command not in ("issue", "label", "status", "import"):
-            raise Refused("control takes issue, label, status or import; sync is `run control-sync`")
+        if command not in ("issue", "label", "status", "import", "retire"):
+            raise Refused("control takes issue, label, status, import or retire; sync is `run control-sync`")
         fixed = (*own, "/state")
         role = "control"
-        # Only issue and import write the state. label and status read it.
+        # Only issue and import write the state. label, status and retire read
+        # it.
         mounts = [Mount("data/control-state", "/state", read_only=command not in ("issue", "import"))]
         if command == "issue":
             role = "control-issue"
@@ -305,9 +330,16 @@ def operator(program, arguments):
             # What sync wrote, which import reads and never changes.
             fixed += ("--inbox", "/inbox")
             mounts.append(Mount("data/control-inbox", "/inbox", read_only=True))
-        # What import reads is written by the networked container, so it has a
-        # last bound on its memory, whatever the program does with a file.
-        memory = IMPORT_MEMORY if command == "import" else ""
+        if command == "retire":
+            # retire moves out of the inbox what import took, into the archive,
+            # which no other container is given. It has no network, like every
+            # command here, and no service runs it.
+            fixed += ("--inbox", "/inbox", "--archive", "/archive")
+            mounts += [Mount("data/control-inbox", "/inbox"), Mount("data/control-archive", "/archive")]
+        # What import and retire read is written by the networked container, so
+        # each has a last bound on its memory, whatever the program does with a
+        # file.
+        memory = IMPORT_MEMORY if command in ("import", "retire") else ""
         return Spec("control", (command, *fixed, *rest), (config_mount(role), *mounts), memory=memory)
     if program == "source":
         if command not in ("send", "retry", "status"):
@@ -325,6 +357,46 @@ def operator(program, arguments):
             mounts.append(Mount("data/ingest", "/ingest", read_only=True))
         return Spec("source", (command, *fixed, *rest), (config_mount(role), *mounts))
     raise Refused(f"no operator command is called {program!r}")
+
+
+def export_name(side, transfer):
+    """The directory of data/export that `export` makes for one transfer at one
+    drop."""
+    if side not in SIDES or not TRANSFER_ID.fullmatch(str(transfer)):
+        raise Refused("export takes high or low and a transfer id in its 36 character lowercase form")
+    return f"{side}-{transfer}"
+
+
+def export(side, transfer):
+    """The container that takes one collected package and its receipt out of a
+    drop's state, offline (`receiver export`, docs/ACCEPTANCE.md section 12). It
+    is given the drop's appliance file alone, not its signing seed, and its state
+    to read. It decrypts nothing and is given no recipient key."""
+    name = export_name(side, transfer)
+    return Spec(
+        "receiver",
+        ("export", "--appliance", "/config/appliance", "--state", "/state", "--transfer", transfer,
+         "--out", f"/export/{name}"),
+        (*config_files(f"drop-{side}", "appliance"), Mount(f"data/drop-{side}/state", "/state", read_only=True),
+         Mount("data/export", "/export")))
+
+
+def opener(side, name):
+    """The container that opens one export (`opener run-once`, section 13). It has
+    no network. It is the one container given a recipient private key, and the
+    key of the drop's own side alone. The export is read-only, and what it writes
+    is data/opened/NAME and nothing else."""
+    if side not in SIDES or not EXPORT_NAME.fullmatch(str(name)):
+        raise Refused("open takes high or low and the name of an export")
+    return Spec(
+        "opener",
+        ("run-once", "--drop-appliance", "/config/drop.appliance", "--control-appliance",
+         "/config/control.appliance", "--identity", "/identity", "--export", "/export", "--out", f"/opened/{name}"),
+        (Mount(f"config/drop-{side}/appliance", "/config/drop.appliance", read_only=True),
+         Mount("config/control/appliance", "/config/control.appliance", read_only=True),
+         Mount(IDENTITIES[side], "/identity", read_only=True),
+         Mount(f"data/export/{name}", "/export", read_only=True),
+         Mount("data/opened", "/opened")))
 
 
 def container_name(appliance, name):
@@ -628,7 +700,8 @@ def init(root, name, limit=DEFAULT_LIMIT):
     if not 1 <= limit <= CLAPET_LIMIT:
         raise Refused(f"the size limit is from 1 to {CLAPET_LIMIT}, clapet's policy")
     images = parse_images(read_json(root / "images.json"))
-    made = [root / part for part in ("appliance.json", "config", "data", ".provision")]
+    keep = "opener" in images
+    made = [root / part for part in ("appliance.json", "config", "data", ".provision", RECIPIENTS)]
     if any(os.path.lexists(path) for path in made):
         raise Refused(f"{root} already holds an appliance, or part of one; nothing is overwritten")
     names = [f"{name}-{side}" for side in SIDES]
@@ -652,6 +725,10 @@ def init(root, name, limit=DEFAULT_LIMIT):
         (root / "data").mkdir(mode=0o700)
         for directory in DATA:
             (root / "data" / directory).mkdir(mode=0o700)
+        if keep:
+            # The recipient keys leave the provisioning directory for a place
+            # of their own, which only `open` is given.
+            os.rename(provision / "deployment" / RECIPIENTS, root / RECIPIENTS)
         # The one place that holds every key goes before the appliance is
         # called made.
         shutil.rmtree(provision)
@@ -720,6 +797,12 @@ def parser():
     command("run").add_argument("service", choices=SERVICES)
     for program in ("control", "source"):
         command(program).add_argument("arguments", nargs=argparse.REMAINDER)
+    one = command("export")
+    one.add_argument("side", choices=SIDES)
+    one.add_argument("transfer")
+    one = command("open")
+    one.add_argument("side", choices=SIDES)
+    one.add_argument("name")
     command("networks").add_argument("action", choices=("create", "remove"))
     command("render-systemd").add_argument("--out", required=True)
     return top
@@ -733,10 +816,14 @@ def main(argv=None):
         elif args.command == "init":
             init(args.root, args.name, args.max_package_size)
             print("made a development appliance with synthetic keys, for synthetic data only", file=sys.stderr)
-        elif args.command in ("run", "control", "source"):
+        elif args.command in ("run", "control", "source", "export", "open"):
             appliance = load(args.root)
             if args.command == "run":
                 spec, name = service(appliance, args.service), args.service
+            elif args.command == "export":
+                spec, name = export(args.side, args.transfer), f"export-{args.side}"
+            elif args.command == "open":
+                spec, name = opener(args.side, args.name), "open"
             else:
                 spec, name = operator(args.command, args.arguments), args.command
             check_layout(appliance)
