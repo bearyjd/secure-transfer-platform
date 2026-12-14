@@ -30,7 +30,7 @@ one appliance.
 | `stp-clapet.service`, `stp-drop-{high,low}.service` | long running, restarted on failure |
 | `stp-gateway-{high,low}.service` | one run, started by its `.path` unit on a change of the spool and by its `.timer` every minute |
 | `stp-promotion.service` | likewise, for LOW-DROP's outbox |
-| `stp-control-sync.service` | one receipt sync, which leaves the receipts in CONTROL's inbox; a person starts it, and then runs `appliance.py control import`, which takes them into CONTROL's state |
+| `stp-control-sync.service` | one receipt sync, which leaves the receipts in CONTROL's inbox; a person starts it, and then runs `appliance.py control import`, which takes them into CONTROL's state, and from time to time `appliance.py control retire`, which moves what was taken out of the inbox. No unit runs either |
 
 The three services a `.path` unit starts have no start limit. With systemd's
 default of 5 starts in 10 s, a few changes in a row failed the path unit, and it

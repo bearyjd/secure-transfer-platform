@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,12 @@ const (
 	devLowDrop     = "low-drop-01"
 	devHighHolder  = "high-recipient-01"
 	devLowHolder   = "low-recipient-01"
+
+	// recipientsDir holds the two recipient private keys and nothing else
+	// (docs/ACCEPTANCE.md section 13.5). No appliance file or key of an
+	// appliance is in it.
+	recipientsDir  = "recipients"
+	identitySuffix = ".identity"
 
 	// policyFile is the name of SOURCE's release policy.
 	policyFile = "source-policy.json"
@@ -69,12 +76,13 @@ type initialized struct {
 }
 
 // devInit makes a new directory holding a synthetic development configuration:
-// the appliance file of each of the six appliances, their signing key seeds and
-// SOURCE's release policy. Every key is new, and every record says
-// "development".
+// the appliance file of each of the six appliances, their signing key seeds,
+// SOURCE's release policy and, in a directory of their own, the two recipient
+// private keys. Every key is new, and every record says "development".
 //
-// The recipient private keys are not kept, so nothing made for this
-// configuration can be decrypted. It makes no TLS certificate.
+// The recipient private keys are written unencrypted, for synthetic data only
+// (docs/ACCEPTANCE.md section 13.5, provisional; D-19 is open). They belong to
+// no appliance. It makes no TLS certificate.
 func devInit(values map[string]string, env environment) (any, error) {
 	now, _, err := clockOf(values, env)
 	if err != nil {
@@ -102,6 +110,9 @@ func devInit(values map[string]string, env environment) (any, error) {
 		return nil, refuse(outputExists, "--out names something already")
 	} else if err != nil {
 		return nil, fmt.Errorf("dev init: %w", err)
+	}
+	if err := os.Mkdir(filepath.Join(out, recipientsDir), 0o700); err != nil {
+		return nil, fmt.Errorf("dev init: the directory is incomplete: %v", err) //nolint:errorlint // A fault, whatever its cause.
 	}
 	for _, file := range files {
 		if err := writeNewFile(filepath.Join(out, file.name), file.content); err != nil {
@@ -136,7 +147,17 @@ func devConfiguration(env environment, limit, issued uint64) ([]devFile, initial
 		if err != nil {
 			return publicKey{}, fmt.Errorf("a %s key: %w", purpose, err)
 		}
-		return publicKey{holder: holder, purpose: purpose, algorithm: crypto.AlgX25519, public: identity.PublicKey()}, nil
+		// The file is the key's text alone, with no line end.
+		text := identity.SecretText()
+		read, err := crypto.ParseIdentity(text)
+		if err != nil {
+			return publicKey{}, fmt.Errorf("a %s key: read back: %w", purpose, err)
+		}
+		if !bytes.Equal(read.PublicKey(), identity.PublicKey()) {
+			return publicKey{}, fmt.Errorf("a %s key: read back: another key", purpose)
+		}
+		files = append(files, devFile{name: recipientsDir + "/" + holder + identitySuffix, content: []byte(text)})
+		return publicKey{holder: holder, purpose: purpose, algorithm: crypto.AlgX25519, public: read.PublicKey()}, nil
 	}
 
 	authorizing, err1 := signing(devControl, appliance.AuthorizationSigning)

@@ -59,6 +59,16 @@ func keyOf(private *ecdh.PrivateKey) (Key, error) {
 	return Key{Public: public, identity: identity}, nil
 }
 
+// Identity is the private key in age's text form, which is what an identity
+// file of docs/ACCEPTANCE.md section 13.5 holds, with nothing before or after
+// it. A test writes it only to a file of its own for a program under test.
+func (k Key) Identity() string {
+	if k.identity == nil {
+		return ""
+	}
+	return k.identity.String()
+}
+
 // Open decrypts the whole ciphertext with this key alone. The error is
 // ErrNotForThisKey if no stanza is for the key.
 func (k Key) Open(ciphertext []byte) ([]byte, error) {
@@ -87,7 +97,7 @@ func (k Key) Open(ciphertext []byte) ([]byte, error) {
 func Seal(plaintext []byte, publics ...[]byte) ([]byte, error) {
 	var recipients []age.Recipient
 	for _, public := range publics {
-		r, err := age.ParseX25519Recipient(bech32("age", public))
+		r, err := age.ParseX25519Recipient(bech32("age", public)) //nolint:staticcheck // Deprecated as not post-quantum; the keys stay X25519 until D-19 is decided.
 		if err != nil {
 			return nil, fmt.Errorf("age does not take a public key: %w", err)
 		}
