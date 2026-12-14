@@ -1404,6 +1404,38 @@ describe("validate.mjs, with the plugin's own loader", () => {
     expect(out.said).toContain(said);
   });
 
+  // Loaders of other versions of the plugin, as far as validate.mjs reads them:
+  // a stand-in gives one empty playbook the answer it is built to give.
+  const answering = async (answer: string) => {
+    const root = path.join(scratch, `other-loader-${++copies}`);
+    await add(root, `${FOLDER}/one.yaml`, "");
+    await add(work, `${path.basename(root)}/server/loader.ts`, `
+      export async function loadPlaybooks(repository: string, options: { includeGlobal?: boolean } = {}) {
+        const entries = [{ file: "${FOLDER}/one.yaml", errors: [], playbook: {} }];
+        const answer = { entries, profiles: [], diagnostics: [], ${answer} };
+        // As later versions: the daemon's own library is read unless told not to.
+        if (options.includeGlobal !== false) entries.push({ file: "@global/g.yaml", errors: ["@global/g.yaml: read the daemon's library"], playbook: {} });
+        return answer;
+      }
+    `);
+    const out = spawnSync(process.execPath, [path.join(repo, FOLDER, "validate/validate.mjs"), path.join(work, path.basename(root)), root, work], { encoding: "utf8" });
+    return { status: out.status, said: out.stdout + out.stderr };
+  };
+
+  it.each(["project_manager", "sidekick"])("reads the errors of the manager a loader calls %s", async (name) => {
+    const without = await answering(`${name}: { configured: false, errors: ["unused"] }`);
+    expect(without.status, without.said).toBe(0);
+    const broken = await answering(`${name}: { configured: true, errors: ["manager.yaml: broken"] }`);
+    expect(broken.status, broken.said).toBe(1);
+    expect(broken.said).toContain("error: manager.yaml: broken");
+  });
+
+  it("calls nothing valid when the loader reports on no manager", async () => {
+    const out = await answering("renamed: { configured: true, errors: [] }");
+    expect(out.status, out.said).toBe(1);
+    expect(out.said).toContain("does not know this version of the plugin");
+  });
+
   // What the plugin's loader, and so its validate_playbooks tool, does not see.
   it.each([
     ["a playbook key", "hidden: true", "hidden: true\nnonsense: 1"],

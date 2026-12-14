@@ -10,7 +10,8 @@
 // "errors"}; the exit status is 0 only when valid is true.
 //
 // Unlike the live tool, which reads an isolated playbook from its fresh base
-// branch, this judges the files of the repository it is given.
+// branch, this judges the files of the repository it is given, and only those:
+// a library of the user or the daemon that a later loader also reads is left out.
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -36,10 +37,13 @@ require("esbuild").buildSync({
 });
 const { loadPlaybooks } = require(bundle);
 
-let loaded = await loadPlaybooks(repository);
+// includeGlobal: later versions of the plugin also load the daemon's own
+// playbook library unless told not to; the pinned one has no such option.
+const options = { includeGlobal: false };
+let loaded = await loadPlaybooks(repository, options);
 // A profile is off until a project turns it on; here every one is judged.
 const profiles = loaded.profiles.map((profile) => profile.id);
-if (profiles.length > 0) loaded = await loadPlaybooks(repository, { activeProfiles: profiles });
+if (profiles.length > 0) loaded = await loadPlaybooks(repository, { ...options, activeProfiles: profiles });
 
 const errors = [];
 const seen = new Set(loaded.entries.map((entry) => entry.file));
@@ -62,7 +66,12 @@ for (const entry of loaded.entries) {
   if (!entry.playbook && entry.errors.length === 0) errors.push(`${entry.file}: not a valid playbook`);
 }
 for (const profile of loaded.profiles) errors.push(...profile.errors.map((e) => `profile ${profile.id}: ${e}`));
-if (loaded.sidekick.configured) errors.push(...loaded.sidekick.errors);
+// The project's manager of playbooks, `sidekick` in the pinned version and
+// `project_manager` in later ones. A loader that reports on neither is one this
+// script does not know, and nothing is then called valid.
+const manager = loaded.project_manager ?? loaded.sidekick;
+if (!manager) errors.push("the loader reports on neither project_manager nor sidekick: validate.mjs does not know this version of the plugin");
+else if (manager.configured) errors.push(...manager.errors);
 
 for (const note of loaded.diagnostics) console.log(`note: ${note}`);
 for (const error of errors) console.log(`error: ${error}`);
