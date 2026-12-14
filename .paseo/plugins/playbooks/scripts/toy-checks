@@ -1,0 +1,52 @@
+#!/usr/bin/env -S python3 -I
+"""Toy (T-200's toy task): plays the steps of the toy_quality, toy_gate,
+toy_review and toy_deliver playbooks, with the outcomes and outputs of the real
+ones. Input verdicts: a comma-separated list; attempt N takes the Nth, and the
+last one repeats. It reads and writes no file of the checkout.
+"""
+import importlib.util
+import os
+import pathlib
+import re
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+# Not a commit and not a pull request: the toy has neither.
+TOY_COMMIT = "0" * 40
+TOY_URL = "toy:no-pull-request"
+
+
+def nth(allowed):
+    given = os.environ.get("PLAYBOOK_INPUT_VERDICTS", "").split(",")
+    attempt = int(lib.env("PLAYBOOK_ATTEMPT", re.compile(r"[1-9][0-9]{0,5}")))
+    word = given[min(attempt, len(given)) - 1]
+    if word not in allowed:
+        raise lib.Refused(f"toy-checks has no verdict {word[:80]!r}")
+    return word, f"toy {word}, attempt {attempt}"
+
+
+def step():
+    name = lib.env("PLAYBOOK_STEP_ID", lib.NAME).rpartition(".")[2]
+    if name in ("check", "run"):
+        word, said = nth(("passed", "rejected"))
+        return lib.report(word, said, verdict=word, reason=said, commit=TOY_COMMIT)
+    if name == "read":
+        word, said = nth(("approved", "changes_requested"))
+        return lib.report("success", said, verdict=word, findings=said)
+    if name == "unchanged":
+        return lib.report("unchanged", "toy: nothing to compare")
+    if name == "open_pr":
+        return lib.report("success", "toy: nothing is pushed or opened", pr_url=TOY_URL)
+    raise lib.Refused(f"toy-checks plays no step {name!r}")
+
+
+if __name__ == "__main__":
+    lib.main(step)

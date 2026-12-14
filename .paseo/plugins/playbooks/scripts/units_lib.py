@@ -1,10 +1,11 @@
-"""Shared by the scripts of the spec_tests, units and harness playbooks. A
-module, not a step.
+"""Shared by the scripts of the spec_tests, units, quality, gate, task and
+harness playbooks. A module, not a step.
 
 Every script reads its inputs from PLAYBOOK_* variables and ends with one report
 line (docs/spikes/factory.md). A script exits 0 only when it prints a report;
 Refused, raised when no judgement can be made, ends it with status 1.
 """
+import collections
 import hashlib
 import json
 import os
@@ -33,6 +34,14 @@ MAKE = ("make", "-r", "-f", "Makefile")
 # GNU make reads these before Makefile when no file is named, as in the
 # container, where the Makefile's own recipes run plain make.
 SHADOWS = ("GNUmakefile", "makefile")
+# What could make make run less than the recipes say (-n, -i, -t) or read
+# another makefile, if the caller's environment holds it.
+MAKE_VARIABLES = ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKEOVERRIDES", "MAKELEVEL")
+# What judges the loop: the playbooks and their scripts, make next-unit and all
+# it runs, and what says which code go builds the tests with. A change to any of
+# these after the tests author's commit stops it.
+JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.work", "go.mod", "go.sum",
+         "vendor")
 
 
 # For every git this process starts, and those make and the scripts it runs
@@ -40,6 +49,21 @@ SHADOWS = ("GNUmakefile", "makefile")
 # a commit another history or tree than its own bytes name.
 GIT_ENV = {"GIT_GRAFT_FILE": os.devnull, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CONFIG_COUNT": "1",
            "GIT_CONFIG_KEY_0": "core.commitGraph", "GIT_CONFIG_VALUE_0": "false"}
+
+# The plugin keeps the last 4,000 characters of a script's output and reads the
+# report from its last line. A longer line arrives without its start, is read as
+# no report, and the step takes its first outcome. json.dumps writes ASCII, so a
+# line's length here is its length there.
+MAX_REPORT = 3800
+# The outputs that are prose and may be shortened. Any other output is an id, a
+# word or a number and is never changed.
+PROSE = ("reason", "feedback")
+# Room, as cut() counts it, for prose handed from step to step: what a check
+# says, then the same behind the verdict, then as the next step's feedback. Each
+# is larger than the one before, so that nothing is cut twice below a loop limit.
+REASON_ROOM = 3000
+ROUTE_ROOM = 3300
+FEEDBACK_ROOM = 3500
 
 
 class Refused(Exception):
@@ -59,8 +83,45 @@ def one_line(text, limit=500):
     return "".join(c if c.isprintable() else " " for c in text)[:limit]
 
 
-def report(outcome, summary, **outputs):
-    print(json.dumps({"outcome": outcome, "summary": one_line(summary, 2000), "outputs": outputs}))
+def cut(text, room):
+    """text, if it takes at most room characters inside a JSON string; else its
+    start and its end, around a mark that says how many characters of the middle
+    were cut. A quote takes two, a non-ASCII character six or twelve."""
+    def size(chars):
+        return len(json.dumps(chars)) - 2
+
+    if size(text) <= room:
+        return text
+    mark = " [... {} characters cut ...] "
+    half = max(room - len(mark.format(len(text))), 0) // 2
+
+    def fitting(chars):
+        used = count = 0
+        for c in chars:
+            used += size(c)
+            if used > half:
+                break
+            count += 1
+        return count
+
+    first, last = fitting(text), fitting(reversed(text))
+    return text[:first] + mark.format(len(text) - first - last) + text[len(text) - last:]
+
+
+def report(outcome, summary, summary_room=2000, **outputs):
+    """Print the report line, never longer than the plugin reads: the summary and
+    the PROSE outputs are cut until it fits. Raises Refused, and prints nothing,
+    if that is not enough."""
+    summary = one_line(summary, None)
+    room = MAX_REPORT
+    while room > 100:
+        line = json.dumps({
+            "outcome": outcome, "summary": cut(summary, min(room, summary_room)),
+            "outputs": {k: cut(v, room) if k in PROSE else v for k, v in outputs.items()}})
+        if len(line) <= MAX_REPORT:
+            return print(line)
+        room = room * 3 // 4
+    raise Refused(f"the report of outcome {outcome} is longer than the {MAX_REPORT} characters that are read")
 
 
 def main(step):
@@ -274,3 +335,105 @@ class Attempts:
         self.units.setdefault(unit, []).append(self.attempt)
         self.save()
         return number
+
+
+def make_env():
+    """The environment without what changes how make runs a recipe."""
+    return {k: v for k, v in os.environ.items() if k not in MAKE_VARIABLES}
+
+
+def stream(args, cwd):
+    """Run a command that judges the change, with make's variables taken out of
+    its environment. Its output is shown in the step's log, indented so that no
+    line of it reads as a report. Returns the status and the last lines that
+    are not empty, standard error among them."""
+    tail = collections.deque(maxlen=20)
+    with subprocess.Popen(args, cwd=cwd, env=make_env(), stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as child:
+        for raw in child.stdout:
+            line = raw.decode("utf-8", errors="replace").rstrip("\n")
+            print("  | " + line, flush=True)
+            if line:
+                tail.append(line)
+    return child.returncode, list(tail)
+
+
+def dirty(root):
+    """What is not committed, untracked files included; ignored files are not."""
+    return names(git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"))
+
+
+def unlike_head(root):
+    """Everything by which the files of the checkout can differ from the commit
+    at HEAD: each entry of git status, ignored files included (go builds them,
+    and the change can commit the .gitignore that hides one), each file git is
+    told not to compare, as git ls-files -v marks it, and each file that holds
+    other bytes on disk than HEAD stores: git status trusts what git has cached
+    of a file. No entry is let through."""
+    unseen = [e for e in names(git(root, "ls-files", "-v", "-z")) if not e.startswith("H ")]
+    hidden = [f"differs from HEAD: {p}" for p in differing(root, tree_files(root, head(root)))]
+    return uncommitted(root, ["."]) + unseen + hidden
+
+
+def compiled(root, judge):
+    """The __pycache__ folders among what judges. Python runs what it finds
+    there in place of a module's source, also for a script that writes no such
+    file, as scripts/unit-input.py does for the one it loads."""
+    found = []
+    for top in judge:
+        for folder, folders, files in os.walk(root / top):
+            found += [os.path.relpath(os.path.join(folder, n), root)
+                      for n in (*folders, *files) if n == "__pycache__"]
+    return sorted(found)
+
+
+def judges(path, judge):
+    return any(path == top or path.startswith(top + "/") for top in judge)
+
+
+def guarded_files(files, spec, judge):
+    """The files of the tests author's commit that must stay as they are: the
+    unit spec, every test file and all test data in its tree, whoever wrote them,
+    and what judges the change."""
+    return {path: entry for path, entry in files.items()
+            if path == spec or path.endswith("_test.go") or "testdata" in path.split("/") or judges(path, judge)}
+
+
+def tampered(root, task, spec_commit, judge=JUDGE):
+    """Why the change can no longer be judged by what its tests author committed
+    and by the files under judge, or None."""
+    now = head(root)
+    if run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", spec_commit, now],
+           root).returncode != 0:
+        return f"the tests author's commit {spec_commit} is not in the history of HEAD"
+    shadow = shadowing(root)
+    if shadow:
+        return shadow
+    caches = compiled(root, judge)
+    if caches:
+        return f"compiled Python files among what judges the loop, to be deleted: {', '.join(caches)}"
+    # Nothing here is taken from a ref or from history: what is guarded and what
+    # it must hold follow from spec_commit's id alone.
+    try:
+        then, current = tree_files(root, spec_commit), tree_files(root, now)
+        spec = UNIT_SPEC.format(task)
+        if spec not in then:
+            return f"the tests author's commit does not add {spec}"
+        guarded = guarded_files(then, spec, judge)
+        # A file added to what judges the loop counts; an added test file does not.
+        different = sorted(path for path in guarded.keys() | {p for p in current if judges(p, judge)}
+                           if guarded.get(path) != current.get(path))
+        if different:
+            return f"changed since the tests author's commit: {' '.join(different)}"
+        # Ignored files too: go builds them.
+        left = uncommitted(root, [*guarded, *judge])
+        if left:
+            return f"uncommitted changes to files the loop depends on: {', '.join(left)}"
+        # git status trusts what git has cached of a file; make and Python read it.
+        hidden = differing(root, guarded)
+    except Refused as e:
+        return str(e)
+    if hidden:
+        return ("differs on disk from the tests author's commit, though git reports no change: "
+                f"{', '.join(hidden)}")
+    return None

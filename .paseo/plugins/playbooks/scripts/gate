@@ -1,22 +1,69 @@
-#!/usr/bin/env bash
-# Playbook script step: run the repository gate for the task this branch is for.
-# Exit 0 passes the step; any other status sends the run back to the implementer.
-set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+#!/usr/bin/env -S python3 -I
+"""Step run of the gate playbook: scripts/gate.sh for the task of this run
+against a freshly fetched origin/main.
 
-base="origin/main"
-git fetch --quiet origin main || true
+Inputs: task_id, checked_commit (the commit the quality checks passed). HEAD must
+be that commit: a restart can reach this step after HEAD moved. Every commit of
+the branch must start with the task id, so the gate cannot be pointed at a
+different task. Outcomes passed and rejected, with the same word as the output
+verdict, the reason, and the commit judged. Passed only when gate.sh exits 0 and
+ends with its own PASS line for the task, on a checkout that holds the commit at
+HEAD and nothing else, ignored files included, and is the same afterwards. A
+fetch that fails gives no judgement: an old origin/main would require less.
+"""
+import importlib.util
+import os
+import pathlib
+import sys
 
-subjects="$(git log --format=%s "$base..HEAD")"
-if [ -z "$subjects" ]; then
-    echo "gate: no commits on this branch yet" >&2
-    exit 1
-fi
-ids="$(printf '%s\n' "$subjects" | sed -nE 's/^(T-[0-9]{3}): .*/\1/p' | sort -u)"
-if [ "$(printf '%s\n' "$subjects" | grep -cvE '^T-[0-9]{3}: ')" -ne 0 ] || [ "$(printf '%s\n' "$ids" | wc -l)" -ne 1 ]; then
-    echo "gate: every commit message must start with the same task id, for example 'T-020: ...'" >&2
-    printf '%s\n' "$subjects" >&2
-    exit 1
-fi
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
 
-exec scripts/gate.sh "$ids" "$base"
+BASE = "origin/main"
+
+
+def step():
+    root = lib.checkout()
+    task = lib.env("PLAYBOOK_INPUT_TASK_ID", lib.TASK)
+    checked = lib.env("PLAYBOOK_INPUT_CHECKED_COMMIT", lib.COMMIT_ID)
+    lib.git(root, "fetch", "--quiet", "origin", "main")
+    judged = lib.head(root)
+
+    def verdict(word, reason):
+        reason = lib.cut(lib.one_line(reason, None), lib.REASON_ROOM)
+        lib.report(word, reason, summary_room=300, verdict=word, reason=reason, commit=judged)
+
+    if judged != checked:
+        return verdict("rejected", f"HEAD is {judged}, not {checked}, the commit the quality checks passed")
+    shadow = lib.shadowing(root)
+    if shadow:
+        return verdict("rejected", shadow)
+    log = lib.git(root, "log", "--format=%s", f"refs/remotes/{BASE}..{judged}")
+    subjects = log.decode("utf-8", errors="replace").splitlines()
+    if not subjects:
+        return verdict("rejected", "no commits on this branch yet")
+    others = [s for s in subjects if not s.startswith(f"{task}: ")]
+    if others:
+        return verdict("rejected", f"every commit message must start with '{task}: ': {' / '.join(others)}")
+    left = lib.unlike_head(root)
+    if left:
+        return verdict("rejected", "uncommitted changes, ignored files included: the gate reads them and "
+                       f"they are not in the commit: {', '.join(left)}")
+    status, tail = lib.stream(["scripts/gate.sh", task, BASE], root)
+    if status != 0 or not tail or tail[-1] != f"gate: PASS {task}":
+        said = " / ".join(tail)[-1700:]
+        return verdict("rejected", f"scripts/gate.sh {task} {BASE} did not pass (status {status}): {said}")
+    # The gate ran the change's code, which may have written.
+    if lib.head(root) != judged or lib.unlike_head(root):
+        return verdict("rejected", "the checkout changed while the gate ran")
+    verdict("passed", f"gate: PASS {task} at {judged[:12]}")
+
+
+if __name__ == "__main__":
+    lib.main(step)

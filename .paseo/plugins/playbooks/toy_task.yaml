@@ -1,0 +1,147 @@
+# T-230 toy of task, on T-200's toy task: the real playbook's steps, routes and
+# loop limits, with the toy blocks and a script stub in place of rework. The
+# verdict steps and the person's approval are the real ones. Hidden, no agents.
+title: "Toy: build one task"
+description: >-
+  T-230 toy. Each input names what its stubs report, one word for each attempt.
+  A rejection leads to the same routes and limits as in task; the approval waits
+  for a person.
+hidden: true
+manager: { mode: none }
+outcomes: [success, blocked]
+
+inputs:
+  task_id: { type: string, default: toy-task }
+  units: { type: string, default: "parse:1,verify:3" }
+  quality: { type: string, default: "passed" }
+  gate: { type: string, default: "passed" }
+  review: { type: string, default: "approved" }
+  rework: { type: string, default: "success" }
+
+outputs:
+  pr_url: { type: string, value: "{{ steps.deliver.outputs.pr_url }}" }
+
+steps:
+  - id: spec_tests
+    playbook: { name: toy_spec_tests }
+    inputs: [task_id]
+    on:
+      blocked: { end: blocked }
+
+  - id: units
+    needs: [spec_tests]
+    playbook: { name: toy_units }
+    inputs:
+      task_id: ~
+      units: ~
+      spec_commit: "{{ steps.spec_tests.outputs.spec_commit }}"
+    on:
+      blocked: { end: blocked }
+
+  # Every goto from below leads here. On the first pass it says so, and rework is
+  # skipped.
+  - id: sent_back
+    needs: [units]
+    script: { run: sent-back }
+    outputs:
+      feedback: { type: string }
+    outcomes: [no_verdict, first, again]
+    on:
+      no_verdict: fail
+      first: complete
+      again: complete
+    timeout: 5m
+
+  - id: rework
+    needs: [sent_back]
+    when: { steps.sent_back.outcome: again }
+    script: { run: spike-stub }
+    inputs:
+      stub_outcomes: "{{ playbook.inputs.rework }}"
+    outputs: { result: { type: string } }
+    outcomes: [success, blocked]
+    on:
+      blocked: { end: blocked }
+    timeout: 1m
+
+  - id: quality
+    needs: [rework]
+    playbook: { name: toy_quality }
+    inputs:
+      task_id: ~
+      verdicts: "{{ playbook.inputs.quality }}"
+      spec_commit: "{{ steps.spec_tests.outputs.spec_commit }}"
+
+  - id: quality_verdict
+    needs: [quality]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.quality.outputs.verdict }}"
+      reason: "{{ steps.quality.outputs.reason }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: sent_back, max_loops: 4 }
+    timeout: 5m
+
+  # The gate decides, not an agent.
+  - id: gate
+    needs: [quality_verdict]
+    playbook: { name: toy_gate }
+    inputs:
+      task_id: ~
+      verdicts: "{{ playbook.inputs.gate }}"
+      checked_commit: "{{ steps.quality.outputs.commit }}"
+
+  # max_loops 4: the fifth rejection by the gate asks a person.
+  - id: gate_verdict
+    needs: [gate]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.gate.outputs.verdict }}"
+      reason: "{{ steps.gate.outputs.reason }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: sent_back, max_loops: 4 }
+    timeout: 5m
+
+  - id: review
+    needs: [gate_verdict]
+    playbook: { name: toy_review }
+    inputs:
+      task_id: ~
+      verdicts: "{{ playbook.inputs.review }}"
+      commit: "{{ steps.gate.outputs.commit }}"
+
+  - id: review_verdict
+    needs: [review]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.review.outputs.verdict }}"
+      reason: "{{ steps.review.outputs.findings }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: sent_back, max_loops: 3 }
+    timeout: 5m
+
+  - id: approve
+    needs: [review_verdict]
+    gate:
+      question: "Task {{ playbook.inputs.task_id }} passed the quality checks, the gate and the review at commit {{ steps.gate.outputs.commit }}. Approve to open the pull request, or reject with a comment to send it back."
+      choices:
+        approved: { label: Approve }
+        rejected: { label: Reject, comment: required, color: danger }
+    on:
+      rejected: { goto: sent_back }
+
+  - id: deliver
+    needs: [approve]
+    playbook: { name: toy_deliver }
+    inputs:
+      task_id: ~
+      commit: "{{ steps.gate.outputs.commit }}"
