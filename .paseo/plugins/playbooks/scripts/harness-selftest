@@ -1,0 +1,57 @@
+#!/usr/bin/env -S python3 -I
+"""Step selftest of the harness playbook: make gate-selftest, every case, on
+this checkout (the make target uses the network as its image and module steps
+do). Reports passed only when make exits 0 and its output ends as a full run
+with every case passed and none pending; fails otherwise.
+"""
+import importlib.util
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+# No compiled file is read or written: one planted beside a script is ignored.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = os.devnull
+# units_lib is loaded by its path: the folder is not put on sys.path, so no file
+# planted in it is imported in place of a module.
+_found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
+lib = importlib.util.module_from_spec(_found)
+_found.loader.exec_module(lib)
+
+# What could make make run less than the recipes say (-n, -i, -t) or read
+# another makefile, if the caller's environment holds it.
+MAKE_VARIABLES = ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKEOVERRIDES", "MAKELEVEL")
+# The lines scripts/gate-selftest-check.py and scripts/gate-selftest.py print.
+CHECKED = "gate-selftest-check: PASS: "
+SUMMARY = re.compile(r"gate-selftest: ([0-9]+) of ([0-9]+) case\(s\): ([0-9]+) pass, 0 pending, 0 fail")
+
+
+def step():
+    root = lib.checkout()
+    shadow = lib.shadowing(root)
+    if shadow:
+        raise lib.Refused(shadow)
+    env = {k: v for k, v in os.environ.items() if k not in MAKE_VARIABLES}
+    # CASES= on the command line: a CASES in the environment cannot narrow the run.
+    args = [*lib.MAKE, "--no-print-directory", "gate-selftest", "CASES="]
+    checked, last = False, ""
+    with subprocess.Popen(args, cwd=root, env=env, stdout=subprocess.PIPE) as run:
+        for raw in run.stdout:
+            line = raw.decode("utf-8", errors="replace").rstrip("\n")
+            # Indented in the step's log, so that no line of it reads as a report.
+            print("  | " + line, flush=True)
+            checked = checked or line.startswith(CHECKED)
+            if line:
+                last = line
+    if run.returncode != 0:
+        raise lib.Refused(f"make gate-selftest failed with status {run.returncode}: {last}")
+    found = SUMMARY.fullmatch(last)
+    if not checked or not found or len(set(found.groups())) != 1 or int(found[1]) == 0:
+        raise lib.Refused(f"make gate-selftest exited 0 but did not end as a full run that passed: {last}")
+    lib.report("passed", f"gate-selftest at {lib.head(root)[:12]}: {last}")
+
+
+if __name__ == "__main__":
+    lib.main(step)
