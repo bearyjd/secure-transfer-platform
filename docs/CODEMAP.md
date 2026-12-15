@@ -10,6 +10,7 @@ documents below and the comment at the top of the file in question.
 | `README.md` | What this is and what state it is in |
 | `CHANGELOG.md` | What is on `main`, under Unreleased, by area; there has been no release |
 | `AGENTS.md` | Rules for agents working in this repository |
+| `LICENSE` | The GNU AGPL-3.0 text; the licence is AGPL-3.0-or-later (D-25, `docs/adr/0011-license-agpl.md`) |
 | `docs/ARCHITECTURE.md` | Integrated architecture |
 | `docs/PROTOCOL.md` | Shared records and their encoding |
 | `docs/ACCEPTANCE.md` | Acceptance interface: the contract between the tests under `tests/acceptance/` and the code they judge |
@@ -63,6 +64,8 @@ Each line is taken from the package's doc comment, which says more.
 | `integration/cds/internal/appliance` | Reads the environment that record 10 names, for a test-only component of the CDS integration |
 | `internal/crypto` | The only place the services reach cryptography: Ed25519 signatures, age encryption to X25519 recipients, SHA-256, and the system's random source |
 | `internal/crypto/mtls` | The mutual TLS of the network programs (ACCEPTANCE section 5) |
+| `internal/crypto/samples` | EXAMPLE cryptographic modules behind two small interfaces, Cipher and Signer. Provisional; no program imports it |
+| `internal/crypto/samples/samplestest` | The conformance suite a module of `internal/crypto/samples` must pass |
 | `internal/authorization` | Record 1 of PROTOCOL, the transfer authorization that CONTROL signs and SOURCE verifies |
 | `internal/authorization/wire` | The rules of PROTOCOL that every shared record has in common |
 | `internal/authorization/appliance` | Reads record 10 of PROTOCOL: an appliance's identity and configuration |
@@ -119,6 +122,8 @@ The `Makefile` lists its targets at its top, as follows:
 | `make verify-repeat BASE=origin/main` | |
 | `make verify-judged BASE=origin/main IDS="AT-01 AT-02"` | |
 | `make verify-red BASE=origin/main` | new tests fail on base and pass on the branch |
+| `make verify-quality BASE=origin/main` | changed lines of Go run by tests; a fuzz target for exported functions taking input. A step of the gate |
+| `make verify-mutation BASE=origin/main` | edit the changed functions and require the tests to fail; slow, not a step of the gate |
 | `make dev-shell` | a shell inside the image |
 | `make dev-image-refresh` | rebuild the image, new vulnerability snapshot |
 | `make gate-selftest` | every gate self-test fixture gets its verdict |
@@ -132,6 +137,11 @@ The `Makefile` lists its targets at its top, as follows:
 | `tools/refdecode.py` | Reference decoder for the shared records: cross-checks the golden vectors (`test_refdecode.py`: its tests) |
 | `tools/rulecheck/` | Command: mechanizes AGENTS.md rules 3 to 7 |
 | `tools/verifyred/` | Command: checks that the tests a change adds are red first |
+| `tools/quality/` | Command: the two checks of `make verify-quality` (D-28) |
+| `tools/mutation/` | Command: the mutation check of `make verify-mutation` (D-29) (`tools/test_mutation_make.py`: tests of the recipe) |
+| `scripts/quality-input.py` | Write what a check of `make verify-quality` or `make verify-mutation` judges (`tools/test_quality_input.py`: its tests) |
+| `scripts/canary.py` | Inject known bugs into scratch copies of main and require main's `scripts/gate.sh` to reject each one (`tools/test_canary.py`: its tests) |
+| `tools/canary/canaries.toml` | The known bugs the canary injects |
 | `tools/unitloop/` | Command: the quick check of the unit loop, behind `make unit-check` and `make next-unit` (`tools/test_unit_input.py`: tests of `scripts/unit-input.py` and of those recipes) |
 | `scripts/gate.sh` | The gate |
 | `scripts/check-acceptance.py` | Check that every required acceptance test ran and passed |
@@ -150,9 +160,23 @@ The `Makefile` lists its targets at its top, as follows:
 
 ## Agent workflow (`.paseo/plugins/playbooks/`)
 
-`task.yaml`, `milestone.yaml`, `roles/` (`implementer`, `reviewer`, `planner`,
-`integrator`), `scripts/`, `defaults/main.yaml` and five `spike_*.yaml`
-files.
+`docs/PROCESS.md` section 12 says how the playbooks fit together. The current
+composed playbooks have no recorded run on a Paseo daemon.
+
+| Path | What |
+| --- | --- |
+| `factory.yaml` | One wave: `harness`, `plan`, `build`, `integrate`. `milestone.yaml` is a hidden earlier name that runs it |
+| `harness.yaml` | Validates the playbooks and runs `make gate-selftest` |
+| `task.yaml` | One task, composed of `spec_tests.yaml`, `units.yaml`, `quality.yaml`, `gate.yaml`, `review.yaml`, a person's approval and `deliver.yaml` |
+| `escape_fix.yaml` | One escaped defect: the lower-level test, then the fix |
+| `metrics.yaml` | The after-task of `task` and `escape_fix` |
+| `canary.yaml` | Runs the canary (`scripts/canary.py`); PROCESS section 12 has no row for it |
+| `roles/` | `tests-writer`, `unit-implementer`, `regression-tests-writer`, `implementer`, `reviewer`, `integrator` |
+| `scripts/` | The script steps |
+| `validate/` | The pinned plugin commit and the program that runs its loader |
+| `defaults/main.yaml` | Default provider |
+| `tests/` | Tests of the scripts and `harness.test.ts`; neither `make verify` nor CI runs them |
+| `toy_*.yaml`, `spike_*.yaml` | Hidden stand-ins for tests |
 
 ## Cross-domain device (`clapet/`)
 
@@ -176,6 +200,6 @@ each part.
 | [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance: every service and `clapet-sim` as a container of its own, on one machine, with rootless podman. `appliance.py` makes and runs it (with `export` and `open` for a collected package and `control retire`), `demo.py` is the milestone demonstration in containers followed by retry, retire, export and open, `demotool/` is a command for `demo.py`, `KEYS-AND-CONFIG.md` is a design note on keys and configuration, `tests/` holds the Python tests of the definition, which `definition_test.go` runs |
 | [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units of the single-host appliance |
 | [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: the first slice of the virtual test environment (`bench.py`; its Python tests are in `tests/`) |
-| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean: `up.sh`, `test.sh`, `l4.sh` with `l4/` (`suite.py`, `probe.py`), `down.sh` and the expiry reaper `reaper.py`. Its README: "`l4.sh` has never been run against a cloud". `definition_test.go` runs the Python tests under `tests/` |
-| [`infrastructure/`](../infrastructure/README.md) | OpenTofu for the virtual test environment. Its README: "Nothing here has been applied to a real account" |
+| [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean: `up.sh`, `test.sh`, `l4.sh` with `l4/` (`suite.py`, `probe.py`), `down.sh` and the expiry reaper `reaper.py`. `l4.sh` has run from `main` once; the record is not in the repository and it is not L4 evidence ([roadmap](ROADMAP.md)). `definition_test.go` runs the Python tests under `tests/` |
+| [`infrastructure/`](../infrastructure/README.md) | OpenTofu for the virtual test environment |
 | `config/*.example.yaml` | Seven example files, for CONTROL, SOURCE, the two gateways, the two receivers and promotion; each starts with a comment on what it is, except `source.example.yaml`, which starts with `{` and has none |

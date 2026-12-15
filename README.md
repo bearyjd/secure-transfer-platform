@@ -20,21 +20,28 @@ version tag and no GitHub release. What `main` holds, as of the last update of
   synthetic keys and data. Also built: taking a collected package out of a
   drop (`receiver export`) and opening it offline (`cmd/opener`); nothing is
   called delivered without a valid signed receipt. How many tasks are done is
-  `python3 -I tools/plan.py done`, which counts a plan commit that carries a
+  `python3 -I tools/plan.py done`, which counts any commit that carries a
   task id; [docs/ROADMAP.md](docs/ROADMAP.md) says which are really not done.
-- **Built and not yet run for real:** the definitions of a single-host
+- **Built, not shown in real use:** the definitions of a single-host
   appliance of containers (its demonstration also exports, opens and compares
-  the bytes), and of a test environment on DigitalOcean. The second has never
-  run an L4 test, so AT-20 and AT-21 are unproven.
+  the bytes), and of a test environment on DigitalOcean. `l4.sh` has run
+  from `main` once (`bbe30be`, 2026-12-15) with every probe as expected; the
+  record is kept on the build host, the probes are provisional and it is not L4
+  evidence. AT-20 and AT-21 are unproven.
+  The current composed agent playbooks have no recorded run on a Paseo daemon,
+  no scheduled canary run is recorded, and no full canary run has been made
+  against current `main`.
 - **Specified only:** the L4 and L6 behaviours (AT-20, AT-21, AT-23, AT-24),
-  which have no test, and the designs in `docs/requests/`.
+  which have no test; role certificates that name their drop; judging secrets
+  in what a program writes; and the designs in `docs/requests/`.
 - **Not here:** a physical diode, accreditation, printer and scanner
-  integration, separate appliances. Hybrid post-quantum recipients (D-19) are
-  the chosen direction and nothing uses them: X25519 is what runs.
-  Cryptographic code written by agents has not been reviewed by a person.
-- **Not merged:** open pull requests, among them the architecture and threat
-  model entries for retrieval, sample crypto modules and a plan for separate
-  hosts, are not on `main`. `gh pr list` shows them.
+  integration, separate appliances (the plan for separate hosts has nothing
+  built). Hybrid post-quantum recipients (D-19) are the chosen direction and
+  no program uses them: X25519 is what runs. `internal/crypto/samples` holds
+  examples only. Cryptographic code written by agents has not been reviewed by
+  a person.
+- **Not merged:** open pull requests are not on `main`. `gh pr list` shows
+  them.
 
 [docs/CODEMAP.md](docs/CODEMAP.md) shows what is where;
 [docs/ROADMAP.md](docs/ROADMAP.md) says what is planned, open and unproven.

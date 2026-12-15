@@ -6,8 +6,8 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` at `d8b60c9`, #124). Which point counts as
-the first release is the owner's to say (see
+date with `origin/main` through #130). Which point
+counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -26,15 +26,11 @@ How to read an entry:
 - **Built** means code and tests are on `main`. **Specified** means a
   contract or document is on `main` and nothing yet implements or proves it.
 - **Cryptographic code written by agents has had no review by a person.**
-  `docs/requests/T-011.md` and the T-012, T-020, T-060, T-120, T-150 and T-154
-  requests say where one is still owed.
-- **Open pull requests are not on `main`.** At the time of writing: #101 (this
-  change log and the roadmap), #107 (T-004, judging secrets in what a program
-  writes, D-39), #108 (T-005, each role certificate names its drop), #121
-  (T-156, the architecture and the threat model list the export and opener
-  paths), #122 (T-252, sample cryptographic modules), #123 (T-260 to T-268,
-  roles on separate hosts and a remote test runner) and the factory pull
-  requests (#49, #55, #57, #62, #64, #66, #68, #71). `gh pr list` shows them.
+  The requests of T-004, T-005, T-006, T-011, T-012, T-020, T-040, T-041,
+  T-042, T-050, T-060, T-070, T-080, T-090, T-100, T-110, T-120, T-130, T-140,
+  T-150, T-154, T-222, T-240 and T-252 in `docs/requests/` say where one is
+  still owed.
+- **Open pull requests are not on `main`.** `gh pr list` shows them.
 
 ## [Unreleased]
 
@@ -86,6 +82,13 @@ containers on one host. None has run on separate appliances.
   `control sync` and `control import`; signed receipt counts (option D) are
   not decided, so a withheld receipt is not detected.
 
+- **Specified, not built:** each role certificate names its drop, and a drop
+  refuses one that does not (ACCEPTANCE sections 5.1 to 5.3). T-005, #108,
+  PROVISIONAL, cryptographic, needs a person. No code or test changed, so no
+  program refuses such a certificate yet. The order of the code and test
+  changes, and the edits to existing tests that the owner has to allow first,
+  are in `docs/requests/T-005.md`, item 25.
+
 ### Retrieval: export a package and open it, offline
 
 Built, all PROVISIONAL (`docs/requests/T-150.md`), and nothing here has been
@@ -104,10 +107,12 @@ valid signed receipt.
 - `opener run-once` (`cmd/opener`, `internal/retrieval`): verifies the export
   offline, then decrypts it with a recipient key and writes the content and
   the sealed authorization, and nothing if any check fails. T-153, #119.
+- The architecture lists the export and opener paths, and the threat model has
+  their threats (TM-39 to TM-44). T-156, #121, PROVISIONAL. AT-31 to AT-33
+  cover those threats only in part.
 - Known gaps: which keys the opener trusts and how it decrypts are
-  cryptographic choices that no person has reviewed. The architecture and the
-  threat model do not yet list this path: that is T-156, open pull request
-  #121.
+  cryptographic choices that no person has reviewed. No record says that a
+  person has read the T-156 text, which its task asks for.
 
 ### Crypto and mutual TLS
 
@@ -129,23 +134,28 @@ valid signed receipt.
 - `NewServer` refuses a server key that is a server's or a role's key under
   the other drop, and a role key that is a server's key there. A role key
   used as a role at both drops is not refused, so this is the first step only
-  and the binding of a role certificate to its drop stays an open request
-  (`docs/requests/T-011.md` section 9). T-011, #95, PROVISIONAL.
+  (`docs/requests/T-011.md` section 10). The second, binding a role certificate
+  to its drop, is now in the contract (T-005, #108) and not in the code.
+  T-011, #95, PROVISIONAL.
 - Acceptance tests may import `filippo.io/age` to decrypt packages with keys
   the test made. T-012, #56, PROVISIONAL, cryptographic, needs a person.
 - **Hybrid post-quantum recipients are the chosen direction (D-19,
   PROVISIONAL, #106 and #117) and nothing uses them.** X25519 is what runs
-  and what the keys are. The sample modules for trying the choice (T-252) are
-  in open pull request #122 and not on `main`.
+  and what the keys are.
+- Sample modules for trying that choice, `internal/crypto/samples`: one
+  seal/open and one sign/verify interface, a conformance suite, and example
+  modules that call `internal/crypto`, `filippo.io/age` or the standard
+  library. Examples only: no program imports the package. T-252, #122,
+  PROVISIONAL, needs a person.
 - **No person has reviewed this code.** The T-011 review in
   `docs/reviews/` is an agent review and says it is not one.
 
 ### Clapet and the CDS
 
 - clapet, the software cross-domain device, was in the first commit (`6a284fe`)
-  and no commit on `main` has changed `clapet/` since. Its README gives the
-  status of each part. The network drivers and wire protocol between separate
-  machines are not started (D-05).
+  and the one change to `clapet/` since is the licence sentence in its README
+  (T-269, #129). That README gives the status of each part. The network drivers
+  and wire protocol between separate machines are not started (D-05).
 - CDS spool client in `integration/cds`, its check program and a build-tagged
   mock (`cdsmock`, refused under a production configuration), tested against
   the real `clapet-sim`. T-030, #45, PROVISIONAL.
@@ -177,7 +187,10 @@ valid signed receipt.
   standard library advisories reported by `govulncheck`. T-003, #105 (T-003 may
   change `deploy/podman/Containerfile`: plan, #104).
 - Known gaps: enabling the units, boot and lingering have not been tried;
-  there is no release in container images; Docker is untested.
+  there is no release in container images; Docker is untested. `init` makes
+  no mark for `control retire`, so a person makes both first; and a LOW
+  transfer that is not promotable is never reconciled by CONTROL
+  (`docs/requests/T-120.md`, sections 8 and 10).
 
 ### Cloud test environment
 
@@ -190,10 +203,15 @@ valid signed receipt.
   real, #85.
 - Soak and fault-injection suite on loopback (`tests/soak/`). T-140, #70,
   PROVISIONAL. No scheduled soak has been run.
-- Known gaps: **`l4.sh` has never run against a cloud, so AT-20 and AT-21 are
-  unproven**, and nothing here is L4 evidence. The record of a cloud run is
-  not authenticated (threat row TM-38, #86). Nothing in `infrastructure/` has
-  been applied to a real account.
+- Known gaps: **AT-20 and AT-21 are unproven.** A run of `l4.sh` from
+  `main` (`bbe30be`, 2026-12-15) found every probe as expected, destroyed what
+  it made and left the account as it was; an earlier run was from a commit not
+  on `main`. The records are kept on the build host, not in the repository, the
+  probes are provisional, and no judged test of either id is on `main`, so
+  neither run is L4 evidence. The record of a cloud run is not
+  authenticated (threat row TM-38, #86). `deploy/digitalocean/README.md`
+  records the bench run of 2026-12-01, which was not an L4 run, and still says
+  that `l4.sh` has never run against a cloud.
 
 ### Testing and the gate
 
@@ -236,17 +254,59 @@ valid signed receipt.
   `tools/plan.py promote`; the ratchet rests on the task ids in commit
   subjects. Acceptance tests exist for 29 of the 33 ids: AT-20 and AT-21 (L4)
   and AT-23 and AT-24 (L6) have none.
-  Whether the judged tests fail a run that writes a secret to its streams is
-  decided only provisionally (D-39) and nothing on `main` judges it yet; its
-  contract change is open pull request #107.
+- **Specified, not built:** the judged tests of SOURCE, the gateway, the
+  receiver, promotion and CONTROL are to fail a run whose standard output or
+  error holds a secret (ACCEPTANCE section 2.3; D-39). T-004, #107,
+  PROVISIONAL. No test judges it yet, and how much of a key is enough to fail
+  is open and needs a person.
+- `make verify-quality`: at least 90% of the changed lines of Go are run by
+  their package's tests (D-28), and an exported function that takes input from
+  outside has a fuzz target. The gate runs it. T-220, #49, PROVISIONAL. The
+  gate self-test fixtures for it, which its task asks for, are not on `main`.
+- `make verify-mutation`: the tests must fail on at least 70% of the edits
+  made to the changed functions (D-29). **The gate does not run it**; the
+  `task` playbook does. T-221, #55, PROVISIONAL; a bare function in a package
+  with no test now fails, and a run that prints too much is judged, #125; a
+  failed run that used all its time is called timed out, #126.
 
 ### Process and playbooks
 
-- Playbooks of the Paseo Playbooks plugin in `.paseo/plugins/playbooks/`
-  (`task`, `milestone`, five `spike_*` files and four roles); the proof of the
-  nesting unknowns on a toy playbook. T-200, #12.
+- Playbooks of the Paseo Playbooks plugin in `.paseo/plugins/playbooks/`; the
+  proof of the nesting unknowns on a toy playbook. T-200, #12.
+- `spec_tests` and `units`: a tests writer on another provider writes the unit
+  spec and the failing tests, and an implementer builds one function at a time,
+  within the D-30 limits. T-212, #57, PROVISIONAL.
+- `harness`: validates the playbooks with the plugin's loader at a pinned
+  commit, then runs `make gate-selftest`. T-204, #62, PROVISIONAL. **The CI
+  half of T-204 is not done:** the workflow that validates the playbooks on
+  every change to `.paseo/` has to be pushed by a person. The validator also
+  reads the loader of later plugin versions (#128), and the pin was moved to
+  v0.218.11, the version the daemon ran on 2026-12-15, on the owner's word
+  (#130).
+- `task` is composed of `spec_tests`, `units`, `quality`, `gate`, `review`, a
+  person's approval and `deliver`. T-230, #64, PROVISIONAL. It starts with a
+  unit spec of Go functions, so it cannot build a task that has none. Its gate
+  step rejects every ignored or untracked file, so a worktree in which an
+  agent's hooks wrote files is rejected; a person has to choose how to handle
+  that before the step is relied on (`docs/requests/T-230.md`, choice 10).
+- `factory`: one wave of `harness`, `plan`, `build` and `integrate`; it builds
+  only the ready tasks of role `implementer`, and merges nothing into main.
+  `milestone` is now a hidden name that runs it, and the planner role is gone.
+  `docs/PROCESS.md` section 12 is rewritten. T-231, #66, PROVISIONAL.
+- Canary: `scripts/canary.py` injects five known bugs
+  (`tools/canary/canaries.toml`) into scratch copies of main and requires
+  main's gate to reject each; the playbook `canary` runs it. It prints a
+  nightly systemd timer and installs nothing. T-240, #68, PROVISIONAL. Two of
+  the bugs deliberately break a check in `internal/crypto`, in scratch copies
+  only, and need a person's review.
+- Metrics and `escape_fix`: a run of `task` or `escape_fix` leaves one record
+  on the host that ran it, except where it is canceled, its manager is lost or
+  the record cannot be written; `escape_fix` has the lower-level test seen to
+  fail before the fix (`docs/PROCESS.md` sections 10, 12 and 13). T-241, #71,
+  PROVISIONAL.
 - Renovate for Go modules only. T-250, #16.
-- A code map and a README that claim nothing `main` does not hold. T-007, #77.
+- A change log, a roadmap, a README and a code map that claim nothing `main`
+  does not hold. T-007, #77; T-008, #101.
 - Plan changes, each by a lead: the factory tasks T-200 to T-241 (#10); T-205
   and T-206 (#19); T-250 (#15); T-010 and T-040 unblocked, merged tasks' tests
   required, T-300 (#28); judge acceptance tests from outside the code under
@@ -254,14 +314,19 @@ valid signed receipt.
   T-007 (#76); T-001 may hold review documents (#79), PROVISIONAL; T-003 may
   change `deploy/podman/Containerfile` (#104); T-251 added and T-204 depends on
   T-212 (#109); T-150 to T-156 and AT-31 to AT-33 for retrieval, PROVISIONAL
-  (#110); T-252 added (#120). T-252 is **not done**: only its plan is on
-  `main`, though `plan.py done` lists it.
-- Known gaps: the sub-playbooks and the factory (T-204, T-212, T-220, T-221,
-  T-230, T-231, T-240, T-241) are in open pull requests and not on `main`;
-  neither is T-156 (#121), T-252 (#122) or the plan for roles on separate
-  hosts, T-260 to T-268 (#123).
-  `docs/PROCESS.md` section 12 says the playbook files have not been loaded
-  by the plugin.
+  (#110); T-252 added (#120); T-260 to T-268, roles on separate hosts and a
+  remote test runner (#123). T-260 to T-268 are **not done**: only their plan
+  is on `main`, though `plan.py done` lists T-260. T-221 made to depend on
+  T-220 as well, and T-269 added for the LICENSE file (#127, whose commit on
+  `main`, `b72fb44`, carries no number).
+- Known gaps: **the current composed playbooks have no recorded run on a Paseo
+  daemon.** An earlier, single-file `task` playbook ran once on one (T-003,
+  2026-11-27; its run record is kept on the build host, not in the repository).
+  The tests of the current ones use the plugin's loader and runtime in a test
+  process with a fake daemon and stand-ins, and neither `make verify` nor CI
+  runs them. No scheduled canary run is recorded, and no full canary run has
+  been made against current main: the last attempt's control run did not finish
+  within its limit on a loaded host (`docs/requests/T-240.md`).
 
 ### Decisions and documents
 
@@ -272,8 +337,11 @@ valid signed receipt.
   T-004 (#38), T-005 (#39), T-006 (#41).
 - Decisions recorded: D-27 (#9); D-28 to D-30 proposed (#11); D-31 (#20);
   D-32 (#25 and #36); D-33 (#74); the owner's decisions of 2026-12-03 for
-  D-25 (AGPL-3.0-or-later; no LICENSE file yet), D-09, D-24, D-26, D-31 to D-33,
-  and ADR 0015 (#81).
+  D-25 (AGPL-3.0-or-later), D-09, D-24, D-26, D-31 to D-33, and ADR 0015 (#81).
+- `LICENSE` holds the GNU AGPL-3.0 text; `README.md` and `clapet/README.md` say
+  the licence is AGPL-3.0-or-later (D-25, which the owner confirmed on
+  2026-12-14 covers `clapet/`). The register row notes that the file was added
+  after a check that dependencies are compatible. T-269, #129.
 - **D-03, D-04, D-05 and D-19 moved from Open to Provisional** on the owner's
   answers of 2026-12-11 (#106) and 2026-12-12 (#117). D-03, D-04: buy no
   diode and no switch before the evaluation D-01 calls for. D-05: assign no
@@ -285,7 +353,7 @@ valid signed receipt.
   merged in #90 and #91. D-39: the judged tests are to fail a run whose
   standard output or error holds a key the program was given, a content, a
   random provenance text or a package the test made; the contract changes
-  first. D-40: Design 1 (today's separate paths) stays in force and AGENTS.md
+  first (that contract change is #107, above). D-40: Design 1 (today's separate paths) stays in force and AGENTS.md
   rule 8 is unchanged; Design 3 goes to the evaluation D-01 calls for.
   `docs/requests/D-39.md` and `docs/requests/D-40.md` still carry the word
   OPEN in their titles.
