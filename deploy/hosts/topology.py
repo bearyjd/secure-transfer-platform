@@ -257,6 +257,18 @@ def _check_rules(value, schema):
             raise Refused("the two drops are on two hosts and have one listen address")
     if high["peer"] == low["peer"]:
         raise Refused("the two drops have one peer host and port")
+    for role, other in zip(DROP_ROLES, reversed(DROP_ROLES)):
+        peer, mine, theirs = drops[role]["peer"], drops[role]["listen"], drops[other]["listen"]
+        # Two drops may share an address and differ in port (one host): then
+        # only the other's whole endpoint is the other's.
+        if peer["host"] == theirs["address"] and (
+                mine["address"] != theirs["address"] or peer["port"] == theirs["port"]):
+            raise Refused(f"{role}'s peer host is the listen address of {other}: the drops are swapped")
+    if len(value["hosts"]) > 1:
+        for role in DROP_ROLES:
+            peer = drops[role]["peer"]["host"]
+            if peer == "localhost" or peer.endswith(".localhost") or re.fullmatch(r"127\.[0-9.]+", peer):
+                raise Refused(f"{role}'s peer host is a loopback name or address, and the file has more than one host")
 
 
 # ------------------------------------------------------------------ load

@@ -213,6 +213,46 @@ class RefusedTest(unittest.TestCase):
             with self.subTest(index=index, because=because):
                 self.changed(change, because)
 
+    def test_peers_swapped_between_the_drops_are_refused(self):
+        # Each drop's peer is the other's listen address, on any port.
+        value = example()
+        value["drops"]["HIGH-DROP"]["peer"], value["drops"]["LOW-DROP"]["peer"] = (
+            {"host": "198.51.100.10", "port": 8443}, {"host": "192.0.2.10", "port": 8443})
+        self.refused(encode(value), "the drops are swapped")
+        for role, other in (("LOW-DROP", "HIGH-DROP"), ("HIGH-DROP", "LOW-DROP")):
+            with self.subTest(role=role):
+                value = example()
+                value["drops"][role]["peer"] = {"host": value["drops"][other]["listen"]["address"], "port": 9443}
+                self.refused(encode(value), f"listen address of {other}")
+        # One host, one address, two ports: a peer on the address is not swapped
+        # unless it is the other's port.
+        value = example()
+        value["hosts"] = [{"name": "only", "roles": [r for h in value["hosts"] for r in h["roles"]],
+                           "clock_source": value["hosts"][0]["clock_source"]}]
+        value["drops"]["LOW-DROP"]["listen"] = {"address": "192.0.2.10", "port": 8444}
+        value["drops"]["LOW-DROP"]["peer"] = {"host": "192.0.2.10", "port": 8444}
+        value["drops"]["HIGH-DROP"]["peer"] = {"host": "192.0.2.10", "port": 8443}
+        topology.parse(encode(value))
+        value["drops"]["HIGH-DROP"]["peer"] = {"host": "192.0.2.10", "port": 8444}
+        value["drops"]["LOW-DROP"]["peer"]["port"] = 8445
+        self.refused(encode(value), "the drops are swapped")
+
+    def test_a_loopback_peer_is_refused_when_there_is_more_than_one_host(self):
+        for peer in ("localhost", "a.localhost", "127.0.0.1", "127.1.2.3"):
+            for role in ("HIGH-DROP", "LOW-DROP"):
+                with self.subTest(peer=peer, role=role):
+                    value = example()
+                    value["drops"][role]["peer"]["host"] = peer
+                    self.refused(encode(value), "loopback")
+
+    def test_a_loopback_peer_is_allowed_on_one_host(self):
+        value = example()
+        value["hosts"] = [{"name": "only", "roles": [r for h in value["hosts"] for r in h["roles"]],
+                           "clock_source": value["hosts"][0]["clock_source"]}]
+        value["drops"]["LOW-DROP"]["listen"] = {"address": "192.0.2.10", "port": 8444}
+        value["drops"]["LOW-DROP"]["peer"]["host"] = "127.0.0.1"
+        topology.parse(encode(value))
+
     def test_a_drop_shares_its_host_with_no_other_role(self):
         for drop, others in (("LOW-DROP", ("CONTROL", "HIGH-DROP")),
                              ("HIGH-DROP", ("CONTROL", "LOW-DROP"))):
