@@ -4,8 +4,7 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` at commit `b72fb44` (#127)
-plus #129 (T-269), and go stale at the next merge; recompute them rather than
+given with it. The figures are for `origin/main` through #130, and go stale at the next merge; recompute them rather than
 trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -228,10 +227,6 @@ updated; the heading of a file is not its status.
 - Merging the T-220 gate self-test fixtures (commit `b3d6452`, on the local
   branch `night/T-202-fixtures-T-220`); the owner's answer 13 of 2026-11-30 was
   to merge them right after T-220 (`docs/requests/T-220.md`).
-- Moving the plugin pin. The validator reads the loader of later versions
-  (#128), but the pin is still v0.185.2, while the daemon's plugin was seen at
-  v0.218.11 on 2026-12-14; nothing compares the two (`docs/requests/T-204.md`,
-  question 4).
 - Whether to install the nightly canary timer (`scripts/canary.py schedule`).
 - What counts as a release: see "Questions for the owner" below.
 - The evaluation D-01 calls for, after the first milestone and the soak suite,

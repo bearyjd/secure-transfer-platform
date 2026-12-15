@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` at `b72fb44`, #127, together with #129). Which point
+date with `origin/main` through #130). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -278,8 +278,9 @@ valid signed receipt.
   commit, then runs `make gate-selftest`. T-204, #62, PROVISIONAL. **The CI
   half of T-204 is not done:** the workflow that validates the playbooks on
   every change to `.paseo/` has to be pushed by a person. The validator also
-  reads the loader of later plugin versions, and the pinned commit is not moved
-  (#128).
+  reads the loader of later plugin versions (#128), and the pin was moved to
+  v0.218.11, the version the daemon ran on 2026-12-15, on the owner's word
+  (#130).
 - `task` is composed of `spec_tests`, `units`, `quality`, `gate`, `review`, a
   person's approval and `deliver`. T-230, #64, PROVISIONAL. It starts with a
   unit spec of Go functions, so it cannot build a task that has none. Its gate
