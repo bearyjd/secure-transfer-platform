@@ -1,5 +1,7 @@
 # secure-transfer-platform (working name)
 
+<img src="docs/assets/icon.svg" alt="Project icon" width="96" height="96">
+
 A data collection, transfer, routing and accountability platform: an
 operator authorizes a transfer on one appliance, an appliance with no network
 packages it and routes it through the cross-domain device, gateways upload it
