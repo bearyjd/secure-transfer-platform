@@ -4,7 +4,7 @@ import contextlib
 import json
 import os
 import pathlib
-import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -518,7 +518,7 @@ class OnTheDevice(unittest.TestCase):
         stand = types.SimpleNamespace(
             Demo=Bench, Transfer=demo.Transfer, ROUTES=demo.ROUTES, five_ws=demo.five_ws, require=demo.require,
             Failed=demo.Failed, first_line=lambda process, what: None, wait_for_file=lambda path: None,
-            clean_up=lambda name, root: cleaned.append(name) or __import__("shutil").rmtree(root) or [])
+            clean_up=lambda name, root: cleaned.append(name) or shutil.rmtree(root) or [])
         definition = types.SimpleNamespace(
             SIDES=appliance.SIDES, CLAPET_LIMIT=appliance.CLAPET_LIMIT, Refused=appliance.Refused, default_module_cache=lambda: "/unused",
             build=build or (lambda root, modules, demo: None),

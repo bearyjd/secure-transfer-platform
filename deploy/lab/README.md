@@ -16,6 +16,9 @@ Without `--limit` the appliance is made with the largest package limit clapet's
 policy takes, 64 MiB (D-08, provisional), because the workload goes past the
 appliance's own default.
 
+The machine the runner is on needs `python3` 3.11 or newer, `git` and, for a
+remote device, `ssh`.
+
 ## What the device needs
 
 `python3`, `tar`, `make`, rootless `podman`, and the Go modules and the pinned
