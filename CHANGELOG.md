@@ -36,7 +36,7 @@ How to read an entry:
 
 ### Project
 
-- A project icon, `docs/assets/`. T-270.
+- A project icon, `docs/assets/`. T-270, #133.
 
 ### SOURCE, CONTROL, gateway, receiver, promotion and transferctl
 

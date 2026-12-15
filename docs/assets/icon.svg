@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <title>Secure Transfer Platform</title>
   <rect width="256" height="256" rx="56" fill="#14213d"/>
-  <!-- two domains, kept apart -->
+  <!-- two domains -->
   <rect x="28" y="44" width="36" height="168" rx="12" fill="#4cc9f0"/>
   <rect x="192" y="44" width="36" height="168" rx="12" fill="#f4a261"/>
   <!-- the sealed package crossing between them -->
