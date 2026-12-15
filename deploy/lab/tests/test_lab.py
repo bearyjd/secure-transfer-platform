@@ -520,7 +520,7 @@ class OnTheDevice(unittest.TestCase):
             Failed=demo.Failed, first_line=lambda process, what: None, wait_for_file=lambda path: None,
             clean_up=lambda name, root: cleaned.append(name) or __import__("shutil").rmtree(root) or [])
         definition = types.SimpleNamespace(
-            SIDES=appliance.SIDES, Refused=appliance.Refused, default_module_cache=lambda: "/unused",
+            SIDES=appliance.SIDES, CLAPET_LIMIT=appliance.CLAPET_LIMIT, Refused=appliance.Refused, default_module_cache=lambda: "/unused",
             build=build or (lambda root, modules, demo: None),
             init=lambda root, name, limit: root)
         quiet = types.SimpleNamespace(temperature=lambda: 42.0)
@@ -557,7 +557,7 @@ class OnTheDevice(unittest.TestCase):
         for name in ("Demo", "Transfer", "ROUTES", "five_ws", "require", "Failed", "first_line", "wait_for_file",
                      "clean_up"):
             self.assertTrue(hasattr(demo, name), name)
-        for name in ("SIDES", "Refused", "default_module_cache", "build", "init", "DEFAULT_LIMIT"):
+        for name in ("SIDES", "Refused", "default_module_cache", "build", "init", "CLAPET_LIMIT"):
             self.assertTrue(hasattr(appliance, name), name)
         for name in ("start", "path", "control_status", "issue", "label", "associate", "send", "service",
                      "operator"):

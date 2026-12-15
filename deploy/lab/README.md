@@ -12,6 +12,10 @@ hosts.
         [--runs 3] [--sizes 4096,1048576,16777216] [--per-size 2] [--seed 1]
         [--limit bytes] [--timeout 3600] [--dev-deps] [--source <checkout>]
 
+Without `--limit` the appliance is made with the largest package limit clapet's
+policy takes, 64 MiB (D-08, provisional), because the workload goes past the
+appliance's own default.
+
 ## What the device needs
 
 `python3`, `tar`, `make`, rootless `podman`, and the Go modules and the pinned

@@ -244,7 +244,7 @@ def parser():
     p.add_argument("--sizes", type=lambda s: [positive(x) for x in s.split(",")], default=[4096, 1 << 20, 16 << 20])
     p.add_argument("--per-size", type=positive, default=2)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--limit", type=positive, help="the package limit; the appliance's default if not given")
+    p.add_argument("--limit", type=positive, help="the package limit; if not given, the most clapet's policy takes (64 MiB)")
     p.add_argument("--timeout", type=positive, default=3600, help="seconds for one run on the device")
     p.add_argument("--dev-deps", action="store_true",
                    help="run `make dev-deps` on the device first; it uses the device's network")
@@ -283,7 +283,7 @@ def main(argv=None, *, make_host=inventory.host, say=print):
                 results.append(record["status"])
                 delivered = sum(t["delivered"] for t in record["transfers"])
                 say(f"run {index + 1}: {record['status']}, delivered {delivered}/{len(record['transfers'])}, "
-                    f"workload {record['workload_seconds']}s, error {record['error']}; {path}")
+                    f"workload seconds {record['workload_seconds']}, error {record['error']}; {path}")
     except (Refused, inventory.Refused, hostlib.HostError, OSError) as exc:
         print(f"lab runner: {exc}", file=sys.stderr)
         return 2

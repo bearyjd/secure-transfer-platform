@@ -196,7 +196,7 @@ def parser():
     p.add_argument("--sizes", required=True, type=lambda s: [int(x) for x in s.split(",")])
     p.add_argument("--per-size", required=True, type=int)
     p.add_argument("--seed", required=True, type=int)
-    p.add_argument("--limit", type=int, help="the appliance's package limit; its own default if not given")
+    p.add_argument("--limit", type=int, help="the appliance's package limit; if not given, the most clapet's policy takes")
     p.add_argument("--deadline", required=True, type=int, help="seconds after which this run ends itself")
     p.add_argument("--gate-lock")
     return p
@@ -208,7 +208,8 @@ def main(argv=None):
     signal.alarm(args.deadline)
     definition, demo, probe = modules()
     if args.limit is None:
-        args.limit = definition.DEFAULT_LIMIT
+        # The workload goes past the appliance's own default.
+        args.limit = definition.CLAPET_LIMIT
     record = one_run(args, definition, demo, probe)
     signal.alarm(0)
     new = pathlib.Path(f"{args.result}.new")
