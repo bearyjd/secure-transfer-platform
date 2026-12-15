@@ -662,3 +662,12 @@ depends = []
 paths = ["LICENSE", "README.md", "clapet/README.md", "docs/DECISIONS.md", "docs/adr/0011-license-agpl.md"]
 acceptance = []
 done = "After a check that the dependencies are compatible, LICENSE holds the unmodified GNU AGPL-3.0 text, README.md and clapet/README.md say the licence is AGPL-3.0-or-later (the owner said on 2026-12-14 that D-25 covers clapet), and the D-25 row note and ADR 0011 say the file is present; the decision itself is not changed."
+
+[[task]]
+id = "T-270"
+title = "Add a project icon"
+role = "lead"
+depends = []
+paths = ["docs/assets/", "README.md", "CHANGELOG.md"]
+acceptance = []
+done = "docs/assets/ holds an original icon as SVG with a 512 pixel PNG of it, README.md shows the icon, and the change log records it. The icon draws no arrow or padlock, so it claims nothing about direction or accreditation."
