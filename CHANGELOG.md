@@ -34,6 +34,10 @@ How to read an entry:
 
 ## [Unreleased]
 
+### Project
+
+- A project icon, `docs/assets/`. T-270, #133.
+
 ### SOURCE, CONTROL, gateway, receiver, promotion and transferctl
 
 All six, and the opener below, are **built** in `cmd/` with their packages under `internal/`, and

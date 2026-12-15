@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Secure Transfer Platform</title>
+  <rect width="256" height="256" rx="56" fill="#14213d"/>
+  <!-- two domains -->
+  <rect x="28" y="44" width="36" height="168" rx="12" fill="#4cc9f0"/>
+  <rect x="192" y="44" width="36" height="168" rx="12" fill="#f4a261"/>
+  <!-- the sealed package crossing between them -->
+  <g stroke="#14213d" stroke-width="8" stroke-linejoin="round">
+    <rect x="80" y="84" width="96" height="88" rx="14" fill="#f8f9fa"/>
+  </g>
+  <path d="M80 104 L128 134 L176 104" fill="none" stroke="#14213d" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- the signed receipt -->
+  <circle cx="128" cy="172" r="34" fill="#2a9d8f" stroke="#14213d" stroke-width="10"/>
+  <path d="M113 172 L124 183 L144 161" fill="none" stroke="#f8f9fa" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
