@@ -1,0 +1,24 @@
+# The form of the lab runner's inventory. Keep the real file outside the
+# repository, beside its keys. The address below is a documentation address.
+
+[[device]]
+name = "this-machine"
+transport = "local"
+# Where runs are unpacked: absolute, or under the home directory.
+workdir = "stp-lab-runs"
+
+[[device]]
+name = "example-pi"
+transport = "ssh"
+address = "192.0.2.10"
+user = "stp"
+port = 22
+# Relative to the directory of the inventory. known_hosts holds the device's
+# host key, which a person has checked; the runner accepts no other.
+key = "keys/lab_ed25519"
+known_hosts = "keys/known_hosts"
+workdir = "stp-lab-runs"
+link = "eth"
+role = "a note: which roles the device is meant to run"
+ambient_note = "a note: room, cooling"
+console_note = "a note: how a person reaches the console"
