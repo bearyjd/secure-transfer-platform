@@ -203,10 +203,12 @@ valid signed receipt.
   real, #85.
 - Soak and fault-injection suite on loopback (`tests/soak/`). T-140, #70,
   PROVISIONAL. No scheduled soak has been run.
-- Known gaps: **AT-20 and AT-21 are unproven.** One run of `l4.sh` was made
-  from a commit that is not on `main`; its record is kept on the build host and
-  it is not L4 evidence. No run from a commit on `main` is recorded, and no
-  judged test of either id is on `main`. The record of a cloud run is not
+- Known gaps: **AT-20 and AT-21 are unproven.** A run of `l4.sh` from
+  `main` (`bbe30be`, 2026-12-15) found every probe as expected, destroyed what
+  it made and left the account as it was; an earlier run was from a commit not
+  on `main`. The records are kept on the build host, not in the repository, the
+  probes are provisional, and no judged test of either id is on `main`, so
+  neither run is L4 evidence. The record of a cloud run is not
   authenticated (threat row TM-38, #86). `deploy/digitalocean/README.md`
   records the bench run of 2026-12-01, which was not an L4 run, and still says
   that `l4.sh` has never run against a cloud.

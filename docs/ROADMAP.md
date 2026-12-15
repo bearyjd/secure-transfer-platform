@@ -32,10 +32,12 @@ None has a date. Each says what is true now.
    PROVISIONAL. Not finished or not shown: the CI half of T-204, the gate
    self-test fixtures of T-220, a recorded run of the composed playbooks on a
    Paseo daemon, any scheduled canary run. See "Not done" and "Not proven".
-4. **The cloud L4 test, AT-20 and AT-21.** Unproven. One run of `l4.sh` was
-   made from a commit that is not on `main`; its record is kept on the build
-   host, not in the repository, and it is not L4 evidence. No run from a commit
-   on `main` is recorded, and no judged test of either id is on `main`. The team
+4. **The cloud L4 test, AT-20 and AT-21.** Unproven. A run of `l4.sh`
+   from `main` (`bbe30be`, 2026-12-15) found every probe as expected, destroyed
+   what it made and left the account as it was. An earlier run was from a commit
+   not on `main`. The records are kept on the build host, not in the repository,
+   the probes are provisional and no judged test of either id is on `main`, so
+   neither run is L4 evidence. The team
    that the agents' token sees is shared and holds other servers: ask the owner
    before using it.
 5. **Multi-host and Raspberry Pi hardware.** The plan for roles on separate
@@ -82,7 +84,7 @@ not been shown:
 
 | Task | Missing or not shown |
 | --- | --- |
-| T-130 | Its done line, one command that builds, runs the L4 suite and leaves nothing behind, is not shown from a commit on `main` |
+| T-130 | Its done line, one command that builds, runs the L4 suite and leaves nothing behind, was shown once from `main` on 2026-12-15; the record is not in the repository |
 | T-156 | No record that a person has read the architecture and threat model text |
 | T-212, T-230 | The toy task ran in a test process with a fake daemon; no daemon run of the composed `task` is recorded |
 | T-220 | The gate self-test has no fixture for the coverage floor or the fuzz check |
@@ -237,7 +239,7 @@ updated; the heading of a file is not its status.
 - Moving a status in the register: only a person does. D-09, D-14 and the
   others still Provisional need confirming before real use.
 - Whether to install the nightly soak timer on a host (`tests/soak/schedule/`).
-- A cloud L4 run from a commit on `main`, judged by tests of AT-20 and AT-21.
+- A cloud L4 run judged by tests of AT-20 and AT-21.
   Drafts of those tests are on local branches on the build host only, reviewed
   by agents and not by a person; a person approves their choices and merges
   their plan. A run costs money.
@@ -251,8 +253,8 @@ updated; the heading of a file is not its status.
 ## Not proven
 
 - **AT-20 and AT-21 (L4).** `python3 tools/plan.py check` prints them as NOT
-  PROVEN on every run. The one run of `l4.sh` was made from a commit that is not
-  on `main` and is not L4 evidence. No judged test of either id is on `main`,
+  PROVEN on every run. The runs of `l4.sh` so far are not L4
+  evidence. No judged test of either id is on `main`,
   and the probes of `deploy/digitalocean/l4/suite.py` are provisional. Even a
   passing run would not be authenticated (TM-38).
 - **AT-23 and AT-24 (L6).** Physical reverse communication and alternative
