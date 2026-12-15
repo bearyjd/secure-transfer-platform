@@ -77,12 +77,13 @@ TASK_KIND = '          echo "kind=task" >> "$GITHUB_OUTPUT"\n'
 TASK_ID = '          echo "id=$id" >> "$GITHUB_OUTPUT"\n'
 GATE_IF = "      - name: Gate\n        if: steps.task.outputs.kind == 'task'\n"
 GATE_NAME = "      - name: Gate\n"
-GATE_RUN = '        run: scripts/gate.sh "${{ steps.task.outputs.id }}" "origin/${{ github.base_ref }}"\n'
+GATE_BASE = "${{ github.event.merge_group.base_sha || format('origin/{0}', github.event.pull_request.base.ref) }}"
+GATE_RUN = f'        run: scripts/gate.sh "${{{{ steps.task.outputs.id }}}}" "{GATE_BASE}"\n'
 # The Gate script split across two lines with no continuation: gate.sh runs
 # with the task id alone, then "origin/main" runs as a command.
 GATE_RUN_SPLIT = ('        run: |\n'
                   '          scripts/gate.sh "${{ steps.task.outputs.id }}"\n'
-                  '          "origin/${{ github.base_ref }}"\n')
+                  f'          "{GATE_BASE}"\n')
 REMOVE_PACKAGE_STEP = '''      - name: Tidy the workspace
         if: steps.task.outputs.kind == 'task'
         run: rm -rf internal/printer/selftestprint

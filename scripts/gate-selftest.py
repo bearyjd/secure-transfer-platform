@@ -913,13 +913,62 @@ def workflow_steps(text):
     return job, steps
 
 
-def expand(value, ctx):
-    def sub(m):
-        expr = m.group(1).strip()
-        if expr not in ctx:
-            raise CaseError(f"{WORKFLOW}: the self-test cannot evaluate ${{{{ {expr} }}}}")
+def split_top(expr, sep):
+    """expr split at sep where it is outside quotes and parentheses."""
+    parts, depth, quote, start, i = [], 0, None, 0, 0
+    while i < len(expr):
+        c = expr[i]
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif depth == 0 and expr.startswith(sep, i):
+            parts.append(expr[start:i])
+            start, i = i + len(sep), i + len(sep) - 1
+        i += 1
+    parts.append(expr[start:])
+    return parts
+
+
+def operand(expr, ctx):
+    """One operand of a workflow expression: a context name the self-test
+    knows, or format('text {0}', operand, ...). Anything else raises."""
+    expr = expr.strip()
+    if expr in ctx:
         return ctx[expr]
-    return re.sub(r"\$\{\{(.*?)\}\}", sub, value)
+    m = re.fullmatch(r"format\((.*)\)", expr)
+    if m:
+        args = split_top(m.group(1), ",")
+        fmt = re.fullmatch(r"\s*'([^']*)'\s*", args[0])
+        if fmt and len(args) > 1:
+            vals = [operand(a, ctx) for a in args[1:]]
+            text = fmt.group(1)
+            if re.sub(r"\{(\d+)\}", "", text).count("{") or re.sub(r"\{(\d+)\}", "", text).count("}"):
+                raise CaseError(f"{WORKFLOW}: the self-test cannot evaluate format({m.group(1)})")
+            used = [int(n) for n in re.findall(r"\{(\d+)\}", text)]
+            if any(n >= len(vals) for n in used):
+                raise CaseError(f"{WORKFLOW}: format({m.group(1)}) names an argument it was not given")
+            return re.sub(r"\{(\d+)\}", lambda k: vals[int(k.group(1))], text)
+    raise CaseError(f"{WORKFLOW}: the self-test cannot evaluate ${{{{ {expr} }}}}")
+
+
+def expression(expr, ctx):
+    """A ${{ }} expression: operands joined by ||, which gives the first one
+    that is not empty (the last if none is), as GitHub does."""
+    value = ""
+    for part in split_top(expr, "||"):
+        value = operand(part, ctx)
+        if value:
+            return value
+    return value
+
+
+def expand(value, ctx):
+    return re.sub(r"\$\{\{(.*?)\}\}", lambda m: expression(m.group(1), ctx), value)
 
 
 def condition(where, cond, ctx):
@@ -1335,7 +1384,13 @@ def base_checker_verdict(ran, steps, cwd, env, base, counterfactual):
 
 
 def event_context(case):
-    return {"github.event.pull_request.title": case["title"], "github.base_ref": "main"}
+    # A pull request into main. The merge_group part of the event is empty
+    # for it, as on GitHub, so the workflow's `||` falls through to the pull
+    # request's own values.
+    return {"github.event.pull_request.title": case["title"], "github.base_ref": "main",
+            "github.event.pull_request.base.ref": "main",
+            "github.event.merge_group.head_commit.message": "",
+            "github.event.merge_group.base_sha": ""}
 
 
 def workflow_text(path):
