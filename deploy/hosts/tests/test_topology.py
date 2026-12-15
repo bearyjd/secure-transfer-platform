@@ -213,14 +213,39 @@ class RefusedTest(unittest.TestCase):
             with self.subTest(index=index, because=because):
                 self.changed(change, because)
 
-    def test_drops_on_one_host_may_share_an_address_and_not_a_port(self):
+    def test_a_drop_shares_its_host_with_no_other_role(self):
+        for drop, others in (("LOW-DROP", ("CONTROL", "HIGH-DROP")),
+                             ("HIGH-DROP", ("CONTROL", "LOW-DROP"))):
+            for other in others:
+                with self.subTest(drop=drop, other=other):
+                    value = example()
+                    for host in value["hosts"]:
+                        if other in host["roles"]:
+                            host["roles"].remove(other)
+                    host = next(h for h in value["hosts"] if drop in h["roles"])
+                    host["roles"].append(other)
+                    value["hosts"] = [h for h in value["hosts"] if h["roles"]]
+                    self.refused(encode(value), "holds a drop and another role")
+
+    def test_control_on_the_low_drop_host_is_refused(self):
+        value = example()
+        value["hosts"][0]["roles"].remove("CONTROL")
+        value["hosts"][2]["roles"].append("CONTROL")
+        self.refused(encode(value), "holds a drop and another role")
+
+    def test_both_drops_on_one_host_are_refused(self):
         value = example()
         value["hosts"][1]["roles"] = ["HIGH-DROP", "LOW-DROP"]
         del value["hosts"][2]
         value["drops"]["LOW-DROP"]["listen"] = {"address": "192.0.2.10", "port": 8444}
+        self.refused(encode(value), "holds a drop and another role")
+
+    def test_one_host_with_drops_holds_every_role(self):
+        value = example()
+        value["hosts"] = [{"name": "only", "roles": [r for h in value["hosts"] for r in h["roles"]],
+                           "clock_source": value["hosts"][0]["clock_source"]}]
+        value["drops"]["LOW-DROP"]["listen"] = {"address": "192.0.2.10", "port": 8444}
         topology.parse(encode(value))
-        value["drops"]["LOW-DROP"]["listen"]["port"] = 8443
-        self.refused(encode(value), "one listen address and port")
 
 
 class SchemaTest(unittest.TestCase):

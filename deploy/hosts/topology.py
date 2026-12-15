@@ -245,6 +245,10 @@ def _check_rules(value, schema):
             raise Refused(f"{role}'s peer host ends in a number and is no IPv4 address")
         if peer == DROP_NAMES[other]:
             raise Refused(f"{role}'s peer host is the name of {other}")
+    if len(value["hosts"]) > 1:
+        for host in value["hosts"]:
+            if set(host["roles"]) & set(DROP_ROLES) and len(host["roles"]) > 1:
+                raise Refused(f"host {host['name']} holds a drop and another role")
     high, low = (drops[role] for role in DROP_ROLES)
     if high["listen"]["address"] == low["listen"]["address"]:
         if high["listen"]["port"] == low["listen"]["port"]:
