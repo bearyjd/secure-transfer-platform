@@ -1,7 +1,8 @@
 # ADR 0011: AGPL-3.0-or-later
 
 - Register: D-25. Status in the register: **Decided**
-  (owner, 2026-12-03). The repository is public; no LICENSE file exists yet.
+  (owner, 2026-12-03). The repository is public. The LICENSE file was added under
+  T-269; on 2026-12-14 the owner said that the decision covers `clapet/` too.
 
 ## Context
 
