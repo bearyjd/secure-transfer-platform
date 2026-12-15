@@ -59,7 +59,7 @@ UTC). Lines are only appended. `status` is one of:
 
 | status | meaning |
 | --- | --- |
-| `passed` | every transfer asked for was delivered, no error, nothing left behind |
+| `passed` | every transfer asked for is reported delivered by the device, with no error and nothing left behind. The device reports RECONCILED from CONTROL's own status on it; this runner does not see a receipt, and checks only the shape of the result, the run, the commit, the workload and the limit it asked for |
 | `failed` | the run did not do that, or its result cannot be believed |
 | `refused` | nothing was sent or started |
 | `lost-contact` | ssh failed or a command did not end in time; nothing is known about the run, and it is never counted as passed |

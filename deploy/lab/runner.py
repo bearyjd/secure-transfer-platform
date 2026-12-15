@@ -99,7 +99,10 @@ def check_result(data, run_id, commit, args):
         ok = (
             r["run_id"] == run_id and r["commit"] == commit
             and [asked["sizes"], asked["per_size"], asked["seed"]] == [args.sizes, args.per_size, args.seed]
-            and type(asked["limit"]) is int
+            and type(asked["limit"]) is int and asked["limit"] > 0
+            # With --limit the device must say it used that one. Without it the
+            # device chose (clapet's own most), which this side does not know.
+            and (args.limit is None or asked["limit"] == args.limit)
             and isinstance(r["overhead"], list) and all(map(number, r["overhead"]))
             and numbers(r["batch"])
             and isinstance(r["answers"], dict) and all(map(numbers, r["answers"].values()))

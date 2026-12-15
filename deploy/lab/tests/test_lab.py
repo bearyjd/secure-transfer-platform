@@ -188,6 +188,21 @@ class Records(unittest.TestCase):
                 self.assertNotIn("rm", host.calls)
                 self.assertTrue(record["remote_dir"].startswith("lab-runs/run-"))
 
+    def test_the_limit_the_device_reports_is_the_one_asked_for(self):
+        # The fake device reports 99. Asked for 99, it passes; asked for another,
+        # or told by the device a limit that is no positive integer, it does not.
+        for more, limit, status in (
+                (("--limit", "99"), 99, "passed"), (("--limit", "100"), 99, "failed"),
+                (("--limit", "99"), 100, "failed"), (("--limit", "99"), True, "failed"),
+                (("--limit", "99"), "99", "failed"), ((), 99, "passed"), ((), 1, "passed"),
+                ((), 0, "failed"), ((), -5, "failed"), ((), None, "failed"), ((), 99.0, "failed")):
+            with self.subTest(more=more, limit=limit):
+                def answer(run_id, limit=limit):
+                    value = result(run_id)
+                    value["workload"]["limit"] = limit
+                    return value
+                self.assertEqual(one(FakeHost(answer=answer), arguments(*more))["status"], status)
+
     def test_the_device_does_not_name_itself_or_judge_itself(self):
         record = one(FakeHost(answer=lambda i: result(i, device="other", status="passed", error="broke")))
         self.assertEqual((record["device"], record["status"]), ("dev-one", "failed"))
