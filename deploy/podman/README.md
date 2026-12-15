@@ -17,6 +17,9 @@ pass options of podman's own (`--userns=keep-id`, `--replace`,
 `--read-only-tmpfs`, `--http-proxy`, an address given with `--network`, and
 `--volume` and `--ignorefile` for the build).
 
+One command also takes a topology file, so that a host runs some of the roles
+and not the others: [Roles on more than one host](#roles-on-more-than-one-host).
+
 How the keys and configuration files reach each container, who can read them,
 and what a release in containers still lacks (rotation among it) is in
 [KEYS-AND-CONFIG.md](KEYS-AND-CONFIG.md). It is a design note and decides
@@ -137,7 +140,9 @@ drops' state are under one account, which is all that separates them.
 
 `appliance.py` is the one definition; `tests/` holds it to this table. Paths are
 under `$ROOT`. All run with a read-only root file system, no capabilities, no
-new privileges, no published port, and as one unprivileged user.
+new privileges, no published port, and as one unprivileged user. This is one
+host with every role; what differs on a host of a topology is under
+[Roles on more than one host](#roles-on-more-than-one-host).
 
 | Container | Network | Directories (`ro`: read only) |
 | --- | --- | --- |
@@ -277,6 +282,95 @@ nothing reads the archive as evidence. What this does not do:
 
 `high` and `low` are two podman `--internal` networks without name resolution.
 A gateway and its spool share one mount because it moves packages by renaming.
+
+## Roles on more than one host
+
+**PROVISIONAL, and synthetic data only.** The contract is
+[docs/MULTIHOST.md](../../docs/MULTIHOST.md); choices made here that nobody has
+confirmed are in [docs/requests/T-263.md](../../docs/requests/T-263.md). It has
+been run with three roots on one machine, with each client connecting to the
+drop container's own address. It has not been run on two machines, and no program
+of this repository has connected to a drop through the drop's published port.
+
+A topology file says which host runs which role. One that gives no `drops` is
+one host with every role, and nothing above changes:
+
+```sh
+$A init --root $ROOT --topology schemas/topology/single-host.json --host local
+```
+
+With `drops`, keys are made once, on a machine a person chooses, and each host
+is given its own part of them. `deploy/hosts/examples/three-hosts.json` is an
+example with documentation addresses; a real file holds the addresses of the
+machines. On the provisioning machine, from the repository's root:
+
+```sh
+T=topology.json                        # the file of this deployment
+$A build --root $HOME/stp-provision
+go run ./deploy/hosts/certs make --topology $T --out $HOME/stp-bundles
+$A provision --root $HOME/stp-provision --topology $T --bundles $HOME/stp-bundles
+```
+
+`certs make` makes the certificates and one bundle for each host, and prints
+the SHA-256 of each bundle's `pins.json`. It is a Go program: where the machine
+has no Go, build it in the image the Containerfile pins. `provision` adds to
+each bundle the appliance records, signing seeds and release policy of that
+host's directories, and removes the directory that held all of them.
+`--max-package-size` is given to `provision`, not to `init`.
+
+A person carries each bundle to its host, by removable media or over a session
+the person has already authenticated. No program here sends or fetches it. On
+that host:
+
+```sh
+$A build --root $ROOT
+$A init  --root $ROOT --topology $T --host high-drop-example --bundle <the bundle>
+```
+
+`init` refuses, and leaves nothing behind, unless the bundle was made from this
+topology file, holds the directories of this host and in each its own files and
+no other, and every pin matches `pins.json`. It makes no key and no
+certificate. It prints the SHA-256 of `pins.json`: **compare it with what the
+provisioning machine printed, over another path than the bundle took**. No
+program can tell that this was done. Then remove the carried copy and the one
+on the provisioning machine (removed, not wiped).
+
+`run`, `control`, `source` and `export` are then as above. A service or command
+of a role that is not this host's is refused, and so is every role whose pins
+do not match, or a changed `topology.json` or `pins.json`. A changed
+certificate, name or address means new bundles for every host.
+
+What differs from one host with every role:
+
+- The networks are podman networks named `<name>-<host>-<side>`, one for each
+  drop side the host serves or connects to. A network is **routed**, not
+  `--internal`, only where a client of a drop is on it: a gateway, promotion or
+  CONTROL's sync. A network that holds a drop alone stays `--internal`, and the
+  drop's port is published on it. So the transfer host has two routed networks,
+  HIGH-DROP's host none, and LOW-DROP's host one (`high`, for promotion).
+  **A container of a gateway, of promotion or of CONTROL's sync can reach
+  whatever its host can reach**, not one drop only: the LOW gateway's container
+  can reach HIGH-DROP's address and port at the level of the network. What
+  stops it is its program (one URL), its keys (no HIGH key) and HIGH-DROP, which
+  pins no certificate of it. A drop's container on an internal network reaches
+  nothing outside its host. This is PROVISIONAL (docs/requests/T-263.md).
+- A drop publishes one port, on the topology's `listen` address. **Whoever can
+  reach that address can reach the port**; what it answers is still decided by
+  pinned mutual TLS (docs/ACCEPTANCE.md section 5). No program here sets up a
+  firewall.
+- No container that has no network on one host is given one.
+- A client connects to the drop's `peer` host and port. A client whose drop is
+  on the same host would have to reach that host's own address from a rootless
+  container, which has not been tried and may not work; the transfer then stays
+  pending.
+- No recipient key is kept, so `open` is refused and nothing collected can be
+  decrypted.
+- The units of [../systemd](../systemd/README.md) start every service of one
+  host, so `render-systemd` refuses here.
+
+A transfer is delivered only where a valid signed receipt shows it: `control
+status` on CONTROL's host, after `control import`. Carrying an authorization
+from CONTROL's host to SOURCE's is a person's part, as on one host.
 
 ## Limits
 
