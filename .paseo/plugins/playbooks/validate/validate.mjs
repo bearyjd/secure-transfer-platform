@@ -38,7 +38,7 @@ require("esbuild").buildSync({
 const { loadPlaybooks } = require(bundle);
 
 // includeGlobal: later versions of the plugin also load the daemon's own
-// playbook library unless told not to; the pinned one has no such option.
+// playbook library unless told not to; earlier ones had no such option.
 const options = { includeGlobal: false };
 let loaded = await loadPlaybooks(repository, options);
 // A profile is off until a project turns it on; here every one is judged.
@@ -66,8 +66,8 @@ for (const entry of loaded.entries) {
   if (!entry.playbook && entry.errors.length === 0) errors.push(`${entry.file}: not a valid playbook`);
 }
 for (const profile of loaded.profiles) errors.push(...profile.errors.map((e) => `profile ${profile.id}: ${e}`));
-// The project's manager of playbooks, `sidekick` in the pinned version and
-// `project_manager` in later ones. A loader that reports on neither is one this
+// The project's manager of playbooks, `project_manager` in the pinned version
+// and `sidekick` in earlier ones. A loader that reports on neither is one this
 // script does not know, and nothing is then called valid.
 const manager = loaded.project_manager ?? loaded.sidekick;
 if (!manager) errors.push("the loader reports on neither project_manager nor sidekick: validate.mjs does not know this version of the plugin");
