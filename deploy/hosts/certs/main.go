@@ -116,7 +116,7 @@ func command(ctx context.Context, args []string, runProgram runner, stdout, stde
 	if args[0] == "make" {
 		return makeBundles(ctx, o, runProgram, p, data, stdout)
 	}
-	return checkBundle(o, p, stdout)
+	return checkBundle(ctx, runProgram, o, p, stdout)
 }
 
 // readFile reads a regular file of at most maxFileBytes.

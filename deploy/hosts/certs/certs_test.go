@@ -239,6 +239,10 @@ func TestLowNeverOnAHighRoute(t *testing.T) {
 	}
 }
 
+// TestWrongNameAndWrongPinAreRefused shows what `certs check` refuses. It opens
+// no connection: no handshake is refused here, and no file is compared with
+// another by a TLS library. It shows that a bundle is refused at load or by
+// pins.json when it holds the other drop's files.
 func TestWrongNameAndWrongPinAreRefused(t *testing.T) {
 	out := built(t, singleHost, addresses...)
 	config := filepath.Join(out, "local/config")
@@ -411,5 +415,37 @@ func TestLayoutsAreTheAppliances(t *testing.T) {
 		if _, ok := config[directory]; !ok {
 			t.Errorf("%s is no directory of the appliance", directory)
 		}
+	}
+}
+
+// A HIGH client whose drop.pem is the LOW drop's certificate is refused even
+// when pins.json is made again to list it: the pin is the drop's own, and a
+// pins.json that agrees with the files shows nothing about which drop it is.
+func TestHighClientPinnedToLowDropIsRefused(t *testing.T) {
+	out := built(t, singleHost, addresses...)
+	bundle := filepath.Join(out, "local")
+	write(t, filepath.Join(bundle, "config/gateway-high/drop.pem"),
+		read(t, filepath.Join(bundle, "config/gateway-low/drop.pem")))
+	var list pinList
+	if err := json.Unmarshal(read(t, filepath.Join(bundle, "pins.json")), &list); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range list.Pins {
+		if p.Directory == "gateway-high" && p.File == "drop.pem" {
+			digest, err := digestOf(read(t, filepath.Join(bundle, "config/gateway-low/drop.pem")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			list.Pins[i].SHA256 = digest
+		}
+	}
+	data, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(bundle, "pins.json"), append(data, '\n'))
+	status, output := check(t, singleHost, out, "local")
+	if status != 2 || !strings.Contains(output, "does not name the drop") {
+		t.Errorf("a HIGH client pinned to the LOW drop: status %d, %s", status, output)
 	}
 }

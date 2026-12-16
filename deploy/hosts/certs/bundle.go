@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -90,6 +92,39 @@ func load(l layout, files map[string][]byte) error {
 	return nil
 }
 
+// namesItsDrop refuses a client directory whose pinned drop certificate does
+// not name the drop its route leads to, or names the other one too. mtls judges
+// that at a connection only, so a HIGH client directory holding the LOW drop's
+// certificate, with pins.json made again to list it, would pass without this.
+// The names are read by openssl, as make has it check the certificates.
+func namesItsDrop(ctx context.Context, runProgram runner, directory string, drop mtls.DropName, certificate []byte) error {
+	out, err := runProgram(ctx, certificate, "openssl", "x509", "-noout", "-ext", "subjectAltName")
+	if err != nil {
+		return fmt.Errorf("%s/drop.pem: %w", directory, err)
+	}
+	other := mtls.LowDropName
+	if drop == mtls.LowDropName {
+		other = mtls.HighDropName
+	}
+	named := false
+	_, list, _ := strings.Cut(string(out), "\n")
+	for _, entry := range strings.Split(list, ",") {
+		name, ok := strings.CutPrefix(strings.TrimSpace(entry), "DNS:")
+		if !ok {
+			continue
+		}
+		if strings.Contains(strings.ToLower(name), "*") ||
+			strings.EqualFold(strings.TrimSuffix(name, "."), string(other)) {
+			return fmt.Errorf("%s/drop.pem does not name the drop %s alone", directory, drop)
+		}
+		named = named || name == string(drop)
+	}
+	if !named {
+		return fmt.Errorf("%s/drop.pem does not name the drop %s", directory, drop)
+	}
+	return nil
+}
+
 type pin struct {
 	Directory string `json:"directory"`
 	File      string `json:"file"`
@@ -154,7 +189,7 @@ func pinsOf(host, topologyDigest string, directories []string,
 // checkBundle refuses a bundle unless its pins.json is, byte for byte, the list
 // of this host's pins under this topology, its directories load, and it holds no
 // directory and no certificate or key that is not this host's.
-func checkBundle(o options, p plan, stdout io.Writer) error {
+func checkBundle(ctx context.Context, runProgram runner, o options, p plan, stdout io.Writer) error {
 	var directories []string
 	found := false
 	for _, host := range p.Hosts {
@@ -178,7 +213,7 @@ func checkBundle(o options, p plan, stdout io.Writer) error {
 			return err
 		}
 	}
-	expected, _, err := pinsOf(o.host, p.Digest, directories, func(directory string, f file) ([]byte, error) {
+	expected, held, err := pinsOf(o.host, p.Digest, directories, func(directory string, f file) ([]byte, error) {
 		return readFile(filepath.Join(config, directory, f.name))
 	})
 	if err != nil {
@@ -191,6 +226,13 @@ func checkBundle(o options, p plan, stdout io.Writer) error {
 	if string(listed) != string(expected) {
 		return errors.New("pins.json is not the list of this host's pins under this topology: " +
 			"a pin is missing, unlisted or changed, or the list is of another host or file")
+	}
+	for _, directory := range slices.Sorted(maps.Keys(held)) {
+		if l := layouts[directory]; !l.server {
+			if err := namesItsDrop(ctx, runProgram, directory, l.drop, held[directory]["drop.pem"]); err != nil {
+				return err
+			}
+		}
 	}
 	return report(stdout, o.host, listed)
 }
