@@ -4,8 +4,8 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` through #135, and go stale at the next
-merge; recompute them rather than trust them.
+given with it. The figures are for `origin/main` through #135, and go stale at
+the next merge; recompute them rather than trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
 is not delivered until a valid signed receipt says so.
@@ -168,7 +168,8 @@ agent, and decides nothing.
 
 - Questions on the decision register: `D-19.md` (the owner's choices of
   2026-12-11 and 2026-12-12, and a request of 2026-12-14 on naming the
-  recipient key in the label, where the agent recommends no change), `D-39.md`, `D-40.md`, `F1.md` (answered
+  recipient key in the label, where the agent recommends no change),
+  `D-39.md`, `D-40.md`, `F1.md` (answered
   as D-33, option C; the signed receipt counts, option D, are not decided).
 - Contract choices: `T-002.md`, `T-003.md`, `T-004.md`, `T-005.md`, `T-006.md`,
   `T-012.md`, `T-150.md`, `T-252.md`.

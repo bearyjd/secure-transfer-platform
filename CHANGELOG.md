@@ -322,7 +322,8 @@ valid signed receipt.
   remote test runner (#123). T-260 to T-268 are **not done**: only their plan
   is on `main`, though `plan.py done` lists T-260. T-221 made to depend on
   T-220 as well, and T-269 added for the LICENSE file (#127, whose commit on
-  `main`, `b72fb44`, carries no number); T-270 added for the project icon (#132).
+  `main`, `b72fb44`, carries no number); T-270 added for the project icon
+  (#132).
 - Known gaps: **the current composed playbooks have no recorded run on a Paseo
   daemon.** An earlier, single-file `task` playbook ran once on one (T-003,
   2026-11-27; its run record is kept on the build host, not in the repository).
@@ -351,10 +352,10 @@ valid signed receipt.
   diode and no switch before the evaluation D-01 calls for. D-05: assign no
   network interfaces yet. D-19: hybrid post-quantum age recipients
   (ML-KEM-768 with X25519) are the chosen direction; nothing uses them yet and
-  X25519 is what runs. The register row has the record; `docs/requests/D-19.md` holds the owner's answers of 2026-12-11 and
-2026-12-12 and a request of 2026-12-14 (#135) on naming the recipient key in
-the label, on which nothing is decided. None is
-  confirmed by a person.
+  X25519 is what runs. The register row has the record;
+  `docs/requests/D-19.md` holds the owner's answers of 2026-12-11 and
+  2026-12-12 and a request of 2026-12-14 (#135) on naming the recipient key in
+  the label, on which nothing is decided. None is confirmed by a person.
 - **D-39 and D-40 are PROVISIONAL answers**, recorded on 2026-12-05 and
   merged in #90 and #91. D-39: the judged tests are to fail a run whose
   standard output or error holds a key the program was given, a content, a
