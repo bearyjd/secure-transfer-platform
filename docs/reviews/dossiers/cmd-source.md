@@ -1,7 +1,7 @@
 # Review dossier: cmd/source (with cmd/source/internal/journal)
 
 **This is NOT a review.** It is a map of facts, with file:line, to help a human
-cryptographic reviewer. It claims nothing is secure, and finds no faults. Every
+cryptographic reviewer. It claims nothing is secure, and records no judgement of faults. Every
 line number is at origin/main commit 9c57a4e0a89a76e191ebc2e338a25860a419e478.
 Paths are relative to the repository root. `cmd/source/*.go` is shortened to
 `src/*.go` below, and `cmd/source/internal/journal/journal.go` to `jrnl`.

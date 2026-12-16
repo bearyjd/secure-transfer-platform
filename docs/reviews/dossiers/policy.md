@@ -27,7 +27,7 @@
 - `number` (194-207): `ParseUint` plus re-format and compare to the original text, to refuse sign, fraction, exponent and leading zero; range check.
 - `fromValue` (209-241): `policy_version` must be 1 (214); `purpose` compared to `"synthetic-test"` with `!=` on `any` (217); `routes` may hold only `HIGH` and `LOW`, each optional (220).
 - `rule` (243-270): `max_validity_seconds` 1..`wire.MaxTime` (256; `MaxTime` = 253402300799 at wire/record.go:14); `max_attempts` 1..16 (259); `promotable` required for LOW only and a bool (245-247, 262-268); HIGH may not have it (extra member refused by `members`, 248).
-- `issuers` (273-290): 1..64 entries, each a string passing `wire.ValidApplianceID` (`^[a-z][a-z0-9-]{0,31}$`, wire/record.go:127,131), no duplicates (284; O(n^2) at n <= 64).
+- `issuers` (273-290): 1..64 entries, each a string passing `wire.ValidApplianceID` (`^[a-z][a-z0-9-]{0,31}$`, wire/record.go:126,131), no duplicates (284; O(n^2) at n <= 64).
 - **Untrusted-ish input to `Release`:** the `authorization.Authorization` value (policy.go:316). `Route`, `Issuer`, `IssuedAt`, `ExpiresAt` are used. `Release` does not itself check that `Route` is valid or that `Issuer` is well formed; a non-route has no entry (policy.go:294-304) and an unlisted issuer is refused (321).
 - Time arithmetic: `a.ExpiresAt <= a.IssuedAt || a.ExpiresAt-a.IssuedAt > MaxValiditySeconds` (326). Both are `uint64`; because of the `||`, the subtraction is evaluated only when `ExpiresAt > IssuedAt`.
 

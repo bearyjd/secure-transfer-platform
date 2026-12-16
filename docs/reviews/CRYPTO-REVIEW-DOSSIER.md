@@ -2,7 +2,7 @@
 
 This is preparation for a person's cryptographic review, not a review. Nothing here approves a design, and no person has reviewed this code. Each linked dossier is a map of facts with file:line, prepared to help a human reviewer; none of them claims the code is correct or secure. Synthetic data only. Open and provisional decisions stay in `docs/DECISIONS.md`; this index decides nothing.
 
-Each dossier names the commit it was prepared against. Check it against current main before relying on a line number.
+Each dossier names the commit it was prepared against; the line numbers of every dossier in this set are those of origin/main at 9c57a4e. Check it against current main before relying on a line number.
 
 ## Cryptographic primitives and wrappers
 
@@ -48,7 +48,7 @@ Each dossier names the commit it was prepared against. Check it against current 
 
 ## Tools, vectors and tests
 
-- [tools/refdecode.py, tools/test_refdecode.py, tools/rulecheck (crypto import rule)](dossiers/tools-refdecode.md)
+- [tools/refdecode.py and tools/test_refdecode.py, with the rule 7 import lint they are read against](dossiers/tools-refdecode.md)
 - [tools/rulecheck](dossiers/tools-rulecheck.md)
 - [tests/fixtures/vectors](dossiers/fixtures-vectors.md)
 - [tests/acceptance (cryptographic surface)](dossiers/acceptance-crypto.md)

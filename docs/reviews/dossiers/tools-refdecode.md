@@ -23,7 +23,7 @@ Basis: origin/main at 9c57a4e0a89a76e191ebc2e338a25860a419e478. All paths relati
 - `go run ./tools/rulecheck lint` is run from Makefile:360. Its rule "crypto-outside-internal-crypto" (AGENTS.md rule 7) reports an import of a cryptography package in any Go file outside internal/crypto/ (lint.go:140-165; documented main.go:30-39).
 - Import classes: isCryptoImport (lint.go:56-68) lists "crypto", "golang.org/x/crypto", filippo.io/{age,bigmod,edwards25519,hpke,keygen,mlkem768,nistec}, github.com/cloudflare/circl, github.com/ProtonMail/go-crypto, each matched as the path or a subpath.
 - Exception under tests/acceptance/: standard-library crypto and exactly `filippo.io/age` (not subpackages) (lint.go:70-81, :144-155; reason in a comment at :77-79: plugin runs other programs; request docs/requests/T-040.md, T-012.md named in main.go:34-38).
-- Files read: every .go file under the root except directories starting with "." or "_" and "testdata", "vendor" (skipDir lint.go:45-48; sourceFindings :95-135, ImportsOnly parse), plus files of packages `go list` reports that the walk did not read (importedFindings :205-243).
+- Files read: every .go file under the root except directories starting with "." or "_" and "testdata", "vendor" (skipDir lint.go:49-52; sourceFindings :95-135, ImportsOnly parse), plus files of packages `go list` reports that the walk did not read (importedFindings :205-243).
 - The other rules in the package (test-skip, test-retry, test-network, "judged" comparison of acceptance tests with a base) are not crypto rules; they are outside this dossier except where noted in section 5.
 
 ## 2. Where it handles keys, nonces, signatures or untrusted input
@@ -69,7 +69,7 @@ Basis: origin/main at 9c57a4e0a89a76e191ebc2e338a25860a419e478. All paths relati
 8. A ToolError (tool could not be run) is never turned into a rejection or an acceptance (:287-310; main catches it and returns 1, :994-996; no other `except ToolError` exists in refdecode.py).
 9. Python's `re.fullmatch` and `str` semantics are what define identifier and text fields (:339-352, :358-364).
 10. Paths: the decoder calls openssl by absolute path and removes PATH (env contains only OPENSSL_CONF) (:30, :301); the test asserts PATH is not searched (test_refdecode.py `test_path_is_not_searched`, :1416).
-11. rulecheck: an import path in the Go source text is the only thing the rule looks at; a library not in the isCryptoImport list is not reported (lint.go:56-68). main.go:76 states "an unlisted library, cgo, go:linkname" as ways out the *judged* check does not catch (listed under crypto), i.e. the authors know they exist.
+11. rulecheck: an import path in the Go source text is the only thing the rule looks at; a library not in the isCryptoImport list is not reported (lint.go:56-68). main.go:76-77 lists "an unlisted library, cgo, go:linkname" under `crypto:` in the list of things the rulecheck checks are known not to see (introduced at main.go:50-52), i.e. the authors know they exist. It is not the bullet for the judged check, which is main.go:78.
 
 ## 4. What the tests and fuzz tests cover, and what they do not
 
@@ -97,7 +97,7 @@ Basis: origin/main at 9c57a4e0a89a76e191ebc2e338a25860a419e478. All paths relati
 ### tools/rulecheck tests
 - lint_test.go and rules_test.go exercise the crypto rule: internal/crypto allowed (lint_test.go:88-89), testdata/_hidden/.dot directories skipped (:90-93), reported imports (:101, :142-151), acceptance exceptions and which age subpackages remain refused (:158-250), build-tagged files still read (:284-287), library list (rules_test.go:781-794).
 - The only Go fuzz target in the package is FuzzJudged (judged_test.go:161), which is for the judged check, not for the import rule or for `cryptoImports`.
-- Not covered by the rule or tests (by reading): a crypto library not in the list at lint.go:56-68; cgo or go:linkname use of crypto (acknowledged in main.go:76); non-Go files and Python (the Python decoder's use of hashlib and openssl is outside the rule, and rule 7's exception for it is an owner answer in docs/requests/T-222.md); files under vendor/ (the walk skips vendor/, lint.go:45-48; importedFindings only considers packages of the main module, `checked` lint.go:263-268, so vendored packages were not seen to be read by either).
+- Not covered by the rule or tests (by reading): a crypto library not in the list at lint.go:56-68; cgo or go:linkname use of crypto (acknowledged in main.go:76-77); non-Go files and Python (the Python decoder's use of hashlib and openssl is outside the rule, and rule 7's exception for it is an owner answer in docs/requests/T-222.md); files under vendor/ (the walk skips vendor/, lint.go:49-52; importedFindings only considers packages of the main module, `checked` lint.go:263-268, so vendored packages were not seen to be read by either).
 
 ## 5. Provisional and open decisions it rests on (docs/DECISIONS.md)
 
@@ -122,6 +122,6 @@ Basis: origin/main at 9c57a4e0a89a76e191ebc2e338a25860a419e478. All paths relati
 8. subprocess use: openssl reads key, message and signature from files in a TemporaryDirectory (:292-297); any concern about temp-file races, 60 s timeout turning a hang into ToolError (:302-310), or the empty environment hiding needed configuration? Is the exact stdout match robust to localisation or version changes?
 9. Is the Python decoder's exception to AGENTS.md rule 7 (T-222 answer of 2026-12-01) appropriately narrow? Test and decoder both shell out to openssl (test_refdecode.py:622-625).
 10. Tests: are the single-bit flips plus 300 random mutations per type (:1577-1602) an adequate substitute for coverage-guided fuzzing here, and should a Python fuzz test exist for `decode`, `parse_diag`, and `load_trust`? What would the reviewer add for Ed25519 malleability vectors?
-11. Rule 7 lint: is a fixed list of library paths (lint.go:56-68) acceptable, given unlisted libraries, cgo and go:linkname are known ways around it (main.go:76)? Is skipping vendor/testdata/dot and underscore directories (lint.go:45-48) acceptable given importedFindings re-checks packages `go list` reports (:205-243)?
+11. Rule 7 lint: is a fixed list of library paths (lint.go:56-68) acceptable, given unlisted libraries, cgo and go:linkname are known ways around it (main.go:76-77)? Is skipping vendor/testdata/dot and underscore directories (lint.go:49-52) acceptable given importedFindings re-checks packages `go list` reports (:205-243)?
 12. The acceptance exception allows `filippo.io/age` but not subpackages (lint.go:77-81), citing plugin; does the reviewer agree age itself is acceptable to decrypt test packages, and note D-19's direction toward ML-KEM-768 hybrid recipients would change what test code needs?
 13. Provisional readings in T-222 section 2: which reading of PROTOCOL.md should be the contract, so the decoder, generate.py and the Go code agree (non-integer map keys; ENVELOPE versus TOO_LARGE)?

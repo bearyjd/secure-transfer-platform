@@ -61,6 +61,6 @@ Tests: lint_test.go, rules_test.go, retry_test.go, judged_test.go (91 Test/Fuzz 
 3. cgo (`import "C"` calling OpenSSL) and `//go:linkname` are acknowledged blind spots (main.go doc). Is that acceptable for this system?
 4. The `filippo.io/age` allowance under tests/acceptance/ (lint.go:80-82): is exempting the whole directory by prefix right, given helpers there are not tracked when imported elsewhere? Who may edit tests/acceptance/ (protected path rules)?
 5. `go list -export` builds the checked tree (lint.go:282). Is running a build of untrusted source in the gate environment acceptable, and does it have network (D-31)?
-6. Only FuzzJudged exists and it asserts nothing about results (judged_test.go:170). Should the import scanner have a fuzz test?
+6. Only FuzzJudged exists and it asserts nothing about results (judged_test.go:173). Should the import scanner have a fuzz test?
 7. The `internal/crypto/` exemption is a path prefix (lint.go:141). Could a directory named so inside another module path, or generated files, evade or abuse it? (Tests cover only the acceptance lookalikes.)
 8. Does anything depend on D-19 changing the allowed set (e.g. mlkem or hpke packages, listed at lint.go:59-60, being needed by the planned hybrid scheme inside `internal/crypto`)? Those remain permitted only there.

@@ -2,7 +2,7 @@
 
 **This is NOT a review.** It is a fact sheet to help a human cryptographic
 reviewer. It does not say the package is correct or secure, and nothing here
-should be read as such. Source: origin/main (worktree at fetch time, 2026-12-16).
+should be read as such. Source: origin/main at 9c57a4e (fetched 2026-12-16).
 Files: internal/manifest/{manifest.go (246 lines), package.go (140), sealed.go (115)}
 and tests manifest_test.go (402), vectors_test.go (234). Synthetic data only.
 Line references are file:line in internal/manifest unless a path is given.
@@ -72,7 +72,7 @@ Untrusted input (parsers/checks)
 
 - A HIGH manifest has recipients exactly [HIGH]; recipients must contain the route; only the three arrays [HIGH], [LOW], [HIGH,LOW] are accepted (manifest.go:225-246). Enforced in Sign too, via value() calling fromValue (manifest.go:99).
 - Refusal returns the zero value; no part of a refused record is returned (manifest.go:6-9). The vector tests check only a few fields of the returned value on refusal (vectors_test.go:141-143, 173-175, 206-208).
-- Refusals made by Verify, Open and Unseal are meant to carry a wire code of the first failing step, and the package doc says errors never hold record content (manifest.go:21; not checked here). Errors of Build and Seal for empty or oversized input, and errors from lower layers (wire.Sign, crypto), are plain errors with no code (package.go:44,47,74; sealed.go:190-196). FuzzVerify, FuzzOpen and FuzzUnseal assert a code exists on refusal (manifest_test.go:317,347,374); FuzzSeal does not.
+- Refusals made by Verify, Open and Unseal are meant to carry a wire code of the first failing step, and the package doc says errors never hold record content (manifest.go:21; not checked here). Errors of Build and Seal for empty or oversized input, and errors from lower layers (wire.Sign, crypto), are plain errors with no code (package.go:44,47,74; sealed.go:47,50,53,56). FuzzVerify, FuzzOpen and FuzzUnseal assert a code exists on refusal (manifest_test.go:317,347,374); FuzzSeal does not.
 - The code relies on wire.Encode being deterministic and wire.Decode being strict (not examined here): the fuzz targets and vectors assert that a record that was accepted re-signs, rebuilds or reseals to identical bytes (manifest_test.go:323,352,379; vectors_test.go:128,160,193).
 - Signature is checked before payload is decoded (wire/signed.go:93-96: signature Verify at 93, payload Decode at 96).
 - In Build, ciphertext digest and size are always recomputed, overwriting caller values (package.go:53).

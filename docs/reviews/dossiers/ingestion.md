@@ -33,7 +33,7 @@ Untrusted input:
 - A writer that modifies the file in place during reading can yield a mix of states; not prevented (:56-58). Writers are assumed to write under a temp name and rename (:5-6); this is a convention, not enforced.
 - Empty content is refused (:129-130).
 - Directory is not modified: only Lstat, open read-only, read (:13, :4-15 doc). `root.Close`/`file.Close` errors surface as faults when nothing else failed (:74-78, :97-101).
-- Race: the entry could be replaced after `Lstat` but before open; a replacement by a symbolic link is also stopped by `O_NOFOLLOW` at :93; a replacement by another regular file is caught only by the `SameFile` check at :112. A replacement by another regular file with the same inode number/device cannot be ruled out by this code alone (facts only: SameFile compares device and inode).
+- Race: the entry could be replaced after `Lstat` but before open; the code opens with `O_NOFOLLOW` at :93, and whether that is enough against a replacement by a symbolic link is question 1; a replacement by another regular file is caught only by the `SameFile` check at :112. A replacement by another regular file with the same inode number/device cannot be ruled out by this code alone (facts only: SameFile compares device and inode).
 - Refusal order matches ACCEPTANCE.md 10.5 steps 9-13 (table rows at ACCEPTANCE.md:1925-1929). The code comment at :30-31 calls that section provisional; the word does not appear in 10.5's text itself (only D-07 is called provisional, at ACCEPTANCE.md:1895).
 
 ## 4. Tests and fuzz tests

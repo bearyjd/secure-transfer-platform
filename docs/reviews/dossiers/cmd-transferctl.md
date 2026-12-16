@@ -2,8 +2,7 @@
 
 **This is not a review.** It is a map of facts for a human cryptographic
 reviewer. It does not say the code is correct or secure, and it did not
-exercise the code. Basis: origin/main at 9c57a4e (worktree
-/tmp/claude-1000/s/710174657008/scratchpad/wt). Paths are relative to the repo.
+exercise the code. Basis: origin/main at 9c57a4e. Paths are relative to the repo.
 Line numbers are in `cmd/transferctl/` unless a path is given; each was
 re-read against 9c57a4e in a second pass. Synthetic data only.
 

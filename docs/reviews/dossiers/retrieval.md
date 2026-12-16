@@ -2,7 +2,7 @@
 
 **THIS IS NOT A REVIEW.** It is a map of facts for a human cryptographic
 reviewer. It makes no claim that the code is secure, correct or complete. Line
-numbers are of origin/main at 9c57a4e (worktree under the scratchpad). Paths are
+numbers are of origin/main at 9c57a4e. Paths are
 relative to the repository root; `internal/retrieval/` is abbreviated `R/`.
 Code outside the package is cited only where the package hands it the work.
 Every file:line below was opened again at 9c57a4e and corrected where it was
@@ -16,7 +16,7 @@ sealed contents. The package doc says it writes no file, opens no connection, re
 (R/retrieval.go:10-11). Its contract is docs/ACCEPTANCE.md sections 12.2 and 13,
 marked provisional (R/retrieval.go:3-4; ACCEPTANCE.md:2567).
 "No file, no connection, no clock" is the package doc's statement; the non-test
-files of the package import no `time` or `net` package and only `export.go`
+files of `internal/retrieval` itself import no `time` or `net` package (its sibling `retrievaltest/retrievaltest.go:7` imports `time`) and only `export.go`
 touches the file system, to read (R/export.go:57, 64, 118).
 
 | Part | File | Role |

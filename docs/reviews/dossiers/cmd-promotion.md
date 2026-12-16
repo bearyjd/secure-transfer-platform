@@ -2,7 +2,7 @@
 
 **THIS IS NOT A REVIEW.** It is a list of facts, with file:line, to help a human cryptographic reviewer. It makes no claim that anything here is secure, correct or complete. Where it says "tests cover X" it means a test exists that runs X, not that X is proven.
 
-- Base: origin/main at 9c57a4e (checked out detached under the scratchpad). Package: `cmd/promotion` (Promotion and send path). All paths below are relative to `cmd/promotion/` unless they start with `internal/` or `docs/`.
+- Base: origin/main at 9c57a4e. Package: `cmd/promotion` (Promotion and send path). All paths below are relative to `cmd/promotion/` unless they start with `internal/` or `docs/`.
 - Sources read: all non-test files of the package, `fuzz_test.go`, the list of test names, `docs/ACCEPTANCE.md` section 8, `docs/requests/T-090.md`, `docs/DECISIONS.md`. I did not read the bodies of `internal/receipts`, `internal/crypto` or `internal/crypto/mtls` beyond the few lines cited (receipts/bundle.go `CheckBundle`, crypto/mtls/client.go `NewClient` and `pinned`); they are named as dependencies with entry-point lines only. I ran no tests.
 
 ## 1. What it does
@@ -77,7 +77,7 @@ Each is stated in the code or comments; I have not proved any of them.
 4. `examine` is the code's guard against sending a HIGH-route package: it requires `m.Route == LOW` and receipt `Collection == LOW` with `Receiver == own appliance id` (outbox.go:130-133). Note the code reports this as `BUNDLE_MISMATCH`.
 5. The promotion record is created and stored durably before the first attempt and is never replaced (state.go:192-218 uses `os.Link`, which cannot overwrite; `acknowledge` fails if no record, state.go:221-224). A later attempt sends the stored bytes, not a re-signed record (promote.go:105-117).
 6. At the start of every run each stored record, acknowledged ones too, must verify under a current own promotion key (state.go:117-139). T-090.md item 5 says removing a key from record 10 therefore makes the state unopenable.
-7. A stored, not yet acknowledged record naming another destination than this run's makes the entry `CONFLICT` (outbox.go:170-178), so the bytes are not sent to a HIGH-DROP they do not name.
+7. A stored, not yet acknowledged record naming another destination than this run's makes `matches` return `CONFLICT` (outbox.go:170-178). The comment on it says the stored bytes are then neither sent to a HIGH-DROP they do not name nor replaced (outbox.go:167-169); that is the comment's statement, and only the condition `!s.acknowledged && p.Destination != c.destination` is shown by this check. The HIGH-DROP side was not read (section 3 item 13, question 7).
 8. Only an exact answer acknowledges, and the mark is made after the answer (send.go:93-102, promote.go:136, state.go:10-14 header).
 9. One run per state at a time, by `flock` (state.go:80-82).
 10. The code refuses a run whose state and outbox are the same directory or one inside the other (promote.go:173-190), so that the program only reads the outbox; the outbox is opened read-only and nothing in outbox.go writes to it.

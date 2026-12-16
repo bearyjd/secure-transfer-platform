@@ -2,8 +2,8 @@
 
 **This is NOT a review.** It is a list of facts with file:line, made to help a
 human cryptographic reviewer. It makes no claim that anything is secure, and
-none of it has been judged. Base: origin/main at time of writing (a worktree
-of it was read; nothing was changed). Line numbers are of that tree.
+none of it has been judged. Base: origin/main at 9c57a4e (a worktree
+of it was read; nothing was changed). Line numbers are of that commit.
 
 Files: `cmd/gateway/main.go` (282 lines), `cmd/gateway/config.go` (120),
 `cmd/gateway/main_test.go` (490). The package holds argument handling,
@@ -93,7 +93,7 @@ Untrusted or semi-trusted input:
   `maxPackageSize` is passed to the queue (main.go:259).
 - Spool entries (packages): read in internal/queue/intake.go (size limits at
   421-422, read bounded at 424; digest 435-439; conflict on same id with a
-  different digest 440-441; line 356 is a size check in a different
+  different digest 440-442; line 356 is a size check in a different
   function). Not in this package.
 - Receiver answers: `queue.ParseAnswer` internal/queue/answer.go:41. Not in
   this package.
@@ -221,7 +221,7 @@ Ids below are from the table; statuses as written there.
    `--now` exists for tests only (main.go:248-250). Is a gateway with a wrong
    clock a concern for chain or pin checks?
 6. Where in `queue` is replay or reuse of an already-acknowledged transfer id
-   handled, given a conflict check by digest (intake.go:441-443)?
+   handled, given a conflict check by digest (intake.go:440-442)?
 7. `--crash-at` is gated by the appliance's `production` flag (main.go:262-265).
    What stops a production device from running with a test-environment
    appliance record? (The environment value is read from the same file as the

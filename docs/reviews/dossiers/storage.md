@@ -2,7 +2,7 @@
 
 **THIS IS NOT A REVIEW.** It is a list of facts, with file:line, to help a human
 cryptographic reviewer. It makes no claim that anything is secure, correct or
-fit for real data. Source: origin/main (worktree under the scratchpad), files
+fit for real data. Source: origin/main at 9c57a4e, files
 `internal/storage/{storage,entry,outbox,source}.go` (839 lines: 549, 79, 97, 114) plus tests.
 Line numbers are in the named file at commit 9c57a4e. (An earlier draft of this
 dossier counted the four files as one concatenated text; those numbers were
