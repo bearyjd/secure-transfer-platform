@@ -163,6 +163,12 @@ member and no unknown member is skipped.
    and the schema allow.
 7. A drop's `peer.host` is the other drop's name,
    `high-drop.synthetic.invalid` or `low-drop.synthetic.invalid`.
+8. A file of more than one host, which is a file with `drops`, has a host that
+   holds a drop and any other role. A host of `HIGH-DROP` holds that role alone,
+   and so does a host of `LOW-DROP`. So `CONTROL`, which holds the signing seed
+   of the authorization and the management client key for HIGH-DROP, is never on
+   a drop's host, and the two drops are never on one host. A file of one host
+   holds every role, as section 2 says.
 
 The loader cannot see that two names or two addresses lead to one machine, or
 that the two drops' addresses were exchanged. The certificate rules refuse those
@@ -241,7 +247,7 @@ The provisioning machine makes, for each host, one bundle:
 
 A bundle holds no private key of another host's role, no recipient private key
 and nothing of the authority's key. A host of one drop holds no key of the other
-drop's side. LOW-DROP's host holds HIGH-DROP's public certificate, which
+drop's side, and section 4 rule 8 puts no other role on it. LOW-DROP's host holds HIGH-DROP's public certificate, which
 promotion pins, and the host of the two gateways holds both drops' certificates,
 each in the directory of its own gateway.
 
