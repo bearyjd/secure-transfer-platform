@@ -6,10 +6,14 @@ The certificate and pin rules are cryptographic choices that need a person's
 review, and how production certificates and keys are made, stored, rotated and
 revoked is D-19, which is open.
 
-This is a contract for work that is not built: the loader (T-261), the
-certificate and pin program (T-262), the appliance (T-263) and the units
-(T-264). Today `deploy/podman/appliance.py` runs every role on one host and
-reads no topology file.
+This is the contract that four later tasks build against: the loader (T-261,
+`deploy/hosts/topology.py`), the certificate and pin program (T-262,
+`deploy/hosts/certs/`), the appliance (T-263, `deploy/podman/appliance.py`) and
+the units (T-264, `deploy/systemd/hosts/`). Only the tasks that have been merged
+exist. `appliance.py` reads a topology file only where T-263 is merged and
+`--topology` is given; with no file it runs every role on one host, as it always
+has. Where the code and this text differ, one of them is wrong and the text is
+the one to be read first.
 
 **D-05 stays provisional: assign nothing yet.** Nothing here names an address, a
 subnet or a network interface, or designs the wire leg of profiles B and C in
@@ -141,6 +145,35 @@ and must say in the README what follows:
   answers is still decided by pinned mutual TLS (ACCEPTANCE.md section 5);
 - no container that has no network today gets one.
 
+**What T-263 builds (PROVISIONAL; requests/T-263.md, choice 1).** A host's
+network is routed, not `--internal`, only on a side where a client of a drop is:
+a gateway, promotion or CONTROL's sync. A network that holds a drop alone stays
+`--internal`, and the drop's port is published on its `listen` address; rootless
+podman 5.7 with netavark 1.16 forwarded a published port of an internal network
+when tried once, on a loopback address, by one container. So:
+
+| Host | Routed networks | Internal networks, with the drop's port published |
+| --- | --- | --- |
+| the transfer host | `high` (HIGH-GATEWAY, CONTROL's sync) and `low` (LOW-GATEWAY) | none |
+| HIGH-DROP's host | none | `high` (HIGH-DROP) |
+| LOW-DROP's host | `high` (promotion) | `low` (LOW-DROP) |
+
+**What a LOW gateway container can reach.** At the level of the network: any
+IPv4 address that its host can reach, including HIGH-DROP's `listen` address and
+port, and the other machines and services of the host's network. It is a
+rootless podman network with no firewall rule: this repository sets up none and
+never opens a port on a host's firewall. Whether it can reach the host's own
+addresses was not tried. What stops it from using HIGH-DROP is not the network:
+the program connects to the one URL it is given; it holds the `gateway-low`
+client key and the LOW drop's pin, no HIGH key; and HIGH-DROP, which pins no
+`gateway-low` certificate, refuses its handshake (ACCEPTANCE.md section 5). A
+HIGH transfer is never sent by it: its spool is the LOW side's. A person who
+wants the network to refuse as well adds a rule to the host's firewall, which
+is the person's choice and not in this contract. The same reach holds for the
+HIGH gateway, promotion and CONTROL's sync on their routed networks. A drop's
+container on an internal network can reach nothing outside its host, though a
+connection to its port can come from whoever reaches the `listen` address.
+
 ## 4. What a loader refuses
 
 The loader reads the file once, applies the schema and then these rules, and
@@ -160,7 +193,9 @@ member and no unknown member is skipped.
    `listen.address` while their hosts differ, or the same `peer.host` and
    `peer.port`.
 6. A `peer.host` of numbers and dots alone is not an IPv4 address that rule 4
-   and the schema allow.
+   and the schema allow, or a `peer.host` that is a name whose last label is a
+   number (`host.5`). `internal/crypto/mtls` takes such a name for a mistyped
+   address, so no client could use it.
 7. A drop's `peer.host` is the other drop's name,
    `high-drop.synthetic.invalid` or `low-drop.synthetic.invalid`.
 8. A file of more than one host, which is a file with `drops`, has a host that
@@ -169,6 +204,13 @@ member and no unknown member is skipped.
    of the authorization and the management client key for HIGH-DROP, is never on
    a drop's host, and the two drops are never on one host. A file of one host
    holds every role, as section 2 says.
+9. A drop's `peer.host` is the other drop's `listen.address` where the two
+   `listen.address` differ, or where it also has the other drop's `listen.port`
+   (the two drops may share an address on one host and differ in port): the
+   drops' addresses are swapped, and a LOW client would be sent to HIGH-DROP.
+10. In a file of more than one host, a `peer.host` is `localhost`, a name ending
+    in `.localhost`, or an address of `127.0.0.0/8`: a client on another host
+    would connect to its own loopback.
 
 The loader cannot see that two names or two addresses lead to one machine, or
 that the two drops' addresses were exchanged. The certificate rules refuse those
@@ -246,10 +288,26 @@ The provisioning machine makes, for each host, one bundle:
 - a copy of the topology file.
 
 A bundle holds no private key of another host's role, no recipient private key
-and nothing of the authority's key. A host of one drop holds no key of the other
-drop's side, and section 4 rule 8 puts no other role on it. LOW-DROP's host holds HIGH-DROP's public certificate, which
-promotion pins, and the host of the two gateways holds both drops' certificates,
-each in the directory of its own gateway.
+and nothing of the authority's key. Section 4 rule 8 puts no other role on a
+drop's host, so each of the two drops' hosts holds:
+
+- **HIGH-DROP's host**: HIGH-DROP's server key and certificate, the authority
+  certificate, and the public certificates of the three clients it accepts
+  (`gateway-high`, `management-high`, `promotion`). It holds no client key.
+- **LOW-DROP's host**: LOW-DROP's server key and certificate, the authority
+  certificate, and the public certificates of the two clients it accepts
+  (`gateway-low`, `management-low`); and, in the `promotion` directory,
+  **the promotion client key and certificate, with HIGH-DROP's public
+  certificate**. HIGH-DROP pins the promotion certificate, so a person or
+  program that holds this key on LOW-DROP's host can open the `promotion` route
+  to HIGH-DROP, which is the route that leg exists for. That is the one
+  credential of the HIGH side that LOW-DROP's host holds. It holds no HIGH
+  signing seed, no `gateway-high` or `management-high` key and no recipient key.
+  Whether LOW-DROP's host should hold it is a choice for a person
+  (requests/T-260.md).
+
+The host of the two gateways holds both drops' certificates, each in the directory
+of its own gateway.
 
 **A person carries each bundle** to its host, by removable media or by a copy the
 person starts over a session the person has already authenticated. No program of
