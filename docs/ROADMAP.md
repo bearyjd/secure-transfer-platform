@@ -4,8 +4,8 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` through #130, and go stale at the next merge; recompute them rather than
-trust them.
+given with it. The figures are for `origin/main` through #135, and go stale at the next
+merge; recompute them rather than trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
 is not delivered until a valid signed receipt says so.
@@ -57,20 +57,20 @@ None has a date. Each says what is true now.
 
 ## Where the plan stands
 
-`python3 -I tools/plan.py check` reports 66 tasks and 33 acceptance tests.
-`python3 -I tools/plan.py done` lists 56 task ids, found in the commit subjects
+`python3 -I tools/plan.py check` reports 67 tasks and 33 acceptance tests.
+`python3 -I tools/plan.py done` lists 57 task ids, found in the commit subjects
 on `origin/main`. **That is a count of ids, not of finished tasks:** a plan
 commit, or a part of a task, that carries a task id counts. Two listed ids are
 **not done**: T-204, whose CI half is missing, and T-260, of which only the
-plan (#123) is on `main`. So 54 of the 66 tasks are done, and 12 are not:
-T-204, T-260 to T-268, T-900 and T-901. (The 56 is what the command gives; the
-54 is after correcting for T-204 and T-260 by hand.)
+plan (#123) is on `main`. So 55 of the 67 tasks are done, and 12 are not:
+T-204, T-260 to T-268, T-900 and T-901. (The 57 is what the command gives; the
+55 is after correcting for T-204 and T-260 by hand.)
 
 Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 
 | Area | Tasks done |
 | --- | --- |
-| Contracts, decisions, documents and licence | T-001 to T-008, T-156, T-269 |
+| Contracts, decisions, documents and licence | T-001 to T-008, T-156, T-269, T-270 |
 | Crypto and tests | T-010, T-011, T-012, T-040, T-041, T-042, T-251, T-252 |
 | The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110 |
 | Retrieval: export and the opener | T-150, T-151, T-152, T-153, T-154, T-155 |
@@ -167,7 +167,8 @@ answers of 2026-12-05; their request files still say OPEN in their titles.
 agent, and decides nothing.
 
 - Questions on the decision register: `D-19.md` (the owner's choices of
-  2026-12-11 and 2026-12-12), `D-39.md`, `D-40.md`, `F1.md` (answered
+  2026-12-11 and 2026-12-12, and a request of 2026-12-14 on naming the
+  recipient key in the label, where the agent recommends no change), `D-39.md`, `D-40.md`, `F1.md` (answered
   as D-33, option C; the signed receipt counts, option D, are not decided).
 - Contract choices: `T-002.md`, `T-003.md`, `T-004.md`, `T-005.md`, `T-006.md`,
   `T-012.md`, `T-150.md`, `T-252.md`.
@@ -184,6 +185,9 @@ updated; the heading of a file is not its status.
 
 ## Waiting on the owner
 
+- Whether the label or the manifest names the recipient key
+  (`docs/requests/D-19.md`, request of 2026-12-14; the agent recommends A, no
+  change, and C to be taken up with rotation).
 - A person's cryptographic review of the agent-written code: the mutual TLS
   wrapper (`docs/requests/T-011.md`; `docs/reviews/T-011-mtls-agent-review.md`
   is an agent review and says it is not one), the authorization (T-020),
