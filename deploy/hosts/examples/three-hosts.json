@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "name": "stp-three",
+  "hosts": [
+    {
+      "name": "transfer-example",
+      "roles": ["CONTROL", "SOURCE", "CDS", "HIGH-GATEWAY", "LOW-GATEWAY"],
+      "clock_source": "example note: set by hand from a reference clock a person reads"
+    },
+    {
+      "name": "high-drop-example",
+      "roles": ["HIGH-DROP"],
+      "clock_source": "example note: set by hand from a reference clock a person reads"
+    },
+    {
+      "name": "low-drop-example",
+      "roles": ["LOW-DROP"],
+      "clock_source": "example note: set by hand from a reference clock a person reads"
+    }
+  ],
+  "drops": {
+    "HIGH-DROP": {
+      "listen": {"address": "192.0.2.10", "port": 8443},
+      "peer": {"host": "192.0.2.10", "port": 8443}
+    },
+    "LOW-DROP": {
+      "listen": {"address": "198.51.100.10", "port": 8443},
+      "peer": {"host": "low-host.synthetic.invalid", "port": 8443}
+    }
+  },
+  "connections": [
+    {"client": "HIGH-GATEWAY", "drop": "HIGH-DROP"},
+    {"client": "LOW-GATEWAY", "drop": "LOW-DROP"},
+    {"client": "CONTROL", "drop": "HIGH-DROP"},
+    {"client": "LOW-DROP", "drop": "HIGH-DROP"}
+  ]
+}
