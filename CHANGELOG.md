@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #135). Which point
+date with `origin/main` through #141). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -195,6 +195,15 @@ valid signed receipt.
   no mark for `control retire`, so a person makes both first; and a LOW
   transfer that is not promotable is never reconciled by CONTROL
   (`docs/requests/T-120.md`, sections 8 and 10).
+
+### Roles on several hosts
+
+- The topology contract, `docs/MULTIHOST.md` and `schemas/topology/`: one file
+  names each role's host, and each drop's host holds no other role.
+  PROVISIONAL, **specified**. T-260, #139.
+- A loader and validator for a topology, with the single-host default and a
+  three-host example (`deploy/hosts/`). PROVISIONAL, **built**; nothing yet
+  starts a role on a second host. T-261, #141.
 
 ### Cloud test environment
 

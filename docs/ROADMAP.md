@@ -4,7 +4,7 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` through #135, and go stale at
+given with it. The figures are for `origin/main` through #141, and go stale at
 the next merge; recompute them rather than trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -41,8 +41,9 @@ None has a date. Each says what is true now.
    that the agents' token sees is shared and holds other servers: ask the owner
    before using it.
 5. **Multi-host and Raspberry Pi hardware.** The plan for roles on separate
-   hosts and a remote test runner, T-260 to T-268, is on `main` (#123); none of
-   it is built. D-05 (network interface assignments and the wire leg) is
+   hosts and a remote test runner, T-260 to T-268, is on `main` (#123). Built:
+   the topology contract (T-260, #139) and its loader and validator (T-261,
+   #141); the rest is not. Nothing runs on more than one host yet. D-05 (network interface assignments and the wire leg) is
    provisional: assign nothing yet. Preparation of the hardware happens in a
    ladder of steps that is kept outside this repository; nothing in this
    repository builds on it or proves it.
@@ -58,23 +59,23 @@ None has a date. Each says what is true now.
 ## Where the plan stands
 
 `python3 -I tools/plan.py check` reports 67 tasks and 33 acceptance tests.
-`python3 -I tools/plan.py done` lists 57 task ids, found in the commit subjects
+`python3 -I tools/plan.py done` lists 58 task ids, found in the commit subjects
 on `origin/main`. **That is a count of ids, not of finished tasks:** a plan
-commit, or a part of a task, that carries a task id counts. Two listed ids are
-**not done**: T-204, whose CI half is missing, and T-260, of which only the
-plan (#123) is on `main`. So 55 of the 67 tasks are done, and 12 are not:
-T-204, T-260 to T-268, T-900 and T-901. (The 57 is what the command gives; the
-55 is after correcting for T-204 and T-260 by hand.)
+commit, or a part of a task, that carries a task id counts. One listed id is
+**not done**: T-204, whose CI half is missing. So 57 of the 67 tasks are done,
+and 10 are not: T-204, T-262 to T-268, T-900 and T-901. (The 58 is what the
+command gives; the 57 is after correcting for T-204 by hand.)
 
 Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 
 | Area | Tasks done |
 | --- | --- |
-| Contracts, decisions, documents and licence | T-001 to T-008, T-156, T-269, T-270 |
+| Contracts, decisions, documents and licence | T-001 to T-008, T-156, T-260, T-269, T-270 |
 | Crypto and tests | T-010, T-011, T-012, T-040, T-041, T-042, T-251, T-252 |
 | The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110 |
 | Retrieval: export and the opener | T-150, T-151, T-152, T-153, T-154, T-155 |
 | Containers, cloud test environment, soak | T-120, T-130, T-140, T-300 |
+| Roles on several hosts | T-261 |
 | Gate and factory tooling | T-200, T-201, T-202, T-203, T-205, T-206, T-210, T-211, T-212, T-220, T-221, T-222, T-230, T-231, T-240, T-241, T-250 |
 
 A task counted done here may still be PROVISIONAL: built on a recommended
@@ -86,6 +87,8 @@ not been shown:
 | --- | --- |
 | T-130 | Its done line, one command that builds, runs the L4 suite and leaves nothing behind, was shown once from `main` on 2026-12-15; the record is not in the repository |
 | T-156 | No record that a person has read the architecture and threat model text |
+| T-260 | No record that a person has read `docs/MULTIHOST.md`; its choices are PROVISIONAL |
+| T-261 | Its request asks for a plan change so the gate runs the loader's Python tests (draft #143); until that is merged no gate runs them |
 | T-212, T-230 | The toy task ran in a test process with a fake daemon; no daemon run of the composed `task` is recorded |
 | T-220 | The gate self-test has no fixture for the coverage floor or the fuzz check |
 | T-231 | No recorded daemon run; `integrate` not run on a real wave |
@@ -95,19 +98,17 @@ not been shown:
 ## Not done
 
 `python3 -I tools/plan.py ready --git` lists what can start. It goes by the
-same ids, so it offers T-261, which waits for T-260.
+same ids. It offers T-262 and T-265, which are the next two tasks.
 
 | Task | Role | Waits for | What it is |
 | --- | --- | --- | --- |
 | T-204 | lead | a person | The CI half: the workflow that validates the playbooks on every change to `.paseo/` |
-| T-260 | lead | a lead to write it, then a person to read it | Contract: one topology file naming each role's host; certificates and pins per host. `docs/MULTIHOST.md` does not exist yet |
-| T-261 | infra | T-260 | Topology loader and validator |
-| T-262 | infra | T-261 | Drop certificates and pins for a topology |
-| T-263 | infra | T-261, T-262 | The appliance driven by a topology |
+| T-262 | infra | none (T-261 is on `main`) | Drop certificates and pins for a topology |
+| T-263 | infra | T-262 | The appliance driven by a topology |
 | T-264 | infra | T-263 | systemd user units for each host |
-| T-265 | infra | T-261 | Remote test runner, local and over ssh |
+| T-265 | infra | none (T-261 is on `main`) | Remote test runner, local and over ssh |
 | T-266 | tests | T-263 | Acceptance tests with the roles on separate loopback addresses |
-| T-267 | human | T-260, the owner | The owner decides D-05 |
+| T-267 | human | the owner | The owner decides D-05 |
 | T-268 | lead | T-267, T-263 | clapet wire leg; blocked on D-05 and not designed |
 | T-900 | human | a person | Physical isolation evaluation: AT-23 and AT-24 (L6). Needs a person not on the build team |
 | T-901 | human | a person | Label scanning evaluation: 1024-byte labels on the real printer and scanner (L6) |
@@ -215,8 +216,8 @@ updated; the heading of a file is not its status.
   short list of names through, or run the gate on a fresh checkout.
 - Reading the retrieval entries of the architecture and the threat model
   (T-156).
-- The topology contract of T-260: a lead first has to write
-  `docs/MULTIHOST.md`, which does not exist, and a person then reads it.
+- Reading the topology contract of T-260, `docs/MULTIHOST.md`, which is on
+  `main` as PROVISIONAL.
 - Allowing one test line for T-120 to change (`docs/requests/T-120.md`,
   section 8). The owner's choice in `docs/requests/D-19.md` is that `init`
   creates the two marks `control retire` needs on a new installation. A test
