@@ -581,7 +581,7 @@ id = "T-261"
 title = "Topology loader and validator with the single-host default and a three-host example"
 role = "infra"
 depends = ["T-260"]
-paths = ["deploy/hosts/topology.py", "deploy/hosts/examples/", "deploy/hosts/tests/test_topology.py"]
+paths = ["deploy/hosts/topology.py", "deploy/hosts/examples/", "deploy/hosts/tests/test_topology.py", "deploy/hosts/definition_test.go"]
 acceptance = []
 done = "One function loads and validates a topology file against the schema and returns each role's host, listen address and peer addresses; the default topology reproduces today's single-host layout exactly; invalid files (duplicate role, unknown role, HIGH gateway pointed at a LOW drop, overlapping addresses, a role on two hosts) are rejected by offline tests; the examples use only reserved documentation addresses and synthetic names."
 
