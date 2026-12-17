@@ -4,7 +4,7 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` through #144, and go stale at
+given with it. The figures are for `origin/main` through #145, and go stale at
 the next merge; recompute them rather than trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -43,8 +43,9 @@ None has a date. Each says what is true now.
 5. **Multi-host and Raspberry Pi hardware.** The plan for roles on separate
    hosts and a remote test runner, T-260 to T-268, is on `main` (#123). Built:
    the topology contract (T-260, #139), its loader and validator (T-261,
-   #141) and the development certificates and pins for a topology (T-262,
-   #144); the rest is not. Nothing runs on more than one host yet. D-05 (network interface assignments and the wire leg) is
+   #141), the development certificates and pins for a topology (T-262, #144)
+   and the appliance driven by a topology for one host's roles (T-263, #145);
+   the rest is not. Nothing runs on more than one host yet. D-05 (network interface assignments and the wire leg) is
    provisional: assign nothing yet. Preparation of the hardware happens in a
    ladder of steps that is kept outside this repository; nothing in this
    repository builds on it or proves it.
@@ -60,12 +61,12 @@ None has a date. Each says what is true now.
 ## Where the plan stands
 
 `python3 -I tools/plan.py check` reports 67 tasks and 33 acceptance tests.
-`python3 -I tools/plan.py done` lists 59 task ids, found in the commit subjects
+`python3 -I tools/plan.py done` lists 60 task ids, found in the commit subjects
 on `origin/main`. **That is a count of ids, not of finished tasks:** a plan
 commit, or a part of a task, that carries a task id counts. One listed id is
-**not done**: T-204, whose CI half is missing. So 58 of the 67 tasks are done,
-and 9 are not: T-204, T-263 to T-268, T-900 and T-901. (The 59 is what the
-command gives; the 58 is after correcting for T-204 by hand.)
+**not done**: T-204, whose CI half is missing. So 59 of the 67 tasks are done,
+and 8 are not: T-204, T-264 to T-268, T-900 and T-901. (The 60 is what the
+command gives; the 59 is after correcting for T-204 by hand.)
 
 Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -76,7 +77,7 @@ Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 | The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110 |
 | Retrieval: export and the opener | T-150, T-151, T-152, T-153, T-154, T-155 |
 | Containers, cloud test environment, soak | T-120, T-130, T-140, T-300 |
-| Roles on several hosts | T-261, T-262 |
+| Roles on several hosts | T-261, T-262, T-263 |
 | Gate and factory tooling | T-200, T-201, T-202, T-203, T-205, T-206, T-210, T-211, T-212, T-220, T-221, T-222, T-230, T-231, T-240, T-241, T-250 |
 
 A task counted done here may still be PROVISIONAL: built on a recommended
@@ -99,17 +100,16 @@ not been shown:
 ## Not done
 
 `python3 -I tools/plan.py ready --git` lists what can start. It goes by the
-same ids. It offers T-263 and T-265, which are the next two tasks.
+same ids. It offers T-264, T-265 and T-266, which are the next three tasks.
 
 | Task | Role | Waits for | What it is |
 | --- | --- | --- | --- |
 | T-204 | lead | a person | The CI half: the workflow that validates the playbooks on every change to `.paseo/` |
-| T-263 | infra | none (T-262 is on `main`) | The appliance driven by a topology |
-| T-264 | infra | T-263 | systemd user units for each host |
+| T-264 | infra | none (T-263 is on `main`) | systemd user units for each host |
 | T-265 | infra | none (T-261 is on `main`) | Remote test runner, local and over ssh |
-| T-266 | tests | T-263 | Acceptance tests with the roles on separate loopback addresses |
+| T-266 | tests | none (T-263 is on `main`) | Acceptance tests with the roles on separate loopback addresses |
 | T-267 | human | the owner | The owner decides D-05 |
-| T-268 | lead | T-267, T-263 | clapet wire leg; blocked on D-05 and not designed |
+| T-268 | lead | T-267 | clapet wire leg; blocked on D-05 and not designed |
 | T-900 | human | a person | Physical isolation evaluation: AT-23 and AT-24 (L6). Needs a person not on the build team |
 | T-901 | human | a person | Label scanning evaluation: 1024-byte labels on the real printer and scanner (L6) |
 
