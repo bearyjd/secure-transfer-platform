@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #141). Which point
+date with `origin/main` through #144). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -204,6 +204,11 @@ valid signed receipt.
 - A loader and validator for a topology, with the single-host default and a
   three-host example (`deploy/hosts/`). PROVISIONAL, **built**; nothing yet
   starts a role on a second host. T-261, #141.
+- Development certificates and pins for a topology (`deploy/hosts/certs/`);
+  `certs check` refuses a client directory whose `drop.pem` does not name its
+  own drop alone, so a HIGH client pinned to the LOW drop's certificate is
+  refused. PROVISIONAL, **built**; synthetic names, development keys only.
+  T-262, #144.
 
 ### Cloud test environment
 
