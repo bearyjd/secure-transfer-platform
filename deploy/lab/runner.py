@@ -119,9 +119,14 @@ def check_result(data, run_id, commit, args):
         raise Failed(f"the result file is not a result: {exc!r}") from exc
     if not ok:
         raise Failed("the result file is not the result of this run")
-    return {key: r[key] for key in (
-        "workload", "gate_running", "temp_c_max", "overhead", "transfers", "batch", "answers", "error",
+    # Only the members this side knows: a device's extra members are not history.
+    result = {key: r[key] for key in (
+        "gate_running", "temp_c_max", "overhead", "transfers", "batch", "answers", "error",
         "build_seconds", "workload_seconds", "not_cleaned")}
+    result["workload"] = {"sizes": args.sizes, "per_size": args.per_size, "seed": args.seed, "limit": asked["limit"]}
+    result["transfers"] = [{key: t[key] for key in ("route", "size", "stages", "delivered", "id") if key in t}
+                           for t in r["transfers"]]
+    return result
 
 
 def passed(result, args):

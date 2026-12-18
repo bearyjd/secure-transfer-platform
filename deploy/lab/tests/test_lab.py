@@ -219,6 +219,13 @@ class Records(unittest.TestCase):
 
 
 class Inventory(unittest.TestCase):
+    def test_a_deeply_nested_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "devices.toml"
+            path.write_text("device = " + "[" * 20000 + "]" * 20000)
+            with self.assertRaises(inventory.Refused):
+                inventory.load(path)
+
     def load(self, text):
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / "devices.toml"
@@ -555,6 +562,17 @@ class OnTheDevice(unittest.TestCase):
         checked = runner.check_result(json.dumps(found).encode(), "i", COMMIT, args)
         self.assertTrue(runner.passed(checked, args), checked)
         self.assertEqual((len(checked["overhead"]), checked["temp_c_max"]), (5, 42.0))
+
+    def test_a_result_takes_only_known_members_and_the_runners_workload(self):
+        found, _ = self.run_one()
+        args = arguments()
+        found["transfers"][0]["x"] = "OVERFLOW"
+        found["workload"]["y"] = "OVERFLOW"
+        data = json.dumps(found).replace('"OVERFLOW"', "1e999").encode()
+        checked = runner.check_result(data, "i", COMMIT, args)
+        json.dumps(checked, allow_nan=False)
+        self.assertNotIn("x", checked["transfers"][0])
+        self.assertEqual(set(checked["workload"]), {"sizes", "per_size", "seed", "limit"})
 
     def test_only_a_reconciled_transfer_is_delivered(self):
         found, _ = self.run_one(undelivered=["id-t2"])

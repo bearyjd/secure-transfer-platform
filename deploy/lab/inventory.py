@@ -27,7 +27,7 @@ def load(path):
         if len(data) > 65536:
             raise Refused(f"{path}: larger than 65536 bytes")
         document = tomllib.loads(data.decode())
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise Refused(f"{path}: {exc}") from exc
     if set(document) != {"device"} or not isinstance(document["device"], list):
         raise Refused(f"{path}: it holds [[device]] tables and nothing else")
