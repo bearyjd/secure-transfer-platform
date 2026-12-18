@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #130). Which point
+date with `origin/main` through #145). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -196,6 +196,23 @@ valid signed receipt.
   transfer that is not promotable is never reconciled by CONTROL
   (`docs/requests/T-120.md`, sections 8 and 10).
 
+### Roles on several hosts
+
+- The topology contract, `docs/MULTIHOST.md` and `schemas/topology/`: one file
+  names each role's host, and each drop's host holds no other role.
+  PROVISIONAL, **specified**. T-260, #139.
+- A loader and validator for a topology, with the single-host default and a
+  three-host example (`deploy/hosts/`). PROVISIONAL, **built**; nothing yet
+  starts a role on a second host. T-261, #141.
+- Development certificates and pins for a topology (`deploy/hosts/certs/`);
+  `certs check` refuses a client directory whose `drop.pem` does not name its
+  own drop alone, so a HIGH client pinned to the LOW drop's certificate is
+  refused. PROVISIONAL, **built**; synthetic names, development keys only.
+  T-262, #144.
+- The appliance driven by a topology: one host's roles only
+  (`deploy/podman/`). PROVISIONAL, **built**; no second host has run it. T-263,
+  #145.
+
 ### Cloud test environment
 
 - Local bench (`deploy/virtual/`), a DigitalOcean definition
@@ -310,7 +327,7 @@ valid signed receipt.
   PROVISIONAL.
 - Renovate for Go modules only. T-250, #16.
 - A change log, a roadmap, a README and a code map that claim nothing `main`
-  does not hold. T-007, #77; T-008, #101.
+  does not hold. T-007, #77; T-008, #101 and #131.
 - Plan changes, each by a lead: the factory tasks T-200 to T-241 (#10); T-205
   and T-206 (#19); T-250 (#15); T-010 and T-040 unblocked, merged tasks' tests
   required, T-300 (#28); judge acceptance tests from outside the code under
@@ -322,7 +339,8 @@ valid signed receipt.
   remote test runner (#123). T-260 to T-268 are **not done**: only their plan
   is on `main`, though `plan.py done` lists T-260. T-221 made to depend on
   T-220 as well, and T-269 added for the LICENSE file (#127, whose commit on
-  `main`, `b72fb44`, carries no number).
+  `main`, `b72fb44`, carries no number); T-270 added for the project icon
+  (#132).
 - Known gaps: **the current composed playbooks have no recorded run on a Paseo
   daemon.** An earlier, single-file `task` playbook ran once on one (T-003,
   2026-11-27; its run record is kept on the build host, not in the repository).
@@ -351,8 +369,10 @@ valid signed receipt.
   diode and no switch before the evaluation D-01 calls for. D-05: assign no
   network interfaces yet. D-19: hybrid post-quantum age recipients
   (ML-KEM-768 with X25519) are the chosen direction; nothing uses them yet and
-  X25519 is what runs. The register row has the record; `docs/requests/D-19.md` holds the earlier answer of 2026-12-11. None is
-  confirmed by a person.
+  X25519 is what runs. The register row has the record;
+  `docs/requests/D-19.md` holds the owner's answers of 2026-12-11 and
+  2026-12-12 and a request of 2026-12-14 (#135) on naming the recipient key in
+  the label, on which nothing is decided. None is confirmed by a person.
 - **D-39 and D-40 are PROVISIONAL answers**, recorded on 2026-12-05 and
   merged in #90 and #91. D-39: the judged tests are to fail a run whose
   standard output or error holds a key the program was given, a content, a
