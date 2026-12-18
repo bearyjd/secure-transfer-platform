@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "stp",
+  "hosts": [
+    {
+      "name": "local",
+      "roles": ["CONTROL", "SOURCE", "CDS", "HIGH-GATEWAY", "LOW-GATEWAY", "HIGH-DROP", "LOW-DROP"],
+      "clock_source": "the system clock of this one machine"
+    }
+  ],
+  "connections": [
+    {"client": "HIGH-GATEWAY", "drop": "HIGH-DROP"},
+    {"client": "LOW-GATEWAY", "drop": "LOW-DROP"},
+    {"client": "CONTROL", "drop": "HIGH-DROP"},
+    {"client": "LOW-DROP", "drop": "HIGH-DROP"}
+  ]
+}

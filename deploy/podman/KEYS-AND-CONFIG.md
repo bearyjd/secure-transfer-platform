@@ -56,6 +56,33 @@ take every file as a path in a flag, so nothing below depends on that place.
   answered here. An appliance built without `--demo` keeps none, and a release
   that must read what it collects has one more kind of key than this table.
 
+### On a host of a topology
+
+Where a topology file places the roles on several hosts
+([README.md](README.md#roles-on-more-than-one-host), PROVISIONAL), the
+directories and files are those of the table, and a host holds the directories
+of its own roles alone:
+
+| Role | Directories its host holds |
+| --- | --- |
+| `CONTROL` | `config/control`, `config/control-issue`, `config/control-sync` |
+| `SOURCE` | `config/source`, `config/source-send`, `config/source-retry` |
+| `CDS` | none |
+| `HIGH-GATEWAY` | `config/gateway-high` |
+| `LOW-GATEWAY` | `config/gateway-low` |
+| `HIGH-DROP` | `config/drop-high` |
+| `LOW-DROP` | `config/drop-low`, `config/promotion` |
+
+`config/management-low` is held by one host with every role only. The
+provisioning machine holds every key while it makes them, and each bundle holds
+its host's private keys until a person removes it. A person carries a bundle;
+no program sends one. `init` on the host copies it, checks each pinned file
+against `pins.json` and keeps `pins.json`, whose digest is checked again, with
+every pin it lists, before each container of a role is started. That shows that
+the files are the ones the list names. That the list is the provisioning
+machine's is for the person to compare. No recipient private key is kept. How
+real keys are made and carried is D-19, which is open.
+
 What that does not give:
 
 - **One host account.** Every container runs as that account's user, and the

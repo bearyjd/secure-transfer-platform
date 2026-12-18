@@ -360,7 +360,7 @@ done = "docs/spikes/factory.md answers, with run evidence: (1) a goto loop over 
 id = "T-202"
 title = "Gate self-test fixtures: one deliberately bad change per rule"
 role = "tests"
-depends = ["T-003"]
+depends = ["T-003", "T-271"]
 paths = ["tests/gate-selftest/"]
 acceptance = []
 done = "One fixture per case, each with the exact rejection it must produce: protected-path edit, deleted test, weakened assertion, t.Skip, time.Sleep, network call, crypto import outside internal/crypto, wrong or missing title, decision PR that touches the gate."
@@ -397,7 +397,7 @@ id = "T-205"
 title = "gate-selftest hardening: rejection attribution, checkout ref allowlist, input size limits"
 role = "lead"
 depends = ["T-201"]
-paths = ["scripts/gate-selftest.py", "scripts/gate-selftest-check.py"]
+paths = ["scripts/gate-selftest.py", "scripts/gate-selftest-check.py", "tests/gate-selftest/patches/scratch-tasks.patch"]
 acceptance = []
 done = "A whole-gate rejection is credited only if the expected lines come from the command whose failure Gate propagates; a checkout step other than exactly actions/checkout@v4 is an unsupported workflow; a patch over MAX_PATCH_BYTES is refused before git apply, and a tree file over MAX_TREE_FILE_BYTES fails the case with a size message; gate-selftest-check has a failing mutation for each."
 
@@ -581,7 +581,7 @@ id = "T-261"
 title = "Topology loader and validator with the single-host default and a three-host example"
 role = "infra"
 depends = ["T-260"]
-paths = ["deploy/hosts/topology.py", "deploy/hosts/examples/", "deploy/hosts/tests/test_topology.py"]
+paths = ["deploy/hosts/topology.py", "deploy/hosts/examples/", "deploy/hosts/tests/test_topology.py", "deploy/hosts/definition_test.go"]
 acceptance = []
 done = "One function loads and validates a topology file against the schema and returns each role's host, listen address and peer addresses; the default topology reproduces today's single-host layout exactly; invalid files (duplicate role, unknown role, HIGH gateway pointed at a LOW drop, overlapping addresses, a role on two hosts) are rejected by offline tests; the examples use only reserved documentation addresses and synthetic names."
 
@@ -671,3 +671,12 @@ depends = []
 paths = ["docs/assets/", "README.md", "CHANGELOG.md"]
 acceptance = []
 done = "docs/assets/ holds an original icon as SVG with a 512 pixel PNG of it, README.md shows the icon, and the change log records it. The icon draws no arrow or padlock, so it claims nothing about direction or accreditation."
+
+[[task]]
+id = "T-271"
+title = "Make the gate self-test read the workflow as it is on main again"
+role = "lead"
+depends = ["T-003"]
+paths = ["scripts/gate-selftest.py", "scripts/gate-selftest-check.py", "tests/gate-selftest/patches/scratch-tasks.patch"]
+acceptance = []
+done = "make gate-selftest judges all its cases on main again, each as its case says and none loosened: the self-test evaluates the workflow's || and format() expressions that the merge queue change (#118) put in .github/workflows/gate.yml, its own checks edit the workflow as it now reads, and the scratch-task fixture patch applies to tasks/tasks.toml as it now is."

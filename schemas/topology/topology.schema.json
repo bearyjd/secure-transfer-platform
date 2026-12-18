@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Topology file, version 1 (PROVISIONAL)",
+  "description": "Where each role runs and how each drop is reached. Read with docs/MULTIHOST.md, whose section 4 lists the rules this schema cannot express; a loader applies both. A loader matches every pattern against the whole string.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "hosts", "connections"],
+  "properties": {
+    "version": {"const": 1},
+    "name": {"$ref": "#/$defs/name"},
+    "hosts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 7,
+      "items": {"$ref": "#/$defs/host"},
+      "description": "Every role is on exactly one host.",
+      "allOf": [
+        {"contains": {"properties": {"roles": {"contains": {"const": "CONTROL"}}}}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"roles": {"contains": {"const": "SOURCE"}}}}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"roles": {"contains": {"const": "CDS"}}}}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"roles": {"contains": {"const": "HIGH-GATEWAY"}}}}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"roles": {"contains": {"const": "LOW-GATEWAY"}}}}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"roles": {"contains": {"const": "HIGH-DROP"}}}}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"roles": {"contains": {"const": "LOW-DROP"}}}}, "minContains": 1, "maxContains": 1}
+      ]
+    },
+    "drops": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["HIGH-DROP", "LOW-DROP"],
+      "properties": {
+        "HIGH-DROP": {"$ref": "#/$defs/drop"},
+        "LOW-DROP": {"$ref": "#/$defs/drop"}
+      }
+    },
+    "connections": {
+      "type": "array",
+      "description": "Who connects to which drop. These four and no other.",
+      "minItems": 4,
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          {"client": "HIGH-GATEWAY", "drop": "HIGH-DROP"},
+          {"client": "LOW-GATEWAY", "drop": "LOW-DROP"},
+          {"client": "CONTROL", "drop": "HIGH-DROP"},
+          {"client": "LOW-DROP", "drop": "HIGH-DROP"}
+        ]
+      }
+    }
+  },
+  "if": {"required": ["hosts"], "properties": {"hosts": {"type": "array", "minItems": 2}}},
+  "then": {"required": ["drops"]},
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$"
+    },
+    "role": {
+      "enum": ["CONTROL", "SOURCE", "CDS", "HIGH-GATEWAY", "LOW-GATEWAY", "HIGH-DROP", "LOW-DROP"]
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "roles", "clock_source"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "roles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/role"}},
+        "clock_source": {
+          "description": "A note for a person: where this host's system clock comes from. No program sets or checks a clock from it.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[ -~]+$"
+        }
+      },
+      "if": {"properties": {"roles": {"contains": {"enum": ["CDS", "SOURCE", "HIGH-GATEWAY", "LOW-GATEWAY"]}}}},
+      "then": {
+        "properties": {
+          "roles": {
+            "allOf": [
+              {"contains": {"const": "CDS"}},
+              {"contains": {"const": "SOURCE"}},
+              {"contains": {"const": "HIGH-GATEWAY"}},
+              {"contains": {"const": "LOW-GATEWAY"}}
+            ]
+          }
+        }
+      }
+    },
+    "drop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["listen", "peer"],
+      "properties": {
+        "listen": {
+          "description": "Where the drop's host accepts connections.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["address", "port"],
+          "properties": {
+            "address": {"$ref": "#/$defs/ipv4"},
+            "port": {"$ref": "#/$defs/port"}
+          }
+        },
+        "peer": {
+          "description": "What a client puts in the drop's URL, and a name the drop's certificate carries.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["host", "port"],
+          "properties": {
+            "host": {"$ref": "#/$defs/hostname"},
+            "port": {"$ref": "#/$defs/port"}
+          }
+        }
+      }
+    },
+    "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+    "ipv4": {
+      "description": "An IPv4 address in dotted decimal. The first number is not zero.",
+      "type": "string",
+      "pattern": "^([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])(\\.([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])){3}$"
+    },
+    "hostname": {
+      "description": "An IPv4 address or a DNS name in small letters, with no wildcard and no final dot.",
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+    }
+  }
+}

@@ -16,6 +16,7 @@ documents below and the comment at the top of the file in question.
 | `docs/ACCEPTANCE.md` | Acceptance interface: the contract between the tests under `tests/acceptance/` and the code they judge |
 | `docs/PROCESS.md` | How this gets built by agents: the gate (section 4), the ratchet (5), test levels (10), the cloud test environment (11), Paseo playbooks (12) |
 | `docs/DECISIONS.md` | Decision register |
+| `docs/assets/` | The project icon: `icon.svg` and a 512 pixel `icon-512.png` (the README shows it) |
 | `docs/ROADMAP.md` | Planned, open, waiting on the owner, and unproven; no dates |
 | `docs/adr/` | Architecture decision records |
 | `docs/THREAT-MODEL.md` | Threat model |
@@ -199,6 +200,9 @@ each part.
 | --- | --- |
 | [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance: every service and `clapet-sim` as a container of its own, on one machine, with rootless podman. `appliance.py` makes and runs it (with `export` and `open` for a collected package and `control retire`), `demo.py` is the milestone demonstration in containers followed by retry, retire, export and open, `demotool/` is a command for `demo.py`, `KEYS-AND-CONFIG.md` is a design note on keys and configuration, `tests/` holds the Python tests of the definition, which `definition_test.go` runs |
 | [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units of the single-host appliance |
+| [`deploy/hosts/`](../deploy/hosts/topology.py) | Roles on several hosts, PROVISIONAL ([MULTIHOST.md](MULTIHOST.md)): `topology.py` loads and validates a topology file, `examples/` holds the single-host default and a three-host example, `certs/` makes development certificates and pins for a topology, `tests/` holds the loader's Python tests |
+| [`deploy/systemd/hosts/`](../deploy/systemd/hosts/README.md) | `generate.py` writes one host's systemd user units from a topology; `definition_test.go` runs the Python tests under `tests/` |
+| [`deploy/lab/`](../deploy/lab/README.md) | Lab runner for devices: `runner.py` runs a seeded synthetic workload through the single-host appliance on each device of an inventory and keeps a history per device; `hostlib.py` is the `Host` interface (local or ssh), `device.py`, `inventory.py` and `probe.py` are its parts; `definition_test.go` runs the Python tests under `tests/` |
 | [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: the first slice of the virtual test environment (`bench.py`; its Python tests are in `tests/`) |
 | [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean: `up.sh`, `test.sh`, `l4.sh` with `l4/` (`suite.py`, `probe.py`), `down.sh` and the expiry reaper `reaper.py`. `l4.sh` has run from `main` once; the record is not in the repository and it is not L4 evidence ([roadmap](ROADMAP.md)). `definition_test.go` runs the Python tests under `tests/` |
 | [`infrastructure/`](../infrastructure/README.md) | OpenTofu for the virtual test environment |
