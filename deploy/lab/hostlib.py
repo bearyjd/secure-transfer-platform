@@ -72,7 +72,7 @@ class Host:
             raise HostError(f"{what}: exit status {status}: {tail(errors)}")
         try:
             value = json.loads(output)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise HostError(f"{what}: not JSON") from exc
         if not isinstance(value, dict):
             raise HostError(f"{what}: not an object")
