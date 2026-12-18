@@ -16,6 +16,7 @@ documents below and the comment at the top of the file in question.
 | `docs/ACCEPTANCE.md` | Acceptance interface: the contract between the tests under `tests/acceptance/` and the code they judge |
 | `docs/PROCESS.md` | How this gets built by agents: the gate (section 4), the ratchet (5), test levels (10), the cloud test environment (11), Paseo playbooks (12) |
 | `docs/DECISIONS.md` | Decision register |
+| `docs/assets/` | The project icon: `icon.svg` and a 512 pixel `icon-512.png` (the README shows it) |
 | `docs/ROADMAP.md` | Planned, open, waiting on the owner, and unproven; no dates |
 | `docs/adr/` | Architecture decision records |
 | `docs/THREAT-MODEL.md` | Threat model |
