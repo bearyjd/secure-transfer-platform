@@ -86,7 +86,7 @@ dossier except as pointers. Files: `cmd/receiver/main.go` (600 lines),
   export.go:184, `receipts.OpenPackage` export.go:176.
 - Export consistency check, after both verify: outcome Collected, transfer
   id, route, authorization digest, manifest digest, ciphertext digest all
-  equal (export.go:189-192). Digests are compared as values with `!=`; the
+  equal (comparisons at export.go:189-191; the refusal at 192). Digests are compared as values with `!=`; the
   fields are `crypto.Digest`, a `[DigestSize]byte` array
   (internal/crypto/digest.go:19; internal/receipts/receipt.go:33-35). Nothing
   read here says the comparison is constant time.
@@ -125,7 +125,7 @@ dossier except as pointers. Files: `cmd/receiver/main.go` (600 lines),
 - Stored bytes read back from the state are untrusted and re-verified in
   export (export.go:169-192).
 - Network input (HTTP bodies, TLS peers) is handled in internal/api
-  (`ServeHTTP` api.go:145; `upload` limits at 154-160) and
+  (`ServeHTTP` api.go:145; `upload` limits passed at 155 and 158) and
   internal/crypto/mtls, not here.
 - Output: JSON lines through `printLine` (main.go:591-600); export line holds
   transfer id, route, collection, ingest and package digest (export.go:198).
@@ -150,8 +150,9 @@ dossier except as pointers. Files: `cmd/receiver/main.go` (600 lines),
    (main.go:199-200, 526-530).
 6. A production appliance accepts no `--now` and exports nothing
    (main.go:187; export.go:47).
-7. Export reads nothing but the state and writes nothing under it; `--out`
-   is new and not inside the state (export.go:3-5, 130-161). It decrypts
+7. Export reads the state and the appliance record (export.go:85) and
+   writes nothing under the state (export.go:3-5); `--out` is new and not
+   inside the state (export.go:130-161). It decrypts
    nothing (main.go:15).
 8. Not claiming what is not committed: a stop with a request in flight
    exits 0 and "what is not committed is not claimed" (main.go:246-254).
@@ -180,17 +181,18 @@ Cover (main_test.go, export_test.go):
 - `TestChecksAfterTheConfiguration` (300): the order of refusals
   TEST_CLOCK_REFUSED, STATE_UNAVAILABLE, OUTBOX_UNAVAILABLE.
 - `TestUsage` (339), `TestStopped` (357), `TestListenAddress` (371).
-- `TestExportIsRefused` (export_test.go:15): 13 refusal cases and that a
-  refused export makes nothing; `TestExportUsage` (64).
+- `TestExportIsRefused` (export_test.go:15): 13 refusal cases and a check that the
+  root and state directories hold at most one entry afterwards
+  (export_test.go:57-61); `TestExportUsage` (64).
 - TLS creation is replaced in some unit tests by `unreadTLS`
   (main_test.go:102, used at 259). `TestConfigurationIsRefused` calls
-  `configure` with the real `mtls.NewServer` (main_test.go:135-138) but only
+  `configure` with the real `mtls.NewServer` (main_test.go:136-138) but only
   to see it stop at "server identity" on files that are no certificates;
   no test here makes it accept a certificate (docs/requests/T-080.md "Tests").
 
 Do not cover (from reading; not exhaustive):
 - No unit test of a successful export (`collected`, `write`, the
-  `receiptMismatch` branch at export.go:189-193, `NOT_COLLECTED` only with an
+  `receiptMismatch` branch at export.go:189-192, `NOT_COLLECTED` only with an
   empty state).
 - No test in this package of `inspectReceipts` with a receipt from another
   key, or of a state opened with a rotated key.
@@ -223,7 +225,7 @@ Do not cover (from reading; not exhaustive):
   an old receipt key is removed) is tied to D-19 (docs/requests/T-080.md).
 - D-08 Maximum transfer size: Provisional (64 MiB); `MaxPackageSize` comes
   from the record and `api.New` bounds it by `wire.ParserCeiling`
-  (api.go:124).
+  (api.go:123).
 - D-12 Persistent storage: Provisional (SD card in development).
 - D-13 HIGH and LOW handling policies: Open; no real data.
 - D-26 Retention, deletion, backup: Open.
@@ -246,13 +248,13 @@ Do not cover (from reading; not exhaustive):
    `OpenPackage` (internal/receipts/package.go:58) and `wire.OpenSigned`
    (internal/authorization/wire/signed.go:76).
 2. The algorithm of a record entry (main.go:342, 356) is tied to its purpose
-   at appliance.go:237; is the map `algorithms()` (appliance.go:55) right? What does `NewVerifyKey` do with a
+   at appliance.go:237; is the map `algorithms()` (appliance.go:56) right? What does `NewVerifyKey` do with a
    non-Ed25519 or small-order key? (A test expects refusal for small order.)
 3. The signing key is a raw seed file (main.go:404-408). Are file
    permissions, memory handling and seed zeroing in scope?
 4. `listed` compares KeyIDs (main.go:412-426). What is the key id
    derivation, and can two distinct keys share one?
-5. Export compares digests in a plain `!=` chain (export.go:189-192). Do
+5. Export compares digests in a plain `!=` chain (export.go:189-191). Do
    those values need a constant-time comparison, given the inputs are
    public digests?
 6. Export verifies the receipt under the drop's current keys. After a key
@@ -279,8 +281,8 @@ Do not cover (from reading; not exhaustive):
 
 ## 7. Method and limits
 
-Read: cmd/receiver/*.go (re-read against the cited lines in an adversarial
-pass), parts of internal/authorization/appliance/appliance.go, docs/DECISIONS.md, docs/requests/T-080.md and T-150.md
+Read: cmd/receiver/*.go (cited lines were compared with the files at 9c57a4e; the
+citation check found and fixed one wrong line number), parts of internal/authorization/appliance/appliance.go, docs/DECISIONS.md, docs/requests/T-080.md and T-150.md
 (first sections), parts of internal/api/api.go. Not read: internal/crypto,
 internal/receipts, internal/storage, internal/authorization, mtls and the
 acceptance tests. No test was run. Statements about those packages are

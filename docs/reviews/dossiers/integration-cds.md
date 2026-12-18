@@ -1,6 +1,6 @@
 # Review dossier: integration/cds
 
-**This is NOT a review.** It is a list of facts with file:line, made to help a human cryptographic reviewer. It makes no claim that anything is secure, correct or fit for use. Source: origin/main at 9c57a4e. Paths are under `integration/cds/` unless stated. Line numbers are from that commit.
+**This is NOT a review.** It is a list of facts with file:line, made to help a human cryptographic reviewer. It makes no claim that anything is secure, correct or fit for use. Source: origin/main at 9c57a4e (the cited lines are identical on origin/main ea7ede5). Paths are under `integration/cds/` unless stated. Line numbers are from that commit.
 
 ## 0. A correction to the brief
 
@@ -20,7 +20,7 @@ No mTLS and no signature or MAC check exists in this package. A reviewer looking
 
 - `Submit` (`submit.go:69`) copies one package file into the flow directory of the chosen route (`route-high/` or `route-low/`) of an ingress spool. It writes under a temporary name, syncs, renames to `<transfer id>.pkg`, and syncs the directory (`submit.go:57-60`, `102-117`).
 - `CheckSubmissionFlow` (`submit.go:163`) makes the route and flow-directory checks of Submit without changing anything.
-- `TransferStatus` (`status.go:38`) reads the status of one transfer from `<flow>/`, `<flow>/rejected/` and `<flow>/sent/`. It returns PENDING, CDS_SUBMITTED, TRANSFER_FAILED or UNKNOWN (`status.go:16-26`). Its comments say that CDS_SUBMITTED never means delivered (`status.go:17-18`, `doc.go:12-13`).
+- `TransferStatus` (`status.go:38`) reads the status of one transfer from `<flow>/`, `<flow>/rejected/` and `<flow>/sent/`. It returns PENDING, CDS_SUBMITTED, TRANSFER_FAILED or UNKNOWN (`status.go:17-29`). Its comments say that CDS_SUBMITTED never means delivered (`status.go:17-18`, `doc.go:12-13`).
 - `Receive` (`receive.go:82`) takes entries from an egress spool. A complete new package goes to the destination, a byte-identical duplicate is removed, and anything else is renamed into a quarantine directory (`receive.go:67-74`).
 - `check/main.go` is a command-line wrapper around those three, with JSON output and exit codes 0, 1, 2 and 3 (`check/main.go:31-37`).
 - `mock/main.go` has build tag `cdsmock` (`mock/main.go:1`). It copies packages from a flow directory to an egress spool, once. It first reads a record-10 configuration and refuses to run unless the environment is `development` or `test` (`mock/main.go:96-113`).
@@ -32,7 +32,7 @@ Size limit: the caller gives it. There is no default (`doc.go:15`). The ceiling 
 
 ### Keys, nonces, signatures
 
-None. See section 0. No secret is held, read or written anywhere in the package.
+None. See section 0. A grep of this package's files finds no key, nonce or signature handling; callers and `clapet/` were not read.
 
 The nearest things, none of them keys or nonces:
 
@@ -46,11 +46,11 @@ Caller-supplied values:
 | Input | Where handled |
 | --- | --- |
 | Route text, which must be exactly "HIGH" or "LOW" | `input.go:48-54`. Used again as the switch in `Route.flow` (`input.go:27-36`). |
-| Transfer id: 36 chars, lowercase hex, version 7, variant 8-b | `input.go:59-95`. The comment at `input.go:58` says an accepted value is safe in a file name. |
+| Transfer id: 36 chars, lowercase hex, version 7, variant 8-b | `input.go:59-95`. As the code's own comment at `input.go:56-58` puts it, an accepted value is safe as part of a file name; no test or analysis of that claim was read for this dossier. |
 | Spool entry name `<id>.pkg` | `input.go:99-105` |
 | Size limit, plain decimal, 1 to 64 MiB | `input.go:111-124` |
 | Declared package size, compared with the bytes actually read | `submit.go:407-416` (`checkLength`); `submit.go:124` re-checks after the copy; the temporary file is copied through a LimitReader of limit+1 bytes at `fsys.go:164` |
-| Package path: Lstat, regular-file check, open with O_NOFOLLOW and O_NONBLOCK, same-file check | `submit.go:382-403`, `fsys.go:106-115` |
+| Package path: Lstat, regular-file check, open with O_NOFOLLOW and O_NONBLOCK, same-file check | `submit.go:382-403` (O_NOFOLLOW and O_NONBLOCK at `submit.go:395`), `fsys.go:105-115` (`sameFileStill`) |
 | Spool and destination paths | `fsys.go:24-44` (OpenRoot with a "/." suffix so that a non-directory is refused and a pipe is not waited for) |
 | Command-line flags | `check/main.go:125-146` (flags), `150-160` (plainDecimal), `164-170` (limit); `mock/main.go` uses the `flag` package at `:69-80` |
 
@@ -59,7 +59,7 @@ Untrusted files and directory entries:
 | Input | Where handled |
 | --- | --- |
 | Entry names in the egress spool (any file name) | `receive.go:240-243`. A bad name is quarantined under the fixed stem "entry" (`receive.go:436-440`) because a name may be hostile or too long. |
-| Entry type (symlink, directory, pipe) | `receive.go:248-250` (Lstat, so a link is never followed); `receive.go:425` renames the entry itself |
+| Entry type (symlink, directory, pipe) | `receive.go:248-250` (it calls Lstat, which does not follow a link; not tested for this dossier); `receive.go:425` renames the entry itself |
 | Entry length (empty, over limit) | `receive.go:251-253`, `receive.go:274-283`; the bytes copied are re-counted at `receive.go:294`, `305-308` and `311-313` |
 | Entry changing while it is read | `fsys.go:119-129` (`unchanged`: same file, size, mtime), used at `receive.go:314`, `356`, `406` |
 | Existing destination file under the same name | `receive.go:254-271`. Byte comparison is at `receive.go:364-380`. It is a direct byte compare, not a hash. |
@@ -91,28 +91,30 @@ Facts the code states or depends on, each with the place:
 2. `TransferStatus` does not run the `apart` check (`doc.go:32-34`). In a spool where the routes are joined, an entry it reads may belong to the other flow (the same `doc.go` lines).
 3. A HIGH transfer must not reach `route-low`. `openFlow` refuses a route that is neither of the two (`submit.go:181-185`) and opens the flow directory that the route names (`submit.go:200-209`). There is one asymmetric case: for HIGH, a link inside the HIGH flow's own sent/ or rejected/ that leads out to the LOW flow is left to Submit, and `CheckSubmissionFlow` does not report it (`submit.go:233-241`, `272-284`).
 4. Submit publishes only after re-checking: the bytes read (`submit.go:124`), the flow directory identity (`:128-138`) and that the name is still free (`:139`).
-5. Pending, rejected and sent names are looked at in a set order, flow directory first, because the device moves entries from there (`submit.go:354-379`, `status.go` comment at `:36-38`).
-6. Resubmission defaults to refusal. `AllowSent` and `AllowRejected` are separate fields (`submit.go:29-35`, `submit.go:366-368`). The check command sets both to true (`check/main.go:194-195`). This is PROVISIONAL (`refusal.go:29-33`, `docs/requests/T-030.md` item 1).
-7. A received file is a fresh copy created with O_EXCL and mode 0600, then published with a hard link so that it never replaces an existing file (`fsys.go:153`, `receive.go:62`, `318`). The spool entry is removed only after the destination is synced (`receive.go:322-328`).
-8. The quarantine is on the same file system as the egress spool and entries are renamed with renameat, never copied (`doc.go:39-41`, `receive.go:425`). Otherwise the entry stays and a fault is reported.
+5. Pending, rejected and sent names are looked at in a set order, flow directory first, because the device moves entries from there (`submit.go:354-379`, `status.go:53-54`).
+6. Resubmission defaults to refusal. `AllowSent` and `AllowRejected` are separate fields (`submit.go:29-35`, `submit.go:366-368`). The check command sets both to true (`check/main.go:194-195`). This is PROVISIONAL (`refusal.go:27-34`, `docs/requests/T-030.md` item 1).
+7. A received file is a fresh copy created with O_EXCL and mode 0600, then published with a hard link so that, as its comment says, it does not replace an existing file (the claim was not tested here) (`fsys.go:153`, `receive.go:62`, `318`). The spool entry is removed only after the destination is synced (`receive.go:322-328`).
+8. The quarantine is on the same file system as the egress spool and entries are renamed with renameat, not copied, as the comments say (`doc.go:39-41`, `receive.go:425`). Otherwise the entry stays and a fault is reported.
 9. A leftover `.<id>.pkg.stp.tmp` is replaced by the next call (`doc.go:46-49`, `fsys.go:150`). Names that start with "." or end in ".tmp" are ignored by Receive (`input.go:128-130`).
 10. The size limit is bounded by 64 MiB (`input.go:11`), which D-08 ties to the wire parser ceiling.
 11. Submitted files get mode 0640 less umask. The device must be that user or in the group (`submit.go:54-55`, `doc.go:35-37`).
 12. Nothing here may say "delivered". Comments say so at `doc.go:12-13`, `status.go:17-18`, `receive.go:34-36` and `check/main.go:14-15`.
-13. No non-test file in the package imports `time` or a random-number package (grep). `doc.go:9-10` says it uses no clock. `clapet_test.go` does import `time`, for its waits on the device.
+13. No non-test file in the package imports `time` or a random-number package (grep). `doc.go:9-10` says it uses no clock. `clapet_test.go:23` and `mock/mock_test.go:17` import `time`; both are test files.
 14. The mock copies wherever it is pointed and enforces no boundary (`mock/main.go:10-12`). Its production-refusal reads the config's environment field only.
 
 ## 4. What the tests and fuzz tests cover, and what they do not
 
 ### Present
 
+This lists tests that exist. It does not say they pass (none was run) or what they cover beyond their names and the cited lines.
+
 - Real device: `clapet_test.go:159` (TestAgainstClapet) builds `clapet-sim` from `clapet/` with a policy edited to give route-low a 2048-byte limit (`:27-62`). No Skip calls exist in the package (grep). The package's tests need a working `make` and build tooling.
 - Submit: `submit_test.go` (TestSubmit, ...BesideAnyOtherFlow, ...Sizes, ...Refuses, ...Faults, ...OverLeftovers, ...Once, ...ThroughLinks), `retry_test.go`, `linked_test.go` (routes linked by links, five cases), `internal_test.go` (TestPublishChecksAgain, TestLockExcludes, TestPublishAllowsOnlyWhatWasNamed, TestWriteTemporary).
 - Receive: `receive_test.go` (outcomes, limit, unavailable directories, stopped runs, other file systems, concurrent runs "AtOnce" and "Crosswise"), `internal_test.go` (TestMoveOfAChangedFile, TestMoveRefusesWhatItRead, TestMoveReplacesNothing, TestDuplicateOf...).
-- Parsers: table tests and fuzz tests for each exported untrusted-input parser: `FuzzParseRoute`, `FuzzParseTransferID`, `FuzzParsePackageName`, `FuzzParseMaxPackageSize` (`input_test.go:140-198`).
+- Parsers: table tests and fuzz tests for each exported untrusted-input parser: `FuzzParseRoute`, `FuzzParseTransferID`, `FuzzParsePackageName`, `FuzzParseMaxPackageSize` (`input_test.go:140`, `159`, `179`, `198`; the last runs to the end of the file at line 225).
 - Other fuzz tests:
   - `FuzzReceive` (`receive_test.go:603`): arbitrary entry name, content, and an existing destination file.
-  - `FuzzTransferStatus` (`quality_test.go:46`) and `FuzzCheckSubmissionFlow` (`quality_test.go:92`): arbitrary route, id, spool path and a planted-tree bitmask. Both check that nothing in the tree changed.
+  - `FuzzTransferStatus` (`quality_test.go:46`): arbitrary route, id, spool path and a planted-tree bitmask. `FuzzCheckSubmissionFlow` (`quality_test.go:92`): arbitrary route, spool path and bitmask, with no id. Both check that nothing in the tree changed.
   - `FuzzRunArguments` and `FuzzPlainDecimal` (`check/main_test.go:210`, `225`).
   - `FuzzEnvironment` (`internal/appliance/environment_test.go:277`): seeded from the golden vectors `tests/fixtures/vectors/appliance.json` (`:32-38`). For an accepted input it checks that the first byte is 0xa9, that the bytes hold 0x04 followed by the environment as a text item (a substring test, not a position test), and that the input is refused if cut by one byte or extended by one zero byte.
 - The mock: `mock/mock_test.go` (TestBuiltOnlyUnderTheTag `:39`, TestMock `:123`).
@@ -125,7 +127,7 @@ Facts the code states or depends on, each with the place:
 - The fuzz tests build their trees on one file system in a temp dir. Behaviour on a second mount is tested only by the named "AnotherFileSystem" tests (`receive_test.go:495`, `509`). I did not check how they obtain a second file system, or whether they skip when it is not available (the Skip grep found none).
 - Tests run as one user. The mode 0640 group-read assumption (invariant 11) is not shown to hold for a real device user and group beyond what clapet_test exercises.
 - `TransferStatus` is tested against one flow joined to the other (`status_test.go:155`), which shows what it answers there. It still does not refuse.
-- Races (a file replaced after a look) are tested through hooks in `internal_test.go` and concurrent runs. Whether those cover every gap between check and use is for the reviewer to judge.
+- Races (a file replaced after a look) are exercised through hooks in `internal_test.go` and by concurrent runs. Which gaps between check and use they reach was not mapped here.
 - Mock: no fuzz test. Its production refusal is tested through `TestMock`, not fuzzed.
 - The gate also has coverage and mutation thresholds (D-28, D-29, both Provisional). I did not run the gate or any test for this dossier.
 
@@ -147,7 +149,7 @@ Facts the code states or depends on, each with the place:
 
 Choices made in this package that are PROVISIONAL and listed in `docs/requests/T-030.md`:
 
-- Refusal by default for `sent/` and `rejected/` (items 1; `refusal.go:29-33`).
+- Refusal by default for `sent/` and `rejected/` (items 1; `refusal.go:27-34`).
 - The two codes ALREADY_REJECTED and ALREADY_SUBMITTED, which are not in ACCEPTANCE.md.
 - The refusal of a HIGH submission when a link cannot be followed (`doc.go:24-25`, `submit.go:243-247`).
 - `TransferStatus` not running the `apart` check.

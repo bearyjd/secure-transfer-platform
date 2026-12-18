@@ -35,8 +35,8 @@ section 5.
   a file in `sent/` that it sees. It states no "delivered" state (status.go:12-19
   constants: TRANSFER_FAILED, PENDING, CDS_SUBMITTED, UNKNOWN).
 - The journal (jrnl:1-30) is the state directory: one directory per transfer id
-  holding `record` (JSON) and `package`. It is the only memory of used transfer
-  ids (jrnl:4-9).
+  holding `record` (JSON) and `package`. Its comment calls it the only memory
+  there is of what was sent (jrnl:4-9); `unused` also looks at the spool (send.go:128-136).
 - Exit codes: 0 accepted, 1 fault, 2 usage, 3 refused (src/main.go:54-59).
 
 The code states that this surface is provisional (src/main.go:14-20) and rests
@@ -49,9 +49,9 @@ on docs/ACCEPTANCE.md section 10 and docs/requests/T-006.md, T-050.md.
 | What | file:line |
 | --- | --- |
 | Appliance file is read (limit `appliance.Limit`) and parsed | src/checks.go:116-121 |
-| Appliance record's authorization-signing key accepted by `NewVerifier` (refuses bad keys) | checks.go:126 |
+| Appliance record's authorization-signing key passed to `NewVerifier`; the code comment says it refuses a key `internal/crypto` does not accept (not read here) | checks.go:124-128 |
 | Recipient public keys read from the appliance file: `routing.ReadKeys` | checks.go:129 (code in internal/routing/recipients.go:36) |
-| Recipient selection by route: HIGH -> HIGH keys; LOW -> LOW keys; LOW and `promotable` -> LOW and HIGH keys; a level with no key -> NO_RECIPIENT | internal/routing/recipients.go:90-125 (called at send.go:69 and retry.go:144) |
+| Recipient selection by route: HIGH -> HIGH keys; LOW -> LOW keys; LOW and `promotable` -> LOW and HIGH keys; a level with no key -> NO_RECIPIENT | internal/routing/recipients.go:89-130 (called at send.go:69 and retry.go:144) |
 | Own manifest-signing public keys, built into a `KeySet`; an entry `NewVerifyKey` refuses is skipped silently | checks.go:146-159 |
 | Signing key seed read from a file, limit `crypto.SeedSize` (32), `NewSigningKey` | checks.go:163-170 |
 | Seed's public key must equal one of the appliance's `manifest-signing` entries (byte compare, not constant time) | checks.go:172-177 |
@@ -59,7 +59,7 @@ on docs/ACCEPTANCE.md section 10 and docs/requests/T-006.md, T-050.md.
 | Recipient public keys stored raw, sorted, in the journal record | send.go:102, jrnl:76-77, jrnl:117-124 |
 | Seed file is read with `readFile` (no check of file mode or owner) | checks.go:275-294 |
 
-A grep of cmd/source for `identity` and `Decrypt` outside tests finds nothing; the package handles recipient public keys only.
+A grep of cmd/source for `identity` and `Decrypt` outside tests finds nothing.
 
 ### 2.2 Nonces and randomness
 
@@ -100,7 +100,7 @@ A grep of cmd/source for `identity` and `Decrypt` outside tests finds nothing; t
 | Authorization envelope, limit `authorization.Limit` | send.go:43 |
 | Policy file, limit `policy.Limit`, parsed by `policy.Parse` | checks.go:182-188 |
 | File to send: `ingestion.Take(ingest, item, MaxPackageSize)` (root-confined, O_NOFOLLOW, regular file, size bounds) | send.go:75; internal/ingestion/ingestion.go:59-104 |
-| Spool contents: `routing.Look`, `routing.OpenFlow`, `flow.Look` | send.go:129, retry.go:101, 170-174, status.go |
+| Spool contents: `routing.Look`, `routing.OpenFlow`, `flow.Look` | send.go:129, retry.go:169-174, status.go |
 | State directory contents: `Journal.Load`, `List`, `Package` read files that a person or another process may have changed; `decode` accepts only the exact form `encode` writes | jrnl:157-201, 282-306, 341-371, 504-515 |
 | Directory relationships (state vs spool vs ingest), via stat and SameFile | checks.go:211-265 |
 | What the adapter answers: compared to what was asked (id, flow, size) | send.go:251-254 |
@@ -109,18 +109,18 @@ A grep of cmd/source for `identity` and `Decrypt` outside tests finds nothing; t
 
 Taken from comments and code; none is verified here.
 
-1. A package goes into the flow of the authorization's signed route and no other
+1. The code puts a package into the flow of the authorization's signed route
    (src/main.go:22-25; send.go:223-233 uses `entry.Route`; the record's route is
    immutable in `Save`, jrnl:447-449). A route whose `Flow` lookup fails ends
    the run (send.go:223-226).
-2. A used transfer id is used for ever: the journal's comment says nothing removes a record (jrnl:4-5), and the
+2. The journal's comment says a used transfer id stays used: it says nothing removes a record (jrnl:4-5), and the
    only removals found by grep are of staging and `.record.new` files (jrnl:396,
    407, 456, 463).
    `unused` refuses on a record, and on the spool showing the id in either flow
    (send.go:120-138). Something unreadable under an id is an error, never "no
    record" (jrnl:27-29, 291-292).
-3. The record is durable before anything is created in the spool (send.go:105-109;
-   retry.go:87-91). `Create` writes package and record into a staging
+3. The code orders the record before anything is created in the spool (send.go:105-109;
+   retry.go:87-91); power-loss durability is untested (section 5). `Create` writes package and record into a staging
    directory, syncs, renames, then syncs the state directory (jrnl:394-427).
    After a kill, the staging directory counts for nothing (jrnl:15-16, 394-398).
 4. Attempts are recorded before the write, and are bounded by the policy's
@@ -130,7 +130,7 @@ Taken from comments and code; none is verified here.
    package digest or recipients (jrnl:447-449).
 5. One run at a time per state directory: `flock(LOCK_EX)` on the directory,
    advisory only ("binds only those who take it", jrnl:23-25, 263-272).
-6. `retry` sends the stored bytes: `Package` re-checks the SHA-256 against the
+6. `retry` reads the stored bytes: `Package` re-checks the SHA-256 against the
    record (jrnl:510) and `current` re-checks the manifest signature, source,
    recipient sets, recipient keys and size (retry.go:124-161).
 7. A HIGH package is meant to be encrypted only to HIGH keys, which the code
@@ -138,7 +138,7 @@ Taken from comments and code; none is verified here.
    `crypto.Encrypt(level, ...)`, "The wrapper refuses a recipient that does not
    fit the signed route" (send.go:174-175). Not verified here. The wrapper's own
    comment says it cannot notice a LOW key configured as HIGH
-   (internal/crypto/encrypt.go:222-226).
+   (internal/crypto/encrypt.go:224-226).
 8. The record and the package hold no clear content or provenance: "the package's
    contents are encrypted before they get here" (jrnl:19-21).
 9. Standard error is said to hold no content, provenance or private key
@@ -148,7 +148,6 @@ Taken from comments and code; none is verified here.
 10. "Submitted" is not delivered: no state says delivered. A send or retry
     answers `PENDING` (send.go:263; comment send.go:25-27); `status` can print
     `TRANSFER_FAILED`, `PENDING`, `CDS_SUBMITTED` or `UNKNOWN` (status.go:66-78).
-    AGENTS.md rule 9.
 11. The state directory must outlive reimaging; nothing detects a lost or
     older copy put back (jrnl:6-9, src/main.go:27-30). Anything about key
     material at rest is outside this package (docs/requests/T-006.md item 5).
@@ -160,8 +159,8 @@ Taken from comments and code; none is verified here.
     `--now` fixes it (checks.go:60-63). `seal` calls `s.clock()` at send.go:179,
     and the authorization is verified at send.go:47 (via `authorized`, called at
     send.go:56) and again at send.go:94, so the times can differ within one run.
-14. The CDS adapter checks the flow again when it writes (send.go:143-144);
-    `flowReady` is only an early check.
+14. The comment says the CDS adapter checks the flow again when it writes
+    (send.go:143-144; the adapter was not read here); `flowReady` is called an early check.
 
 ## 4. Choices the code itself says need a person
 
@@ -231,8 +230,9 @@ in those packages' own tests, which this dossier did not inspect.
   directory back, or a state directory on a network or union filesystem.
 - A signing key file's permission and ownership are not checked, and no test
   is known on it.
-- The test bench uses the standard library's `crypto/*` and `filippo.io/age`
-  in tests as AGENTS.md rule 7 allows; the wrappers are the code under test.
+- The cmd/source tests import the `internal/crypto` wrappers (bench_test.go:25,
+  send_test.go:16) and decrypt with `crypto.Decrypt` (send_test.go:90, 114);
+  they import neither `crypto/*` nor `filippo.io/age`.
 
 ## 6. Decisions it rests on (docs/DECISIONS.md)
 
@@ -245,7 +245,7 @@ in those packages' own tests, which this dossier did not inspect.
 | D-13 | Open: HIGH and LOW handling policies, incl. provenance on the label | The only policy form is a test form; a production appliance refuses it (checks.go:76-80) |
 | D-14 | Provisional: SOURCE's local policy file, changed only by reimaging | `policy.Release` decides `Promotable` and `MaxAttempts` (send.go:64, retry.go:57) |
 | D-15 | Decided: logical only | The wording of messages (AGENTS.md rule 10) |
-| D-16 | Provisional: promotable LOW is encrypted to both sets | `Select` (internal/routing/recipients.go:90-125) |
+| D-16 | Provisional: promotable LOW is encrypted to both sets | `Select` (internal/routing/recipients.go:89-130) |
 | D-19 | Provisional: hybrid post-quantum direction; X25519 stays what the code does; also a request of 2026-12-14 on naming the key in the label (docs/requests/D-19.md:60) | The recipient and signing key kinds; key rotation and protection of the signing seed at rest (T-006 item 5 says D-19) |
 | D-26 | Open: retention, deletion, backup | The journal keeps every record and package for ever (jrnl:4-5) |
 | D-12 | Provisional: SD card for development | The state directory's storage and its durability |
@@ -335,11 +335,11 @@ Scope
 
 ## 8. Limits of this dossier
 
-- Read in full: every non-test file in cmd/source and cmd/source/internal/journal.
+- Files read through, with no verdict on them: every non-test file in cmd/source and cmd/source/internal/journal.
 - Read in part: internal/crypto (encrypt.go, sign.go), internal/routing
   (recipients.go), internal/ingestion, internal/manifest (sealed.go head). The
   behaviour of `manifest.Build`, `manifest.Open`, `authorization.Verifier`,
   `policy.Parse`, `cds.Submit` and `appliance.Parse` was not read; their lines
   are named only where this package calls them.
 - Test files: names and a few bodies seen; not read in full. No test was run.
-- `age.Encrypt` is at internal/crypto/encrypt.go:~245 (approximate).
+- `age.Encrypt` is at internal/crypto/encrypt.go:244.

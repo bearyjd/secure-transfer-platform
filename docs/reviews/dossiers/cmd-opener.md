@@ -31,8 +31,8 @@ here beyond the lines named.
   only after all checks (main.go:12, open.go:40-43); the order of the calls in
   `openExport` is the one listed here.
 - Writes `content` and `authorization.cose` into a new directory made by one
-  rename (output.go:104-130). Prints one JSON line: `transfer_id`, `route`,
-  `collection`, `ingest`, `content_digest`, `content_size` (main.go:101-108).
+  rename (output.go:104-129). Prints one JSON line: `transfer_id`, `route`,
+  `collection`, `ingest`, `content_digest`, `content_size` (`result`, main.go:100-108).
   On refusal prints `{"code":...}` and exits 3; a fault exits 1; usage exits 2
   (main.go:31-35, 74-98).
 - Does not check expiry of the authorization, no `--now` (ACCEPTANCE.md section 13 preamble).
@@ -53,14 +53,14 @@ randomness use in cmd/opener or internal/retrieval.
 | --- | --- |
 | Identity file read, limit 256 bytes (an identity is 74) | main.go:37-38, 153, 163-178 |
 | Identity text passed as `string(identity)` to the parser; the Go string and the `[]byte` are not cleared | trust.go:41 |
-| Parse: exactly 74 bytes, prefix `AGE-SECRET-KEY-1`, no line end; error never quotes the input | internal/crypto/encrypt.go:155-165 |
+| Parse: exactly 74 bytes, prefix `AGE-SECRET-KEY-1`, no line end; comment at encrypt.go:153-154 says the error never quotes the input | internal/crypto/encrypt.go:155-165 |
 | Public key re-derived and compared by re-encoding | encrypt.go:171-190 (the comparison is at 186) |
 | `Identity` holds the age key behind a closure; `Format` prints `Identity(private)` | encrypt.go:131-138, 212-214 |
 | `SecretText()` returns the private key text (called by tests and by `cmd/transferctl/devinit.go:151`; not by `cmd/opener` or non-test `internal/retrieval` code) | encrypt.go:203 |
 | Identity used once, to decrypt | open.go:61 -> encrypt.go:299 |
 | Drop record: own receipt keys of the role's purpose, trusted `manifest-signing` keys, `max_package_size` | trust.go:64-106 |
 | CONTROL record: own `authorization-signing` keys, environment | trust.go:110-127 |
-| Verify keys built with `NewVerifyKey` (Ed25519 only, 32 bytes, small-order points refused by byte comparison) | trust.go:87, 136; internal/crypto/sign.go:117-150 |
+| Verify keys built with `NewVerifyKey` (Ed25519 only, 32 bytes, small-order points refused by byte comparison) | trust.go:87, 136; internal/crypto/sign.go:117-148 |
 | Key sets: one entry per key id, appliance id checked | internal/authorization/wire/signed.go:41-53 |
 | Receipt key set built from the drop's keys: HIGH-DROP gets `high` only, LOW-DROP `low` only | trust.go:94-98; receipts/receipt.go:54-75 (`NewReceiptKeys`) |
 | The records are read as lists of public keys, not verified as signed by anything the opener holds. `appliance.Parse` checks them against record 10 rules | trust.go:65, 112; internal/authorization/appliance/appliance.go:117 |
@@ -83,15 +83,15 @@ randomness use in cmd/opener or internal/retrieval.
 
 | Input | Where handled | Bound |
 | --- | --- | --- |
-| Export directory path and its entries | export.go:52-81 (`readExport`), 83-107, 109-131 | exactly `package.pkg` and `receipt.cose`; `os.Root`, `O_NOFOLLOW|O_NONBLOCK`, `SameFile` before and after open (export.go:64, 93, 118, 127) |
-| `receipt.cose` bytes | export.go:130; receipts `ReceiptLimit` | reads limit+1 so verification refuses a longer file |
+| Export directory path and its entries | export.go:52-81 (`readExport` is 52-79), `holdsTheTwo` 81-106, `readEntry` 108-131 | exactly `package.pkg` and `receipt.cose`; `os.Root`, `O_NOFOLLOW|O_NONBLOCK`, `SameFile` checks at export.go:93 and 127; the opens are `OpenRoot` (export.go:64) and `OpenFile` (export.go:118) |
+| `receipt.cose` bytes | export.go:130; receipts `ReceiptLimit` | reads limit+1 bytes (export.go:130); what verification does with a longer file I did not read in full |
 | `package.pkg` bytes | export.go:130; manifest `PackageLimit` | reads limit+1 |
 | Package size against the drop's `max_package_size` | open.go:54-56 | after verification (step 9), not before |
 | CBOR decode of package, manifest, receipt, sealed contents | receipts/package.go:58 (`boundItems`, decoder), manifest/package.go:86, manifest/sealed.go:86 via `wire.Decode` | `wire.ParserCeiling` 64 MiB (authorization/wire/record.go:17; `crypto.ParserCeiling` is the same size, crypto/crypto.go:32) |
-| Age ciphertext | crypto/encrypt.go:299-325, `x25519Only` 330-347 | at most 64 MiB, at most 64 stanzas, all X25519, binary form; plaintext buffered whole in memory |
+| Age ciphertext | crypto/encrypt.go:299-328, `x25519Only` from 330 (to 347) | at most 64 MiB, at most 64 stanzas, all X25519, binary form; plaintext buffered whole in memory |
 | Decrypted plaintext | open.go:65 `Unseal` | `SealedLimit` (manifest/sealed.go) |
-| Sealed `content` | open.go:74-77; output.go:104-130 | opaque; written byte for byte; never executed or parsed. Files mode 0600 (output.go:133-138) |
-| `--out` path | output.go:33-72 | `Lstat`, `EvalSymlinks` of parent, `within` walks `..` with `SameFile` (output.go:76-101) |
+| Sealed `content` | open.go:74-77; output.go:104-129 | comment at open.go:16-17 calls it opaque; `write` writes the bytes (output.go:104-129); `Unseal` parses the sealed record that holds it. Files mode 0600 (output.go:133-138) |
+| `--out` path | output.go:33-70 | `Lstat`, `EvalSymlinks` of parent, `within` walks `..` with `SameFile` (output.go:76-99) |
 | Appliance and identity files | main.go:145-178 | 65536 (`appliance.Limit`) and 256 bytes |
 | Command-line arguments | main.go:53-71 | operator input, trusted by assumption |
 
@@ -109,11 +109,11 @@ Each is stated by a comment or doc; none is proven here.
 2. The `appliance_id` inside each key entry names the real owner. The receipt's
    `receiver` is compared with the signing key's appliance id
    (receipts/receipt.go:108), so this rests on record 10 being right.
-3. The receipt key of a drop role is the only receipt key accepted, so a LOW
-   receipt at a HIGH drop is `UNTRUSTED_KEY` (trust.go:94-98; at33_test.go:114).
-4. Verification precedes decryption: receipt (steps 6-7), package signature and
+3. The receipt key of a drop role is the only receipt key accepted, so, by the code at trust.go:94-98 and the test name at at33_test.go:114 (not run), a LOW
+   receipt at a HIGH drop is `UNTRUSTED_KEY`.
+4. By the order of calls and the comment, verification precedes decryption: receipt (steps 6-7), package signature and
    ciphertext digest (step 8), size (9), receipt match (10), then decrypt (11)
-   (open.go:44-66). "The bytes judged are the bytes decrypted": `pkg.Ciphertext`
+   (open.go:44-66). The comment says "the bytes judged are the bytes decrypted"; by reading, `pkg.Ciphertext`
    comes out of `manifest.Open` after the digest check (manifest/package.go:109-116).
 5. By the comment at encrypt.go:297, a successful age decrypt shows the file is intact and was made for this key,
    and **nothing about who made it**; anyone with the public key can encrypt
@@ -123,14 +123,14 @@ Each is stated by a comment or doc; none is proven here.
    transfer id and route equality (open.go:69-73).
 7. `route`/level separation (HIGH package not opened by LOW identity) rests on
    the encrypting side (SOURCE) having encrypted to the right set; the opener
-   does not check the manifest's `recipients` against its identity. (The
-   decrypt either works with the key it was given or does not.)
+   does not check the manifest's `recipients` (manifest.go:64-66) against its identity.
 8. The identity is one X25519 key. A hybrid or other identity is refused
-   (encrypt.go:155-165); D-19 says hybrid is the chosen direction but nothing
-   on main uses it.
+   (encrypt.go:155-165); D-19 says hybrid is the chosen direction; the samples in
+   `internal/crypto/samples` (hybrid.go) exist at 9c57a4e, and no non-test code imports that
+   package (grep), while DECISIONS.md:33 calls these samples "not merged".
 9. The export directory and `--out` parent are not changed by another process
    during the run. The code has `SameFile` checks that aim at this (export.go:93,
-   127; output.go:76-101) but `--out` is created by `MkdirTemp` then `Rename`
+   127; output.go:76-99) but `--out` is created by `MkdirTemp` then `Rename`
    (output.go:105, 125) on a path resolved earlier (output.go:57); I did not
    analyse races on rename.
 10. A killed or faulted write may leave `.stp-opener-*` holding plaintext
@@ -160,7 +160,7 @@ Each is stated by a comment or doc; none is proven here.
   groups: receiptsNotTaken, receiptsOfLowDrop, packagesNotTaken,
   packagesOverLimit, receiptsOfOtherPackages, ciphertextsNotOpened,
   authorizationsNotTaken, manifestsAgainstSealed, exportsNotTaken,
-  openerConfigRefused, openerOutputsRefused, openerOrder (at33_test.go:29-35).
+  openerConfigRefused, openerOutputsRefused, openerOrder (at33_test.go:25-33, list at 26-30).
   at32_test.go and at33_test.go run against the real binary built by
   `judge.Build(t, openerPackage)` (at32_test.go:15, at33_test.go:18). The
   self-tests, `self_opener_test.go:19, 44`, run the same bodies against the
@@ -195,7 +195,7 @@ Each is stated by a comment or doc; none is proven here.
 - Nothing checks that the opener's output (`content_digest`) is stable across
   runs or that stdout holds no secret (D-39 covers other programs; the opener
   is not on its list in DECISIONS.md:48). ACCEPTANCE section 13.3 says nothing
-  secret is printed; I found no judging test of that for the opener.
+  secret is printed; I found no test that scans the opener's stdout for a key; tests/acceptance/opener_test.go:40-47, 282-293 scan a refused run's files for contents, and judge/line.go:210 rejects stdout members outside the contract.
 - I did not run the tests, the gate, mutation or coverage numbers (D-28, D-29).
 
 ## 5. Provisional or open decisions it rests on (docs/DECISIONS.md)
@@ -246,11 +246,11 @@ That document line and the repository disagree; I did not edit it.
    (`KeyIDOf`, digest.go:50) need to?
 10. Replay: no state is kept, and expiry is not checked. A valid older export
     opens again (TM-43). Is that fine, given opening sends nothing back?
-11. Output: is mode 0700/0600 plus rename (output.go:104-130) enough on the
+11. Output: is mode 0700/0600 plus rename (output.go:104-129) enough on the
     target filesystem? What about `MkdirTemp` in a world-writable parent, the
     leftover directory, and the use of `os.RemoveAll(temp)` on a name that is
     made by the program (output.go:110)?
-12. `within` follows `..` upward with `os.Stat` (output.go:76-101). Are there
+12. `within` follows `..` upward with `os.Stat` (output.go:76-99). Are there
     cases (bind mounts, a root where `..` is itself) it does not handle?
 13. Error text: `CannotDecrypt` carries the crypto error string
     (open.go:63) and goes to stderr. Does any such string repeat input?
@@ -271,4 +271,4 @@ docs/ACCEPTANCE.md section 13; docs/DECISIONS.md; docs/THREAT-MODEL.md TM-40 to
 TM-44; docs/ARCHITECTURE.md:34; docs/requests/D-19.md. Not read in full:
 tests/acceptance/at33_test.go and opener_test.go (headers and function names
 only), internal/authorization/appliance, internal/authorization/verify.go,
-the vendored `filippo.io/age`.
+the `filippo.io/age` module (go.mod:6, v1.4.0; no vendor directory).

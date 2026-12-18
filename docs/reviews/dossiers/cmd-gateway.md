@@ -28,8 +28,11 @@ verification, queue and upload are in other packages (listed under
 - Order of whole-run checks (main.go:231-233, 236-272): appliance record
   (CONFIG_INVALID) -> four TLS files (CONFIG_INVALID) -> client made
   (CONFIG_INVALID) -> `--now` on production (TEST_CLOCK_REFUSED) ->
-  `--crash-at` on production (TEST_HOOK_REFUSED) -> `queue.Run`. No
-  connection is opened by the client constructor (main.go:68).
+  `--crash-at` on production (TEST_HOOK_REFUSED) -> `queue.Run`. A comment
+  says the client constructor opens no connection (main.go:68); the NewClient
+  doc says trust of the server certificate is judged at each connection, not
+  in the constructor (mtls/client.go:152-153); its body was not read for
+  whether it dials.
 - `status` reads the appliance file and the state dir only (main.go:224-229).
 
 ## 2. Where keys, nonces, signatures and untrusted input are handled
@@ -40,15 +43,17 @@ Nonces: none in this package. No randomness, no clock reads are in it
 Keys and signatures:
 - Trusted verification keys are built from the appliance record's `trusted`
   entries with purpose `manifest-signing` only; other purposes are skipped
-  in this code (config.go:55-65). That skip is not reached for a record that
-  `appliance.Parse` accepted: Parse refuses a trusted purpose the role may not
-  have (appliance.go:75-76, 266-267), and a gateway role may trust
-  `manifest-signing` only. The test "a purpose a gateway has not"
-  (main_test.go:316-319) ends in CONFIG_INVALID by that route.
+  in this code (config.go:55-65). `appliance.Parse` refuses a trusted purpose
+  the role may not have (appliance.go:75-76, 266-267), and a gateway role may
+  trust `manifest-signing` only; whether every path of Parse does so was not
+  traced here. The test "a purpose a gateway has not"
+  (main_test.go:316-319) expects CONFIG_INVALID; which check produces it was
+  not traced.
   `crypto.NewVerifyKey(entry.Algorithm, entry.PublicKey[:])` is at
   config.go:60 (defined internal/crypto/sign.go:117). It refuses any
   algorithm but `AlgEd25519`, any length but `PublicKeySize` and small-order
-  points (sign.go:118-123); the test names a small-order key as refused
+  points (sign.go:118-126: algorithm 118-120, length 121-123, small order
+  124-126); the test names a small-order key as refused
   (main_test.go:312-315).
 - Key set built by `wire.NewKeySet` (config.go:66; internal/authorization/wire/signed.go:41),
   which refuses a bad appliance id and a duplicate key id (signed.go:44-54).
@@ -69,8 +74,9 @@ Keys and signatures:
   `mtls.ClientFiles.ClientKey` (config.go:87, main.go:244).
   Parsing and the TLS config are in internal/crypto/mtls/client.go:154-190
   (TLS 1.3 only, line 175-176; `ServerName` = URL host, 177; client cert
-  always sent, 179-184; session tickets off, 186; pinned server cert and drop
-  name via `VerifyConnection: pinned(...)`, 189; `pinned` is at 223).
+  always sent, 179-184; session tickets off, 186; `VerifyConnection` is set to
+  `pinned(server.Raw, drop)`, 189; `pinned` starts at 223 and its body was
+  not read here).
 - The test at main_test.go:339-349 checks stderr does not contain a
   credential file's content.
 
@@ -113,18 +119,21 @@ Test-only controls:
   the gateway's gets the code WRONG_ROUTE (intake.go:460-461; the gateway test
   at main_test.go:253-256 sees that code and no upload). AGENTS.md rule 8
   says a HIGH transfer is never sent by a LOW path.
-- The trust anchor for package signatures is the appliance file alone
-  (config.go:20-21 comment; main.go does not accept a key flag).
+- The keys this package passes to the queue for package signatures come from
+  the appliance file (config.go:20-21 comment; main.go has no key flag for
+  them). Other inputs of the queue were not read.
 - Callee `mtls.NewClient` must refuse a bad drop name and malformed TLS
   files; this package only reads bytes (config.go:72-73 comment;
   mtls/client.go:155-171).
-- `queue.Run` must not open a connection or change state before the whole-run
-  checks pass; this package orders its checks so that is possible
-  (main.go:232-233) and the test checks nothing was done on refusal
-  (main_test.go:290-295, 331-334).
-- Production appliances never accept `--now` or `--crash-at` (main.go:251, 263).
-- TLS validation of certificate time uses the system clock, not `--now`
-  (main.go:248-250).
+- This package runs its whole-run checks before calling `queue.Run`
+  (main.go:232-233) and the tests check nothing was done on refusal
+  (main_test.go:290-295, 331-334). What `queue.Run` does was not read here.
+- Two checks refuse `--now` and `--crash-at` when the appliance record's
+  environment is production (main.go:251, 263); the value comes from the
+  appliance file (see Question 7).
+- A comment says TLS judges certificates by the system clock and `--now` goes
+  no further (main.go:248-250); the tls.Config at mtls/client.go:174-190 sets
+  no time field; no test of this was found.
 - `refused` and `queue.Refusal` errors map to exit 3 and a code; any other
   error is a fault with exit 1 and empty stdout (main.go:207-214).
 - Output is one JSON line; a write failure is a fault (main.go:277-282).
@@ -137,8 +146,9 @@ Covered (cmd/gateway/main_test.go):
   `connect`); order of whole-run checks (272-301); thirteen configuration
   refusals including small-order key, wrong role, wrong purpose, long files,
   missing files (303-336); the real `mtls.NewClient` refuses stand-in files
-  (339-349); status needs only the appliance file (351-361); each crash point
-  (363-382); fault prints nothing on stdout (384-393); unwritable
+  (339-349); status needs only the appliance file (351-361); five crash
+  points are tried, and only "taken" and "queued" reach the kill hook (the
+  test's comment at 376; 363-382); fault prints nothing on stdout (384-393); unwritable
   stdout/stderr (398-410); usage cases including odd `--now` forms
   (412-449); example YAML files name real flags and the right drop
   (451-479).
@@ -193,9 +203,9 @@ Ids below are from the table; statuses as written there.
 - D-39 Provisional: judged tests fail a run whose stdout/stderr holds a
   secret; "nothing on `main` judges this yet" per the record.
 - D-40 Provisional: Design 1; whether a HIGH transfer may go through LOW
-  infrastructure as ciphertext. The code refuses any route mismatch
-  (intake.go:460-461); that is the behaviour rule 8 asks for, and the code
-  does not name D-40.
+  infrastructure as ciphertext. The code answers a route mismatch with
+  WRONG_ROUTE (intake.go:460-461); the code does not name D-40. Whether this
+  meets AGENTS.md rule 8 was not judged here.
 - D-01..D-05 concern the CDS and are only context here; D-15 (logical
   enforcement of cloud promotion) is not about this package.
 

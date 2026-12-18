@@ -15,17 +15,17 @@ Package doc: routing.go:1-13. It has two parts.
 1. Flow directories (routing.go). Maps a route to a spool subdirectory, `route-high` or `route-low` (routing.go:35-36; `Flow` at :61-70, any value other than exactly HIGH or LOW gives `errRoute`). `Directories` (:76-83) returns the spool and each flow's dir, sent/ and rejected/ by plain concatenation. `OpenFlow` (:116-151) opens a flow directory, `Look` (:162-180) and `IsRejected` (:183) report whether `<transfer id>.pkg` is present in the flow dir, rejected/ and sent/, and `Look` (package func, :206-221) wraps both. It only reads the spool; writing is the CDS adapter's (:9-12).
 2. Recipient keys (recipients.go). `ReadKeys` (:36-71) turns the appliance trust entries of purpose recipient-high/recipient-low into usable keys per level. `Keys.Select` (:98-130) picks the recipients for a package: HIGH gives HIGH keys only; LOW not promotable gives LOW keys; LOW promotable gives HIGH keys then LOW keys (D-16). A level needed with no key is refused `NO_RECIPIENT` (:116-117). More than `crypto.MaxRecipients` (64, internal/crypto/encrypt.go:25) is an error (:125-126). `PublicKeys` is sorted bytewise (:128).
 
-Callers outside the package: cmd/source/checks.go:88 (Directories), :129 (ReadKeys); cmd/source/send.go:69 (Select), :128-129 (Routes, Look), :161-170 (Selection used in `crypto.Encrypt(to.Level(), sealed, to.Recipients)`), :223 (Flow); cmd/source/retry.go:101, :144 (Select), :169 (OpenFlow); cmd/source/status.go:44; internal/manifest/manifest.go:13 (comment only).
+Callers outside the package: cmd/source/checks.go:88 (Directories), :129 (ReadKeys); cmd/source/send.go:69 (Select), :128-129 (Routes, Look), :161 (`seal` takes a `routing.Selection`) and :175 (`crypto.Encrypt(to.Level(), sealed, to.Recipients)`), :223 (Flow); cmd/source/retry.go:101, :144 (Select), :169 (OpenFlow); cmd/source/status.go:44; internal/manifest/manifest.go:13 (comment only).
 
 ## 2. Where it handles keys, nonces, signatures or untrusted input
 
 Keys
 - recipients.go:19-28: `Keys` and `key` hold `crypto.Recipient` plus the raw 32-byte public key.
 - recipients.go:37-39, 47-52: reads `config.Trusted` entries; purpose switch at :41-48 (other purposes skipped silently, `continue` at :47). Level is derived from the purpose string only.
-- recipients.go:49-52: a map from raw public key to purpose; the same key under both recipient purposes is refused (error at :50). Same key twice at one level is not refused; it is appended twice (:64-68). The comment at :35-36 says the comparison "cannot show who holds a key".
+- recipients.go:49-52: a map from raw public key to purpose; the same key under both recipient purposes is refused (error at :50). Same key twice at one level is not refused; it is appended twice (:64-68). The comment at :35 says the comparison "cannot show who holds a key".
 - recipients.go:53: `crypto.NewRecipient(entry.Purpose, entry.Algorithm, entry.PublicKey[:])`. Canonical-encoding, algorithm and length checks are done there (internal/crypto/encrypt.go:66-100), not here.
 - recipients.go:57-63: a one-byte test encryption to each key, to find keys that only `Encrypt` refuses (the code comment at :57-59 says only that some keys are refused only on encryption; internal/crypto/encrypt.go:65 names low-order points as refused by `Encrypt`). Output is discarded.
-- recipients.go:102-123: the selection; keys come back in the order of `config.Trusted` in `Recipients`, sorted bytewise in `PublicKeys` only (:128). The two slices therefore need not be in the same order.
+- recipients.go:102-123: the selection; within a level, keys come back in the order of `config.Trusted` in `Recipients`; for LOW promotable the HIGH set comes first, then the LOW set (:108, loop at :115-123), whatever the order in `config.Trusted`. `PublicKeys` is sorted bytewise (:128). The two slices therefore need not be in the same order.
 - recipients.go:17-18 doc: which keys a package is encrypted to "is a cryptographic choice that a person has to confirm" (docs/requests/T-006.md item 3).
 - recipients.go:87: `crypto.Level(s.Route)` is a direct conversion of the route string to a level.
 
@@ -39,7 +39,7 @@ Untrusted input
   - :121 refuses empty spool.
   - :124 builds `spool + "/" + name`, nothing cleaned.
   - :125 `os.Lstat`; absent or ENOTDIR gives FLOW_UNAVAILABLE (:126-128); other Lstat errors are faults (:129-131); a non-directory (including a symlink) gives FLOW_UNAVAILABLE (:132-134).
-  - :137 `os.OpenRoot(path + "/.")`, which follows a link if one has appeared since the Lstat; :143-149 `os.SameFile(seen, opened)` detects that and refuses with `errChanged`.
+  - :137 `os.OpenRoot(path + "/.")`, which follows a link if one has appeared since the Lstat; :143-149 `os.SameFile(seen, opened)` is compared, and if they differ the function returns FLOW_UNAVAILABLE wrapping `errChanged`. No test was found that changes the directory between the Lstat and the open (section 4).
   - The spool itself may be a symlink (:108-109; test routing_test.go:143).
 - routing.go:162-200 `Look`/`lookup`: all lookups go through `os.Root.Lstat`, links not followed (:192); a name is `id.String() + ".pkg"` (:163) with fixed `sent/`, `rejected/` prefixes. Lookup order: pending, rejected, sent (:165-176).
 - routing.go:193 treats ENOENT and ENOTDIR as "nothing there"; other errors are faults (:196-198).
@@ -49,19 +49,19 @@ Untrusted input
 
 ## 3. Invariants the code relies on
 
-Stated in the code or docs:
+Statements found in code comments or docs (listed as facts; none was checked here as a guarantee):
 - Two routes, none a default; nothing turns one into the other (routing.go:5-7).
 - A HIGH transfer has the HIGH flow directory and HIGH recipients, or nothing (:7). A level with no key is never stood in for by another (recipients.go:93-96).
 - Nothing read from a spool says anything was delivered; sent/ means submitted (:10-12, :94-96).
 - An empty `Keys` refuses every route (recipients.go:15-16, :117).
 - A flow directory name must be a directory itself, not a link (routing.go:110-111, :132).
-- The device moves a package from the flow directory to rejected/ or sent/, so looking in that order still sees a package that moves meanwhile (:156-158). Relies on the device's behaviour (docs/CDS-INTEGRATION.md items 2 to 5 describe `sent/`, `rejected/` and a gateway moving accepted files), not enforced here.
-- A held `FlowDir` keeps looking in the directory opened, whatever its name later leads to (:102-103; test routing_test.go:276-289).
+- The comment at :156-158 says the device moves a package from the flow directory to rejected/ or sent/, and that looking in that order still sees a package that moves meanwhile. This depends on the device's behaviour (docs/CDS-INTEGRATION.md items 2 to 5 describe `sent/`, `rejected/` and a gateway moving accepted files), not enforced here.
+- The comment at :102-103 says a held `FlowDir` keeps looking in the directory opened, whatever its name later leads to. One test is at routing_test.go:276-289.
 
 Implicit, to check:
-- `Select` does not check that `route` and `promotable` come from an already verified authorization; callers pass `record.Route` and `rule.Promotable` (cmd/source/send.go:69, retry.go:144).
-- The route-to-level conversion at recipients.go:87 relies on the string values of `authorization.Route` and `crypto.Level` being equal; the test is at recipients_test.go:61 (encryption round trip) and crypto's own refusal of a recipient that does not fit the level (cmd/source/send.go comment at :174).
-- Level of a key is the trust entry's purpose; nothing in a key says who holds it (internal/crypto/encrypt.go:64).
+- `Select` does not check that `route` and `promotable` come from an already verified authorization; send.go:69 passes `record.Route` and `rule.Promotable`; retry.go:144 passes `entry.Route` (a journal entry, not an authorization record) and `rule.Promotable`.
+- The route-to-level conversion at recipients.go:87 relies on the string values of `authorization.Route` and `crypto.Level` being equal; the test is at recipients_test.go:61 (encryption round trip); the comment at cmd/source/send.go:174 says the wrapper refuses a recipient that does not fit the signed route (the check in internal/crypto was not located for this dossier).
+- Level of a key is the trust entry's purpose; nothing in a key says who holds it (internal/crypto/encrypt.go:64, comment).
 - Duplicate-key detection (recipients.go:49-52) compares raw bytes and runs before `NewRecipient` (:53), so it sees the bytes as given, including ones `NewRecipient` then refuses; the function returns an error for those, so the map entry is not used afterwards.
 - TOCTOU between OpenFlow and later writes by the adapter is not handled here; the Lstat/OpenRoot/SameFile sequence only covers the open.
 - The "changed" refusal is coded FLOW_UNAVAILABLE internally (:148) but package `Look` turns it into a fault (:209); a caller of `OpenFlow` directly sees the code.
@@ -71,7 +71,7 @@ Implicit, to check:
 Fuzz tests (AGENTS.md requires one for every exported function parsing untrusted input):
 - `FuzzFlow` (quality_test.go:33): any string as a route; a name only for exactly HIGH or LOW; no name with an error.
 - `FuzzFlowDir` (quality_test.go:54): any route, a sub-path of the spool, and planted entries (bitmasks); `OpenFlow` gives a dir or an error not both; `Look`, `IsRejected` and package `Look` agree with what was planted, only in the flow named by the route; for a valid route and the spool's own path, a failed open is always an error with a code (quality_test.go:77-78).
-- `FuzzReadKeys` (recipients_test.go:230-256): any bytes as one key at either level: accepted means selectable at its own level, refused at the other level, and encryptable.
+- `FuzzReadKeys` (recipients_test.go:230-256): any bytes as one key at either level: the test asserts that an accepted key is selectable at its own level, refused at the other level, and that encryption to it succeeds.
 
 Unit tests: routing_test.go:44 (Flow names), :104 (Directories), :116 (only a directory itself opens, with `breakFlow` variants at :68), :143 (spool reached through a link), :154 (no spool), :169 (each place seen), :238 (no subdirectories), :253 (a link out of sent/ or rejected/ is a fault, not a refusal, not "absent"), :276 (FlowDir stays the opened directory). recipients_test.go:61 (Select encrypts to the route's recipients, per level and promotable), :124 (missing level gives NO_RECIPIENT and no recipients returned; zero `Keys`; routes "", "high", "MEDIUM" refused), :161 (bound of 64), :172 (all-zero, point one, top bit set, p, and a non-X25519 algorithm are refused), :208 (one key at both levels).
 
@@ -89,7 +89,7 @@ Not covered, from reading the tests (not exhaustive):
 ## 5. Provisional or open decisions it rests on (docs/DECISIONS.md)
 
 - D-16, Provisional: "SOURCE encrypts promotable LOW packages to both recipient sets". This is what `Select` does (recipients.go:93, :107-108).
-- D-19, Provisional (key provisioning and rotation): the register text says hybrid post-quantum age recipients are the chosen direction but nothing on main uses them; X25519 stays the behaviour until a task, a contract change and a person's cryptographic review say otherwise. `NewRecipient` accepts only X25519 and marks the age calls with a deprecation note (internal/crypto/encrypt.go, `nolint:staticcheck` lines). docs/requests/D-19.md is on origin/main (added by 9c57a4e, the base of this dossier; a commit with the same title is 6085702 on request/D-19-key-id-in-label); its title says it concerns naming the recipient key in the label; not read for this dossier.
+- D-19, Provisional (key provisioning and rotation): the register text says hybrid post-quantum age recipients are the chosen direction but nothing on main uses them; X25519 stays the behaviour until a task, a contract change and a person's cryptographic review say otherwise. `NewRecipient` accepts only X25519 and marks the age calls with a deprecation note (internal/crypto/encrypt.go, `nolint:staticcheck` lines). docs/requests/D-19.md existed before 9c57a4e (the base of this dossier); 9c57a4e appended a 50-line section to it, titled as a request on whether the label should name the recipient key (the file is 108 lines at that commit; a commit with the same title, 6085702, is on request/D-19-key-id-in-label and also adds 50 lines). That section was not read for this dossier beyond its title.
 - D-06, Decided: file spool, clapet contract version 1 (docs/DECISIONS.md:20). The directory names `route-high`, `route-low`, `sent`, `rejected` are in routing.go:35-40 and docs/CDS-INTEGRATION.md.
 - D-11, Provisional: each transfer sent twice; `retry` uses `OpenFlow`/`Look` (retry.go:101, :169).
 - D-13, Open: exact HIGH and LOW handling policies, written by the owner before any real data.

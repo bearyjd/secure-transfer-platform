@@ -4,7 +4,7 @@
 cryptographic reviewer. It makes no claim that anything is secure, correct or
 fit for real data. Source: origin/main at 9c57a4e, files
 `internal/storage/{storage,entry,outbox,source}.go` (839 lines: 549, 79, 97, 114) plus tests.
-Line numbers are in the named file at commit 9c57a4e. (An earlier draft of this
+Line numbers are in the named file at commit 9c57a4e (the cited files in internal/storage, cmd/receiver, internal/api and tests/acceptance are identical on main at ea7ede5). (An earlier draft of this
 dossier counted the four files as one concatenated text; those numbers were
 converted to per-file lines.) I could not run the tests or
 coverage: `go` is not installed in this environment. Everything below about
@@ -41,7 +41,9 @@ The package never parses, verifies or signs records itself (storage.go:16). The
 caller supplies `inspect` (verify and describe a receipt) and `sign`.
 
 Callers: `cmd/receiver/main.go:204,215,375-385`, `cmd/receiver/export.go:63,166,207`,
-`internal/api/api.go:276,297`.
+`internal/api/api.go:261,319,335,385,457` (calls to `Receipts`, `Commit`,
+`Outbox.Put`, `Hold`, `Audit`; 276 and 297 are the `storage.Package` field and
+its construction).
 
 ## 2. Where it handles keys, nonces, signatures or untrusted input
 
@@ -65,7 +67,7 @@ the outcome or package. `Hold` stores whatever `envelope` it is given
 | Transfer id, becomes a file name | storage.go:63, 94, 407; outbox.go:49 | Regexp `^[0-9a-f]{8}-...-7...-[89ab]...-[0-9a-f]{12}$` before use. `Receipts(id)` (312-324) only compares, makes no path. `Reader.Collected(id)` (source.go:101) looks up a map, so a path is only made from an id that came from a verified receipt. |
 | Digest, becomes a file name | storage.go:65, 95, 411 | `^[0-9a-f]{64}$`. |
 | Package bytes | storage.go:94 | length 1..64 MiB (`maxPackage`, 52). Content is opaque; not parsed. |
-| Receipt / audit bytes | storage.go:356, 343, 194; source.go:52; outbox.go:49 | length 1..1024 at write (`Outbox.Put` checks the receipt only; it checks no package size, outbox.go:49); reads capped at 1024. |
+| Receipt / audit bytes | storage.go:356, 343, 194; source.go:52; outbox.go:49 | length 1..1024 at write (`Outbox.Put` checks the package is non-empty and sets no maximum, outbox.go:49); reads capped at 1024. |
 | Receipt files on disk at open | storage.go:194-214; source.go:52-70 | each must pass `inspect`; id and manifest forms rechecked; numbering without gap (420-434); at most one COLLECTED per id. |
 | Directory names and symlinks | storage.go:472-493, 500; source.go:77 | `requireDir`/`requireFile` use Lstat, refuse links; `readFile` opens `O_NOFOLLOW|O_NONBLOCK`, requires a regular file, reads at most limit+1 bytes. The lock file is opened `O_NOFOLLOW` (152). |
 | Stray files in `receipts/` | storage.go:426-431; source.go:87-92 | any name not 20 digits plus suffix fails the open. `audit/` gets the same numbering check at `Open` (storage.go:184, 426-431) but `Reader` never looks at it. `packages/`, `held/` and the outbox are not scanned for strangers. |
@@ -89,7 +91,7 @@ compared data is non-secret as far as this package knows.
 4. A receipt whose exact bytes were seen is not appended again (359-361).
 5. At most one COLLECTED receipt per id (206, source.go:66); a collected
    package must exist at `Store` open (209); `OpenReader` does not check that
-   (it checks the package only in `Collected`, source.go:106-109).
+   (it reads the package only in `Collected`, source.go:106-112).
 6. After a failed directory sync the store sets `broken` and refuses use
    (394-397, 246). A failed temp write or rename does not set `broken`.
 7. Collected package file is never rewritten once collected: Duplicate and
@@ -118,9 +120,9 @@ compared data is non-secret as far as this package knows.
 Test files: `storage_test.go` (380 lines), `source_test.go` (232),
 `quality_test.go` (219). Tests use a fake `inspect` that parses plain text
 `"<id> collected|... <manifest> <n>"` (storage_test.go:30-43), **not real COSE
-receipts**; no real signature is exercised in this package's tests.
+receipts**; from reading the test files, no real signature is exercised in them.
 
-Covered (by test name, from reading):
+Tests that exist, by name (bodies not all read; nothing run):
 - Commit and reopen, Duplicate listed once (TestCommitAndReopen); second store
   refused (TestSecondStoreIsRefused); package without receipt is not collected
   (TestPackageWithoutReceiptIsNotCollected); a failing sign claims nothing
@@ -128,7 +130,7 @@ Covered (by test name, from reading):
   (TestNoReceiptWithoutThePackage, uses chmod 0500 directories); damaged
   collected package is a fault (TestDamagedPackageIsAFault); Hold never collects
   (TestHoldNeverCollects); bad arguments; refused states: gap, second COLLECTED,
-  unverified receipt, 1025-byte receipt, stray file, missing package, symlinked
+  unverified receipt, a receipt over 1024 bytes, stray file, missing package, symlinked
   directory, absent directory, nil inspect (TestStateThatIsRefused);
   audit numbering; outbox put/repeat/different entry/missing file/bad name/absent
   outbox (TestOutbox).
@@ -143,7 +145,7 @@ Covered (by test name, from reading):
 
 Not covered, or not visible in the tests (to confirm by running them):
 - Real crash behaviour. There is no SIGKILL or power-loss test in this package.
-  `tests/acceptance/receiver_test.go:507-527` (`killedAfter`) kills a receiver
+  `tests/acceptance/receiver_test.go:507-528` (`killedAfter`) kills a receiver
   with SIGKILL after an answer and checks the receipt is served after a restart;
   I did not read the rest of that harness or run it. A SIGKILL is not a power
   loss (see tests/acceptance/at17_test.go:18 for the same remark): durability
@@ -154,7 +156,8 @@ Not covered, or not visible in the tests (to confirm by running them):
 - Concurrent use of Store methods (the doc says "may be called at once", 123)
   and of a Reader beside a writing Store: no race or concurrency test seen.
 - `Audit` has no fuzz test and little direct negative testing (zero-length or
-  over-length record, `build` error); `Close` then use; `Hold` of a package id
+  over-length record, `build` error); use after `Close` except `Receipts`, which
+  TestCommitAndReopen checks answers ErrBroken (storage_test.go:88-93); `Hold` of a package id
   that is already collected; `Hold` with an envelope longer than 1024 (checked
   in `append`, but after the package is written).
 - Digest/Manifest consistency with `Bytes` (not checked here, so not tested).

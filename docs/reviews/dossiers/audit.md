@@ -3,7 +3,9 @@
 **THIS IS NOT A REVIEW.** It is a list of facts with file:line, made to help a
 human cryptographic reviewer find where to look. It states no verdict and makes
 no claim that anything is secure. Line numbers are of origin/main at 9c57a4e
-(`internal/audit/`, 1,419 non-test lines in 8 files). Synthetic data only.
+(`internal/audit/`, 1,419 non-test lines in 8 files; `internal/` is
+byte-identical at origin/main ea7ede5, so each line also holds there).
+Synthetic data only.
 
 Naming note: the task text calls this "Audit log with signing or chaining of
 records". The code is not that. It has no hash chain, no log signing key and
@@ -28,7 +30,7 @@ batches of them and a command to move imported batches to an archive
 - Ledger (ledger.go): content-addressed, append-only files
   `<state>/receipts/<sha256 hex>.receipts`, each a CBOR array of envelopes
   (ledger.go:20-37). Open re-verifies everything on disk (ledger.go:68-116,
-  138-181). Record/RecordEach/RecordAll judge then write a batch atomically
+  138-181). Record/RecordEach/RecordAll judge then write a batch (its comment says all or none; see section 3)
   (ledger.go:208-302, 336-398). Holds (307-321). State (325-333).
 - Inbox (inbox.go): read a directory written by a networked part, bounded to 256
   entries / 64 MiB (inbox.go:27-29), one entry at a time, no links, no writes.
@@ -54,11 +56,12 @@ Keys / signatures (none are done in this package; it calls others):
 - The `Issued` map (check.go:29-31) is taken on trust: comment "The caller has
   verified each under CONTROL's own keys: nothing here does" (check.go:29-30).
   Ledger.Open takes a func to read it (ledger.go:68) and clones it (99).
-- crypto.Sum (SHA-256 wrapper) used at ledger.go:147,171,275,313,345;
+- crypto.Sum (SHA-256 wrapper) used at ledger.go:147,171,275,312,345;
   inbox.go:81. crypto.SignatureSize used as MinEnvelopeBytes (inbox.go:36).
 - Nonces: none are generated or checked in this package. No randomness, no
-  clock (check.go:39: "does not look at any time"). Replay is handled only by
-  dedupe on envelope digest (ledger.go:176, 279-282) and by the state table.
+  clock (check.go:39: "does not look at any time"). The only duplicate
+  handling is dedupe on envelope digest (ledger.go:176, 279-282) and the state
+  table; no time window exists (see question 9).
 
 Untrusted input (file:line of first handling):
 - Network body: ParseList list.go:31 (size 35, UTF-8/JSON validity 38, token
@@ -75,7 +78,7 @@ Untrusted input (file:line of first handling):
 - Paths: caller-supplied `state`, `inbox`, `archive` strings (ledger.go:82-88
   "nothing is tidied"; retire.go:89 filepath.Clean; inbox.go:231).
 
-Filesystem durability / atomicity (not crypto, but evidence integrity):
+Filesystem write steps the code takes (not crypto; durability and atomicity are claimed in comments, not shown here):
 - write: temp file, fsync, `os.Link` to final name (fails if taken), dir fsync
   (ledger.go:363-397). store similarly (retire.go:219-251).
 - Permissions: ledger dir 0700 (ledger.go:36), archive files 0600
@@ -83,20 +86,21 @@ Filesystem durability / atomicity (not crypto, but evidence integrity):
 
 ## 3. Invariants the code relies on
 
-Stated in comments or implied by structure; not verified by this dossier.
-- A receipt is trusted only if OpenReceipt passes and its transfer, digest and
+Stated in comments or implied by structure; not verified by this dossier. Read
+each as what the code or comment says, not as a shown property.
+- Per the code, a receipt passes Check only if OpenReceipt passes and its transfer, digest and
   route match an issued authorization (check.go:49-57).
 - stateOf is only called on receipts that passed Check (state.go:25-27; the
   `r.Collection != receipts.High` branch relies on this, state.go:39-40).
-- Ledger.Open refuses a ledger holding anything it cannot re-verify under the
-  keys trusted now (doc.go:12-14; ledger.go:57-62), so rotating or removing a
+- Ledger.Open returns an error for a ledger holding anything it cannot
+  re-verify under the keys trusted now (doc.go:12-14; ledger.go:57-62), so rotating or removing a
   receipt key can make an existing ledger unopenable (test:
   TestOpenAfterTrustChanged ledger_test.go:401).
 - Authorizations are recorded before any receipt for them (ledger.go:64-67), and
   `issued` is read once after listing batches (ledger.go:90-99).
 - A batch file name equals SHA-256 of its bytes (ledger.go:151-153,
-  inbox.go:82). This detects accidental change and name/content swap; it is
-  not a keyed integrity check, so a writer to the state dir can add a new valid
+  inbox.go:82). It is a digest check on the bytes, not a keyed integrity
+  check; no test cited here covers every path. So a writer to the state dir can add a new valid
   name for new content, which Open then re-verifies per receipt.
 - Files are never rewritten or removed (ledger.go:28-29). Names beginning with
   "." are skipped, not verified (ledger.go:105; inbox.go:293).
@@ -107,8 +111,8 @@ Stated in comments or implied by structure; not verified by this dossier.
   archive, retire.go:112).
 - Ledger.Holds compares SHA-256 of whole envelopes (ledger.go:307-321); Retire
   relies on it saying "held" before removing from the inbox (retire.go:124,145).
-- Retire only touches dirs bearing the right marker and not the other
-  (marker.go:44-75); the archive is not the inbox (retire.go:180).
+- Retire calls checkMarkers on both directories before locking or writing
+  (retire.go:109; marker.go:44-75); the archive is not the inbox (retire.go:180).
 - Reconciled needs a HIGH COLLECTED receipt under a trusted HIGH key
   (doc.go:6-10; state.go:37-39, 48-49). No state is named "delivered"
   (state.go:11-23; doc.go:10).
@@ -116,8 +120,9 @@ Stated in comments or implied by structure; not verified by this dossier.
   or ciphertext digest (state.go:43); other fields (ReceivedAt, promotion
   digest, ingest) may differ without conflict (test case at audit_test.go
   "HIGH that differ in time").
-- MinEnvelopeBytes = signature size is used only as a memory bound
-  (inbox.go:32-36).
+- MinEnvelopeBytes = signature size is described in its comment as a memory bound (inbox.go:32-36) and
+  also a refusal threshold: an element shorter than it makes the entry
+  EntryMalformed (inbox.go:68, 118, 124).
 
 ## 4. What tests and fuzz tests cover, and what they do not
 
@@ -141,12 +146,15 @@ Covered by unit tests (names): Check accepts/refuses/default-trust
 (audit_test.go:196); Record, damaged ledger, trust change, concurrent runs,
 failures, large batch (ledger_test.go:65,325,401,217,422,504); inbox limits and
 link refusal (inbox_test.go:251,334,357); memory bounds
-(inbox_memory_test.go:44-151); retire incl. faults, markers, archive conflicts
+(inbox_memory_test.go:44-166); retire incl. faults, markers, archive conflicts
 (retire_test.go:111-531).
 
 Not covered, as far as this dossier found (a reader should confirm):
 - No fuzz test targets Ledger.Open on a mutated state directory, loadBatch, or
-  CheckMarkers (no test file names CheckMarkers; it is reached through Retire); FuzzRecord/FuzzCheck start from a fresh empty ledger.
+  CheckMarkers (no test file names CheckMarkers; it is reached through Retire). FuzzRecord (fuzz_test.go:50-54) and
+  FuzzRecordAll (quality_test.go:39) start from a fresh empty ledger; FuzzCheck
+  (fuzz_test.go:29-41) opens no ledger. No fuzz test opens a non-empty state
+  directory.
 - No direct test of cborHead or plausibleList (no test file names them); they
   are reached through ParseEntry and its fuzz test.
 - FuzzCheck's oracle is "only seeded bytes pass" (fuzz_test.go:33-36): it
@@ -158,8 +166,9 @@ Not covered, as far as this dossier found (a reader should confirm):
 - No test of ledger-level rollback/truncation: deleting a whole batch file (or
   not delivering a receipt) is undetected by design; D-33 states a withheld
   receipt is not detected without signed receipt counts.
-- Concurrency across processes is tested (ledger_test.go:217) but not under
-  fault-injected crashes in all orders; TestRetireFaults/TestRecordFails cover
+- TestTwoRunsAtOnce (ledger_test.go:217-235) opens three Ledger values in one
+  process and records with them one after another; no test runs real processes
+  at once, and none injects crashes in all orders; TestRetireFaults/TestRecordFails cover
   injected faults (retire_test.go:387, ledger_test.go:422).
 - Tests use synthetic keys made at test time (newWorld, audit_test.go).
 - Acceptance tests under tests/acceptance are outside this package and were not
@@ -228,7 +237,8 @@ format is record 7 of docs/ACCEPTANCE.md (sections 9.2-9.6 cited in comments).
 10. Concurrency: no ledger lock; relies on link-fails-if-exists and re-reading
     (ledger.go:383-396). Retire locks only the archive (retire.go:112). Is a
     TOCTOU between held() and Remove (retire.go:124-145) acceptable? The
-    archive copy is verified before removal (retire.go:244-251).
+    code reads the archive copy back and compares bytes before removal
+    (retire.go:244-251); whether that suffices is for the reviewer.
 11. The hand-written cborHead (inbox.go:135-155) duplicates part of wire.Decode;
     is divergence between the two a concern? ParseEntry still runs wire.Decode
     after plausibleList (inbox.go:88).

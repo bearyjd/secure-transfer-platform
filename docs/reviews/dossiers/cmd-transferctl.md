@@ -2,21 +2,24 @@
 
 **This is not a review.** It is a map of facts for a human cryptographic
 reviewer. It does not say the code is correct or secure, and it did not
-exercise the code. Basis: origin/main at 9c57a4e. Paths are relative to the repo.
-Line numbers are in `cmd/transferctl/` unless a path is given; each was
-re-read against 9c57a4e in a second pass. Synthetic data only.
+exercise the code. Basis: origin/main at 9c57a4e (the files cmd/transferctl, internal/authorization,
+internal/crypto, internal/receipts and the cited docs show no diff between 9c57a4e and
+origin/main 266b6eb, checked by git diff). Paths are relative to the
+repo. Line numbers are in `cmd/transferctl/` unless a path is given; all are
+for 9c57a4e. Synthetic data only.
 
 ## 1. What it does
 
 `transferctl` is the development and administration CLI (`main.go:1-4`; the
-`## transferctl` heading at docs/HANDOFF.md:963, which `main.go:2` calls
+`## transferctl` heading at docs/HANDOFF.md:963, a subsection of
+`# 20. Software services` at docs/HANDOFF.md:902; `main.go:2` calls it
 "section 20"). Six commands (`main.go:93-124`):
 
 | Command | Where | Effect |
 |---|---|---|
 | `dev init` | `devinit.go:86` | Makes a new directory with 6 appliance files, 5 Ed25519 signing seeds, SOURCE's policy and 2 recipient identities |
 | `authorization create` | `create.go:31` | Signs a synthetic authorization with a CONTROL key |
-| `authorization verify` | `verify.go:40` | Verifies a signed authorization as SOURCE would (signature, issuer, window); no replay check, no policy (`verify.go:36-39`) |
+| `authorization verify` | `verify.go:40` | Verifies a signed authorization as its comment says SOURCE does (signature, issuer, window); no replay check, no policy (`verify.go:36-39`) |
 | `package inspect` | `verify.go:81` | Verifies a package (record 4) under trusted manifest keys; decrypts nothing |
 | `receipt verify` | `verify.go:137` | Verifies a signed receipt (record 7) under trusted receipt keys |
 | `config check` | `config.go:118` | Parses an appliance file, optionally a signing key and a policy |
@@ -27,7 +30,7 @@ contract (`main.go:14`; docs/requests/T-110.md). Output form: one JSON line;
 exit 0 accepted, 3 refused, 1 fault, 2 usage (`main.go:15-18`, status constants
 `main.go:41-44`, `run` at `main.go:148-174`). Verification and signing are
 delegated to `internal/authorization`, `internal/receipts`, `internal/crypto`;
-this package calls them and defines no primitive of its own.
+the cmd files read call them and define no primitive of their own.
 
 ## 2. Where it handles keys, nonces, signatures or untrusted input
 
@@ -73,7 +76,7 @@ this package calls them and defines no primitive of its own.
   repository convention "randomness injected" (AGENTS.md), and `env.random`
   does not govern the recipient keys. The one-byte probe (`config.go:166`)
   calls `crypto.Encrypt`, which also takes no random source
-  (`internal/crypto/encrypt.go:228`).
+  (comment at `internal/crypto/encrypt.go:228`; `func Encrypt` at `:232`).
 - This package makes no AEAD nonce; the only encryption is that probe, whose
   output is discarded.
 
@@ -125,13 +128,14 @@ this package calls them and defines no primitive of its own.
 2. A key is listed for one purpose only (`config.go:33-51`); this rule is not in
    the contract: docs/requests/T-110.md section 6 says other programs read
    records with `appliance.Parse` alone.
-3. `authorization create` signs only if the appliance is CONTROL
+3. As read in the code (`TestAuthorizationCreateRefusals`, `main_test.go:274`, has refusal cases for
+   not-CONTROL, production and another key or purpose; not run here), `authorization create` signs only if the appliance is CONTROL
    (`create.go:40`), the environment is not production (`create.go:43`), and the
    seed matches an own `authorization-signing` key (`create.go:46`). All
    provenance fields are fixed synthetic text (`create.go:13-23`).
 4. A written authorization is checked to verify under the signing key
    (`create.go:80-89`); that check does not cover the trusted set of any SOURCE.
-5. `dev init` writes into a directory this run made (`devinit.go:107-113`);
+5. As read in the code, `dev init` writes into a directory this run made (`devinit.go:107-113`);
    recipient keys are written only under `recipients/` (docs/ACCEPTANCE.md
    13.5, `devinit.go:159`); the appliance records and the policy are parsed back
    in memory before anything is written (`devinit.go:126-127`, `:232-237`,
@@ -139,7 +143,7 @@ this package calls them and defines no primitive of its own.
    Seeds are not read back, and nothing is re-read from disk after writing.
 6. A comment says no error holds key bytes (`config.go:73`; `refuse` doc
    `main.go:140-141`); this dossier did not check every error path.
-   No stdout answer type has a field for a seed or identity: `checked`
+   Of the five stdout answer types named here, none has a field for a seed or identity: `checked`
    (`config.go:101-112`), `initialized` (`devinit.go:73-76`),
    `verifiedAuthorization` (`verify.go:18-26`), `inspected` (`verify.go:64-76`),
    `verifiedReceipt` (`verify.go:119-132`). They do carry ids, digests, key ids,
@@ -148,13 +152,14 @@ this package calls them and defines no primitive of its own.
 7. A refusal is code only on stdout; reason goes to stderr (`main.go:160-165`).
    The reason text can quote a wrapped error (`%v`, e.g. `config.go:25`,
    `config.go:82`).
-8. `readFile` bounds memory by the limit passed, and refuses fifos and
-   devices (`files.go:14-37`).
+8. `readFile` bounds memory by the limit passed and returns an error for
+   non-regular files (fifos, devices) after opening with `O_NONBLOCK`
+   (`files.go:16`, `:29`, `:32`).
 9. The age, `crypto` and `wire` packages are assumed to do what they document;
    this package relies on it (for instance that `NewVerifyKey` rejects bad keys,
    `config.go:61`).
 10. Receipt or authorization verification here is not reconciliation: "only
-    CONTROL reconciles a transfer" (`main.go:21-22`). Nothing here claims delivery.
+    CONTROL reconciles a transfer" (`main.go:21-22`). The cmd code files read contain no claim of delivery (not grepped string by string).
 
 ## 4. What the tests and fuzz tests cover, and what they do not
 
@@ -218,8 +223,8 @@ Not covered, as read from the files (not run here):
 - **D-19** (Provisional, DECISIONS.md:33): production key scheme not designed;
   hybrid post-quantum age is the chosen direction, nothing on main uses it,
   X25519 is what this code does. `dev init` keeps recipient keys unencrypted
-  (`devinit.go:83-85`; docs/ARCHITECTURE.md line 134, which calls D-19
-  "open"; ACCEPTANCE.md 13.5). `GenerateIdentity` carries a deprecation
+  (`devinit.go:83-85`; docs/ARCHITECTURE.md:134-136, which says "The production scheme is
+  D-19, which is open" at :136; ACCEPTANCE.md 13.5). `GenerateIdentity` carries a deprecation
   suppression (`internal/crypto/encrypt.go:144`). Branch
   `request/D-19-key-id-in-label` holds a request on naming the recipient key in
   the label (not read in detail).

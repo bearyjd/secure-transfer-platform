@@ -2,11 +2,10 @@
 
 **THIS IS NOT A REVIEW.** It is a map of facts for a human cryptographic
 reviewer. It makes no claim that the code is secure, correct or complete. Line
-numbers are of origin/main at 9c57a4e. Paths are
+numbers are for commit 9c57a4e (the same at origin/main ea7ede5 for the files cited). Paths are
 relative to the repository root; `internal/retrieval/` is abbreviated `R/`.
 Code outside the package is cited only where the package hands it the work.
-Every file:line below was opened again at 9c57a4e and corrected where it was
-off (see the caveat at the end).
+Each file:line below was checked against 9c57a4e; see the caveat at the end.
 
 ## 1. What it does
 
@@ -17,7 +16,7 @@ sealed contents. The package doc says it writes no file, opens no connection, re
 marked provisional (R/retrieval.go:3-4; ACCEPTANCE.md:2567).
 "No file, no connection, no clock" is the package doc's statement; the non-test
 files of `internal/retrieval` itself import no `time` or `net` package (its sibling `retrievaltest/retrievaltest.go:7` imports `time`) and only `export.go`
-touches the file system, to read (R/export.go:57, 64, 118).
+touches the file system, to read (R/export.go:57, 64, 118; root.Open at 84 and root.Lstat at 110 also touch it).
 
 | Part | File | Role |
 | --- | --- | --- |
@@ -59,7 +58,7 @@ fixtures (R/retrievaltest/retrievaltest.go:36, 121, `crypto.Random()`).
 | Manifest-signing keys | R/trust.go:83-92, 102 | Every `trusted` entry of the drop record with purpose `ManifestSigning`, each under the entry's `ApplianceID` |
 | Authorization-signing keys | R/trust.go:118-122, 130-141 | CONTROL record's own `keys` of purpose `AuthorizationSigning`, under CONTROL's `ApplianceID` (R/trust.go:140) |
 | Key construction | R/trust.go:87, 136 | `crypto.NewVerifyKey(e.Algorithm, e.PublicKey[:])`; failure is `CONFIG_INVALID` (R/trust.go:34, 38) |
-| Where trust comes from | R/trust.go:25-28; appliance/appliance.go:4 | Operator-supplied records; "whoever chooses them chooses what is trusted". The record is not signed (appliance.go:4). Nothing from the export supplies a key |
+| Where trust comes from | R/trust.go:25-28; appliance/appliance.go:4 | Operator-supplied records; "whoever chooses them chooses what is trusted". The record is not signed (appliance.go:4). By reading `Configure` (R/trust.go:31), its inputs are the two records and the identity; no export bytes are passed to it |
 
 ### Signatures
 
@@ -118,12 +117,14 @@ carry the path). The package doc says errors never name content, a plaintext or 
    enforced by types (R/open.go:28 comment only; `receipts.Receipt` is a plain
    struct).
 6. The caller reads the files once; the bytes verified are the bytes decrypted
-   (R/open.go:72-73, doc comment). The same `data` slice is parsed at
+   (R/open.go:42-43, doc comment: "The bytes judged
+   are the bytes decrypted"). The same `data` slice is parsed at
    R/open.go:47 and 50 and the ciphertext decrypted at 61 comes from the second
    parse; nothing in the package stops a caller changing that slice between the
    calls.
-7. The order in the code: nothing is decrypted before the package signature and
-   the receipt match have passed (R/open.go:47-61).
+7. Order in the code: package parse and verify (R/open.go:47, 50) and the receipt
+   match (58) come before the decrypt call (61); the doc comment at R/open.go:41-43
+   states the same order.
 8. Production is refused after parsing and key construction, so a production
    record with a bad key is `CONFIG_INVALID` first (R/trust.go:45-46; test case
    R/retrieval_test.go:112).
@@ -211,12 +212,12 @@ are cryptographic and need a person's review (T-150.md, header).
 | --- | --- | --- |
 | D-19 key provisioning and rotation (DECISIONS.md:33) | Provisional | Identity is an age X25519 key (R/trust.go:41, crypto/encrypt.go:156). The owner's chosen direction is hybrid ML-KEM-768 + X25519; "Nothing on main uses them yet". Production key scheme not designed. `PRODUCTION_REFUSED` (R/trust.go:45-46) exists because of D-13 and D-19 (T-150 item 9) |
 | D-13 handling policies | Open | Basis of refusing production (T-150 item 9) |
-| D-18 CONTROL may view HIGH content | Provisional (No) | ACCEPTANCE.md:2571-2575: the opener is not run by CONTROL; the package cannot see where it runs |
+| D-18 CONTROL may view HIGH content | Provisional (No) | ACCEPTANCE.md:2574-2576 says the receiver, CONTROL and every other program are never given the key and the opener is not a step of any of them; the package cannot see where it runs |
 | D-16 LOW-to-HIGH encryption compatibility | Provisional | LOW packages encrypted to both sets decrypt with either identity (ACCEPTANCE.md AT-32 rows); the package does no route-to-identity check (invariant 9) |
 | D-08 max transfer size | Provisional | Parser ceiling 64 MiB (crypto/crypto.go:32; wire/record.go:17) bounds reading and decryption |
 | D-01, D-03, D-15, D-40 | Provisional/Decided | The package says nothing about diodes or isolation; route separation is logical (D-15) |
 | D-32 how the gate learns acceptance results | Decided, not built | Per DECISIONS.md, not yet built |
-| T-150 items 4-8, 10, 12 | Provisional | 4 trust from two existing records (R/trust.go:25-28); 5 receipt required (R/receipt.go:25); 6 PROMOTED HIGH receipt accepted alone (no chain re-check: R/open.go does not look at `PromotionDigest`); 7 no expiry check; 8 dev keys unencrypted; 10 size limit from the drop record; 12 a single bad receipt stops the run |
+| T-150 items 4-8, 10, 12 | Provisional | 4 trust from two existing records (R/trust.go:25-28); 5 receipt required (R/receipt.go:25); 6 PROMOTED HIGH receipt accepted alone (no chain re-check: R/open.go does not look at `PromotionDigest`); 7 no expiry check; 8 dev keys unencrypted; 10 size limit from the drop record; 12 one receipt that does not verify stops every export, as it stops the receiver from starting |
 
 ## 6. Questions the reviewer should ask
 

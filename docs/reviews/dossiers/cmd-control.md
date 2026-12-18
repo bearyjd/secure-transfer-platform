@@ -66,14 +66,14 @@ CONTROL appliance program (main.go:1-53; docs/ACCEPTANCE.md section 9).
   `Config.consistent` refuses a trusted or own purpose the role may not have
   (internal/authorization/appliance/appliance.go:249-270, called at :158; the
   CONTROL role is at :73). So the `continue` branches (config.go:50-52, 71-73)
-  are not reached for a record that `Parse` accepted.
+  follow from `consistent` refusing such purposes; this was read, not run.
 - Own authorization-signing public keys: `crypto.NewVerifyKey`, kept as
   `ownKeys` (raw bytes) and as `wire.KeySet` (`issuers`): config.go:69-84.
 - Signing key file: read with limit `crypto.SeedSize` (32), accepted only as a
   raw 32-byte Ed25519 seed via `crypto.NewSigningKey`; its public half must be
   byte-equal to one of the appliance's own keys: config.go:92-106. A comment
   says no error holds a byte of the file (config.go:89-91); one test
-  (issue_test.go:271-277) checks that the seed, hex and base64 forms of the
+  (issue_test.go:272-278) checks that the seed, hex and base64 forms of the
   other key's seed are absent from stderr for the wrong-key case.
 - mTLS material (server CA, server cert, client cert, client key) read up to
   `crypto.ParserCeiling` (64 MiB) each and passed to
@@ -85,9 +85,11 @@ CONTROL appliance program (main.go:1-53; docs/ACCEPTANCE.md section 9).
   config.go:115-122.
 - The signing key's use: `authorization.Sign(made, key)` issue.go:112.
 - No recipient/age keys, no encryption, no key generation, no key wrapping in
-  this package. No import of `filippo.io/age`. Imports of cryptographic
-  functionality are only via `internal/crypto`, `internal/crypto/mtls`,
-  `internal/authorization`, `internal/receipts`, `internal/audit`.
+  this package. No import of `filippo.io/age`. The crypto-related imports
+  are `internal/crypto`, `internal/crypto/mtls`, `internal/authorization`,
+  `internal/receipts`, `internal/audit`; the package also imports
+  `internal/printer` and `internal/provenance`. Whether this meets AGENTS.md
+  rule 7 is for the reviewer.
 
 ### 2.2 Nonces and randomness
 
@@ -143,9 +145,11 @@ CONTROL appliance program (main.go:1-53; docs/ACCEPTANCE.md section 9).
 
 - `store.record` (state.go:59-103): temp file in `issued/` (0700 directory),
   write, fsync, close, `os.Link` to the final name, fsync the directory, remove
-  the temp file. Never replaces a record. Issue records before `--out` is
-  written (issue.go:125-137) so "CONTROL knows of an authorization that was
-  not handed out, never the other way round" (issue.go:34-37 comment).
+  the temp file. `os.Link` fails if the final name exists. Issue records before `--out` is
+  written (issue.go:125-137). The comment at issue.go:34-37 states the aim as
+  "CONTROL knows of an authorization that was not handed out, never the other
+  way round"; issue.go:125 creates the empty `--out` file before the record is
+  written, so the comment concerns the written bytes, not the file.
 - `newFile.finish` (files.go:74-89): write, fsync, close, fsync parent; on
   error removes the file.
 
@@ -156,9 +160,9 @@ Each is stated by a comment or visible in the code; none is proven here.
 1. The signing key file is exactly a 32-byte Ed25519 seed (config.go:94-98)
    and the key it makes is one of the appliance's own
    `authorization-signing` keys (config.go:100-105). The raw-seed format is
-   provisional (docs/requests/T-005.md, section 2 and the table at line 81).
+   provisional (docs/requests/T-005.md, section 3 "Key files", table at lines 79-83, row A at line 81).
 2. `internal/crypto` rejects bad public keys (small order etc.; tests supply
-   `smallOrder` in issue_test.go:228-250, defined at :222). This package does no point
+   `smallOrder` in issue_test.go:246-251, defined at :222). This package does no point
    validation of its own.
 3. Every record and receipt in the state must verify under keys still in the
    appliance file, or the whole state is unreadable. Rotation, which would
@@ -170,10 +174,13 @@ Each is stated by a comment or visible in the code; none is proven here.
    the drop for `sync` is always HIGH-DROP, fixed in the program
    (sync.go:80-81, 157). A receipt is judged against the authorization CONTROL
    issued (via `audit.Issued`, state.go:184).
-5. "RECONCILED" only follows a valid signed HIGH collection receipt
-   (main.go:25-30). No state says "delivered".
-6. The transfer id text has no path separator, so file names made from it
-   cannot leave the directory (state.go:194-197 comment; `FuzzParseTransferID`).
+5. The comment at main.go:25-30 says "RECONCILED" only follows a valid signed
+   HIGH collection receipt; the logic is in `audit`, which was not read for
+   this dossier. The same comment says no state is called delivered.
+6. The comment at state.go:194-197 says the transfer id text has no path
+   separator, so file names made from it stay in the directory.
+   `FuzzParseTransferID` (label_test.go:320) checks no `/`, `.` or NUL in an
+   accepted text.
 7. The clock is read once per issue (issue.go:66-67). A production appliance
    reads the system clock only (config.go:115-122); `status`/`sync` take no
    clock argument, but TLS certificate validity is judged by the system clock
@@ -211,13 +218,13 @@ Each is stated by a comment or visible in the code; none is proven here.
   conflicts, faults, "sync retires nothing", "sync writes only its receipts",
   error text quoting names.
 - files_test.go: new name only, unfinished output removed.
-- main_test.go: shipped program issues and labels (builds the binary,
+- main_test.go: shipped program issues and labels (re-runs the test binary as a separate process with a helper variable, main_test.go:19-50,
   `TestShippedProgramIssuesAndLabels` main_test.go:71); `TestSystemEnvironment`.
 - Memory tests: `import_memory_test.go`, `sync_memory_test.go`.
 - Acceptance judging from outside: AT-18 and AT-25 (tests/acceptance/at18_test.go,
   at25_test.go) per the matrix row at docs/ACCEPTANCE.md:27. AT-18 includes "payload
   byte changed -> BAD_SIGNATURE" and "key not trusted -> UNTRUSTED_KEY"
-  (docs/ACCEPTANCE.md:1626-1628).
+  (docs/ACCEPTANCE.md:1627-1628).
 
 ### Fuzz tests in this package
 
@@ -253,10 +260,11 @@ FuzzOpenSigned. `appliance`: FuzzParse. `printer`: FuzzRender.
   is not tested.
 - `label` renders a QR/PNG from a record (printer package); this package's
   tests check files and codes, not QR content.
-- Tests use synthetic keys only (rule 6 of AGENTS.md).
+- Rule 6 of AGENTS.md (synthetic keys only in tests) was not checked beyond reading.
 - The rejection of a purpose CONTROL may not trust is made in `appliance.Parse`
   (see section 2.1); this package has no separate test of its `continue`
-  branches (config.go:50-52, 71-73).
+  branches (config.go:50-52, 71-73). That they are unreached is from reading
+  `consistent`, not from a run.
 
 ## 5. Provisional or open decisions it rests on (docs/DECISIONS.md)
 
@@ -275,14 +283,14 @@ FuzzOpenSigned. `appliance`: FuzzParse. `printer`: FuzzRender.
 - D-26 open: retention; nothing removes a record (state.go:33-35).
 - D-33 decided: sync writes only an inbox; offline import into the state.
 - D-39 provisional: judged tests should fail a run that prints a secret. The
-  contract changed but D-39 says "nothing on main judges this yet" (docs/
+  contract changes first and D-39 says "nothing on main judges this yet" (docs/
   DECISIONS.md D-39 text).
 - D-40 provisional: HIGH and LOW stay separate paths (rule 8).
 - D-15 decided: promotion enforcement is logical only (not used here).
 - D-02/D-06 decided but not used directly by this package.
 - Provisional request records the code cites: docs/requests/T-060.md (label,
   state layout, codes), T-100.md (sync, status, import limits), F1.md (inbox
-  split, names in messages), T-005.md (items 4, 21, 24, 25: signing seed format,
+  split, names in messages), T-005.md (items 3, 4, 21, 24, 25: signing seed format,
   certificate naming, retire), T-011.md (one key under two drops).
 
 ## 6. Questions for the reviewer
@@ -300,8 +308,8 @@ FuzzOpenSigned. `appliance`: FuzzParse. `printer`: FuzzRender.
 4. The transfer id carries 74 random bits plus millisecond time; is that
    enough as the identity under which records are named and receipts bound
    (issue.go:99)? What stops two issues in the same millisecond with the same
-   random bits? (Answer in code: `os.Link` failing, state.go:96, so the
-   second issue faults.)
+   random bits? (In code: `os.Link` fails if the name exists, state.go:96, and
+   issue.go:129-131 returns an error.)
 5. Does the signed record cover everything that determines the route and
    validity? What does `printer.Render` verify before drawing (label.go:69),
    and does the label ever show data that is not in the signature?

@@ -10,8 +10,8 @@ and grepping; it may have missed one. The tests were NOT run for this dossier:
 - Paths below are relative to `tests/acceptance/`; `file:line` are at that commit.
 - Rule 7 of AGENTS.md: under this tree the code uses the standard library's
   `crypto/*` and `filippo.io/age` (go.mod:6, v1.4.0), not `internal/crypto`.
-  This code is test and judging code. It is not what the product runs, but a
-  mistake here can make the gate pass or fail wrongly (D-32).
+  This code is test and judging code under `tests/acceptance/`; whether anything
+  outside that tree imports it was not checked. D-32 says a passing gate finds mistakes, not forgery.
 
 ## 1. What it does
 
@@ -35,9 +35,9 @@ helper packages it judges with. Those named in the request:
 | `fake/kit` | Shared by the fakes: client TLS with pinning, key-pair loading, `SmallOrder` (`fake/kit/client.go:75-135`, `kit.go:124-145`, `output.go:98`). |
 
 The fakes exist so the judge can be self-tested: each has named faults
-(`faulty("...")`) that a self-test must see the judge catch. Much of the
-"wrong" crypto below is deliberate and sits behind a fault name; whether each
-such fault is contained is for the reviewer.
+(`faulty("...")`) that a self-test must see the judge catch. Some of the
+"wrong" crypto below sits behind a fault name; which does, and whether each
+such fault is contained, was not traced and is for the reviewer.
 
 ## 2. Where keys, nonces, signatures and untrusted input are handled
 
@@ -73,14 +73,14 @@ such fault is contained is for the reviewer.
   `agehead` does not read or check the nonce bytes.
 - Certificate serial: 120-bit random, plus one: `netkit/certs.go:97-102`.
 - The deterministic `NewTransferID` (`records/records.go:156-165`) and
-  `Content` (`:175-186`, math/rand ChaCha8 seeded from SHA-256 of a text) are
+  `Content` (`:175-183`, math/rand ChaCha8 seeded from SHA-256 of a text) are
   not secrets; the comment at `:176` says so.
 
 ### 2.3 Signatures
 - Signing: `ed25519.Sign` at `records/records.go:103`; the signed structure is
   COSE `Signature1` with empty external AAD (`:121-123`); protected header is
   `{1: -8, 4: kid}` (`:118`).
-- Verification, `contract` (the judge's reference): `contract/records.go:244-278`.
+- Verification, `contract` (the judge's reference): `contract/records.go:244-280`.
   Order: size limit 1024 (`:16,245`), tag 18, four items, empty unprotected
   map, signature length 64 (`:260`), KID lookup in the trust list filtered by
   purpose (`:263-274`), key length 32, `ed25519.Verify` (`:275-276`), then the
@@ -94,8 +94,8 @@ such fault is contained is for the reviewer.
   they are tried in turn (`:293-299`).
 - Signature malleability: the fake can be told to reduce S modulo the group
   order (`fault malleable-signature`, `verify.go:383-390`, order constant `:376`).
-  Without a fault, nothing in this tree rejects a non-canonical S except
-  `ed25519.Verify` itself (what it does is not read here).
+  Without a fault, no code in this tree was found that checks S other than the
+  call to `ed25519.Verify` (what it does is not read here).
 - Small-order public keys: three lists. `fake/authz/verify.go:506-518` names 7
   encodings (with the sign bit masked). `fake/kit/output.go:98-108` flags only
   the encoding `01 00..00`, and `fake/source/main.go:181-185` does the same by
@@ -108,7 +108,7 @@ such fault is contained is for the reviewer.
   `inconsistent` (`:485-498`, fault `no-appliance-rules`).
 
 ### 2.4 Decryption, header parsing, untrusted bytes
-- `agehead.Parse` (`agehead/agehead.go:86-132`) takes untrusted ciphertext:
+- `agehead.Parse` (`agehead/agehead.go:86-126`) takes untrusted ciphertext:
   strict canonical unpadded base64 (`:56,69-72`), 32-byte values, 1..64
   stanzas, no repeated share or wrapped key, MAC line present, payload at
   least nonce + one tag. Only `X25519` stanzas pass. The MAC value is parsed
@@ -163,25 +163,25 @@ such fault is contained is for the reviewer.
    `contract/golden_test.go:185` builds keys from SHA-256 seeds. Whether every
    configured key is random was not traced.
 2. The only recipient algorithm is X25519, and the only signature algorithm is
-   Ed25519 (`records/records.go:37-38,59-64`, `agehead.go:22-24`). `Algorithm(purpose)`
+   Ed25519 (`records/records.go:40-41,59-64`, `agehead.go:22-24`). `Algorithm(purpose)`
    returns X25519 for the two recipient purposes and Ed25519 for all others.
 3. KID = SHA-256(public)[:16]. A trust entry whose KID differs is
    `inconsistent` (`fake/authz/verify.go:445-447`).
 4. The signature covers exactly `["Signature1", protected, h'', payload]`
    (`records/records.go:121-123`), and the protected header is exactly
    `{1:-8, 4:kid}`.
-5. The judge's `contract` verifier and `fake/authz` are each tested against the
-   golden vectors (`contract/golden_test.go:111`, `fake/authz/verify_test.go:68-110`);
+5. The judge's `contract` verifier and `fake/authz` each have tests that use the
+   golden vectors (these tests were not run; `contract/golden_test.go:111`, `fake/authz/verify_test.go:68-110`);
    no test found compares the two directly.
-6. `age` (v1.4.0) does all key agreement, key wrap, header MAC and payload
-   AEAD work. `ageopen` and `agehead` assume the binary header layout
+6. The code assumes `age` (v1.4.0) does the key agreement, key wrap, header MAC and payload
+   AEAD work (library behaviour not read for this dossier). `ageopen` and `agehead` assume the binary header layout
    `-> X25519 <b64 32B>\n<b64 32B>\n ... --- <b64 32B>\n` with exactly 32-byte
    bodies (`agehead.go:22-27,60-81`), and a payload of
    16 + n + 16 per started 64 KiB chunk (`:47-53`). This holds only while
    age writes no stanza body of another length and no grease/extra stanza.
 7. The public key age derives from the private key equals the stdlib's
    (`ageopen.go:54-58`).
-8. The private key's text form is the only form age takes, so identity files
+8. The code assumes (age's parser was not read) that the private key's text form is the only form age takes, so identity files
    are exactly 74 bytes (`fake/opener/main.go:108`): "AGE-SECRET-KEY-1" (16)
    + 58 data characters, upper case (`ageopen.go:50`), with no newline.
 9. Test run time is within a clock where certificate validity (-1h..+24h)
@@ -193,7 +193,7 @@ such fault is contained is for the reviewer.
     (`ageopen.go:120-122`), yet a wrong one would make key files age refuses
     or, worse, make the test judge with another key. `:54-58` compares the recipient
     string age derives with the one the encoder writes for the stdlib public key;
-    it is the only such check in the code.
+    it is the only such check found in the non-test code (`TestBech32AgreesWithAge`, `ageopen_test.go:23`, is a test of it).
 
 ## 4. What tests and fuzz tests cover, and what they do not
 
@@ -203,7 +203,7 @@ Fuzz targets found (`grep "^func Fuzz"`): `agehead.FuzzParse`
 `cdssim.FuzzParseRecord` / `FuzzRewrite` (`cdssim_test.go:117,133`),
 `judge.FuzzParseLine`, `FuzzParseObject`, `FuzzParseReady`.
 
-Covered (by reading names and bodies):
+Tests that exist (by reading names and bodies; not run, and not a judgement that coverage is adequate):
 - `agehead`: what real age writes (`TestWhatAgeWrites`, `:48`), payload length
   (`:82`), refusals (`:115`), fuzz asserting that a refused input gives a zero
   header and an accepted one is in range (`:163-181`).
@@ -239,13 +239,14 @@ Not covered, or covered thinly (facts from reading; confirm by running):
 - No test that a key of a purpose cannot sign a record of another purpose other
   than through the `purposes` filter at `contract/records.go:267` and the
   fake's faults `any-purpose`, `any-trusted-key`.
-- Nothing tests TLS 1.2 refusal, cipher or curve selection beyond the
-  `OldTLS` option and `allows-tls12` fault; curves are narrowed to X25519 (and
+- TLS 1.2 refusal is tested through the `OldTLS` option (`netkit/netkit_test.go:106`,
+  `:144-152`: the client refuses a TLS 1.2 server, and that server answers a TLS 1.2
+  client) and the `allows-tls12` fault. No test found for cipher or curve selection; curves are narrowed to X25519 (and
   P-256 on the client) for speed (`netkit/client.go:99-102`, `fake/kit/client.go:129`,
   `fake/receiver/main.go:162`).
 - `leak` finds only unmodified copies at sampled offsets; the header says a
   secret that is compressed, encoded or cut finer is not found
-  (`leak/leak.go:11-15`).
+  (`leak/leak.go:8-11`).
 - Hybrid post-quantum recipients: nothing here handles them; `agehead` refuses
   any stanza but `X25519` (`agehead.go:22-24`), and `ageopen.Seal` calls a
   deprecated constructor (`ageopen.go:100`, `//nolint:staticcheck` comment cites D-19).
@@ -256,8 +257,8 @@ Not covered, or covered thinly (facts from reading; confirm by running):
   direction is hybrid post-quantum age recipients (ML-KEM-768 with X25519,
   age v1.4.0); X25519 stays what the code does until a task, a contract change
   and a person's cryptographic review say otherwise. This tree is X25519 only
-  (`agehead.go:22-24`, `ageopen.go:100`, `records.go:59-64`). A request
-  `D-19` on naming the recipient key in the label is the latest commit.
+  (`agehead.go:22-24`, `ageopen.go:100`, `records.go:59-64`). The request
+  `D-19` on naming the recipient key in the label is the base commit 9c57a4e (origin/main has moved since).
 - **D-32** (Decided): judging results from outside the change's process is not
   yet built; until it is, a passing gate finds mistakes, not forgery, and a
   person reviews every change.
@@ -266,7 +267,7 @@ Not covered, or covered thinly (facts from reading; confirm by running):
   to fail is open. `leak` implements the sampling now.
 - **D-16** (Provisional): promotable LOW packages are encrypted to both
   recipient sets. The tests that open packages (`opened_test.go`) and
-  `at33_test.go:208` depend on this.
+  `lowScene` (`at33_test.go:57-61`, used at `:113,194,263`) depend on this: `opened_test.go:83,157-161` has the promotable-LOW cases, `lowScene` is a LOW package for both sets.
 - **D-08** (Provisional): the 64 MiB ceiling used as `records.ParserCeiling`.
 - **D-13** (Open): how sensitive provenance appears on the label; the label is
   plaintext for synthetic data only.
@@ -284,7 +285,7 @@ Not covered, or covered thinly (facts from reading; confirm by running):
    (`:108-110`). Can it detect "the same recipient twice"
    (fault `one-key-repeated`), given two stanzas to one key have different shares
    (the shares are the stanza's ephemeral public keys, which differ per stanza)?
-3. The Bech32 encoder in `ageopen` is local code (`:123-165`). Is the
+3. The Bech32 encoder in `ageopen` is local code (`:123-167`). Is the
    comparison at `:54-58` enough to rule out a wrong checksum or wrong
    grouping, and is hand-written encoding acceptable under rule 7 here?
 4. `NewRecipientKey` (`records/records.go:108`) drops the private key. Are there

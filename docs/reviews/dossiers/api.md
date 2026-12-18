@@ -2,7 +2,10 @@
 
 **THIS IS NOT A REVIEW.** It is a list of facts with file:line, to help a human
 cryptographic reviewer. It makes no claim that anything here is secure, correct
-or complete. Source: origin/main at 9c57a4e (detached worktree). Files:
+or complete. Source: origin/main at 9c57a4e (detached worktree). Every line
+cited below is for 9c57a4e; the files cited from internal/api, internal/receipts,
+internal/crypto/mtls and internal/authorization/wire have no diff between 9c57a4e
+and origin/main at ea7ede5. Files:
 `internal/api/api.go` (467 lines), `api_test.go` (581), `quality_test.go` (49).
 I did not run the tests: `go` is not installed in this environment, so no
 coverage figure is given.
@@ -30,7 +33,7 @@ All paths are relative to the repo root; `api.go:N` means `internal/api/api.go`.
   A package whose only fault is a ciphertext mismatch, with the right route and
   size, is held and answered 409 (352-363, 381-391).
 - Promotion upload (api.go:415-448): `ParseBundle` (419), `CheckBundle` (422,
-  steps P1 to P9 in internal/receipts/bundle.go:99-138), recipients must include
+  steps P1 to P9 in internal/receipts/bundle.go:99-140), recipients must include
   HIGH (433), size (435), then `commit`. Every passing bundle is answered
   `RECEIVED` whatever the storage outcome (445-447, comment 412-414).
 - A receipt is signed with the receiver's `SigningKey` for each upload that
@@ -53,13 +56,14 @@ Keys
   Passed to `receipts.OpenPackage` at api.go:344.
 - `Config.Bundle *receipts.BundleTrust` (api.go:96): manifest, receipt and
   promotion trust sets plus `Destination`. Used at api.go:422.
-- No key is generated, derived, encrypted or decrypted in this package. No
-  `crypto/*` import; only `internal/crypto` (api.go:30): `crypto.Sum` (284) and the
-  `crypto.SigningKey` type (91).
+- The package imports no `crypto/*`; it imports `internal/crypto` (api.go:30)
+  and uses `crypto.Sum` (284) and the types `crypto.SigningKey` (91) and
+  `crypto.Digest` (283). That is from its import list and the uses found by a
+  read of the file.
 - Client identity (certificate to role) is outside this package:
   `mtls.Role` at internal/crypto/mtls/server.go:255; it reads a context value
   set by the mtls middleware, which aborts if there is no completed TLS
-  handshake (server.go:240-250).
+  handshake (server.go:241-243) or if no role matches (server.go:245-247).
 
 Nonces and randomness
 - No nonce is created here. `Config.Random io.Reader` (api.go:108) is passed
@@ -113,16 +117,17 @@ Facts from the code or its comments; whether they hold is for the reviewer.
   (api.go:128-133).
 - `Config.Role` must report only roles from an authenticated certificate; the
   test uses a header instead and says so (api_test.go:27-28, 60-63).
-- The role check and the route match happen before any other look at the
-  request; the body is not read for a refused head (api.go:151-171; test
-  api_test.go:276-322 `unread`).
+- In `ServeHTTP`, `EnableFullDuplex` is called first (api.go:147-150), then the
+  role and route are matched (api.go:151-171) before `upload` is called. The
+  test `unread` (api_test.go:280-286) fails if a body is read, and is used in
+  `TestChecksOfTheHead` (288-312).
 - Transfer-Encoding must be empty and Content-Length present and non-negative
   (api.go:220). Content-Type must be exactly one value equal to the expected
   type (223); no Content-Encoding (224).
 - The whole body is held in memory; at most `ingestSlots`=4 uploads (api.go:69),
   half each per role at HIGH-DROP (134-137), all to the gateway at LOW-DROP.
   The body buffers alone are at most slots x ceiling, with the ceilings at
-  api.go:155, 158 (parser ceiling 67108864 at wire/record.go:17; BundleLimit
+  api.go:155, 158 (parser ceiling 67108864 at internal/authorization/wire/record.go:17; BundleLimit
   67110924 at receipts/bundle.go:21). Other allocations (parsing, `Store`) are
   not counted here.
 - Body read deadline 5 minutes (api.go:71, 239); a failure to set it, other
@@ -131,22 +136,24 @@ Facts from the code or its comments; whether they hold is for the reviewer.
   configured limit `MaxPackageSize` is this package's check (api.go:367, 435;
   package.go:55-57).
 - A ciphertext mismatch is held only if route matches and size is within limit
-  (api.go:355); the signed manifest is trusted for those two facts because
-  `OpenPackage` verified it before returning the mismatch (package.go:97-100).
+  (api.go:355). The manifest used for those two facts is the one carried in the
+  mismatch returned at package.go:97-100. Whether `OpenPackage` verified its
+  signature before that point was not traced here.
 - A direct upload is accepted only if `manifest.Route == Collection`
   (api.go:365). No recipient check on direct uploads in this package.
 - A promotion requires HIGH among `m.Recipients` (api.go:433); the route of the
   bundled package must be LOW (bundle.go P4) and destination must equal this
   appliance (P6).
-- A fault of the receiver's own answers 500 `INTERNAL` with no package
-  information, and is reported through `Config.Report` (api.go:250-254;
-  comment 109-111: holds no content and no key). If the answer cannot be encoded
+- A fault of the receiver's own answers 500 with the code `fault`
+  (api.go:250-254) and is passed to `Config.Report`; the comment at api.go:109-111
+  says these faults hold no package content and no key. The errors passed to it
+  are wrapped from `OpenPackage`, `Store` and others, and were not traced. If the answer cannot be encoded
   the handler panics with `http.ErrAbortHandler` (api.go:189-193).
 - Answer writing sets `Connection: close` and a short read deadline for what is
   left of the body (api.go:202, 207-211). Full duplex is enabled so an answer
   need not wait for the body (api.go:147-150).
-- LOW-DROP: the outbox entry exists before the answer when a package is
-  collected (api.go:315-317, 334-338). The outbox write also runs for a
+- LOW-DROP: in code order the outbox write (api.go:334-338) comes before the
+  answer is built (api.go:407-409 for direct, 445-447 for promotion); `Outbox.Put` itself was not read. The outbox write also runs for a
   Duplicate outcome (condition is only `outcome != Conflict`, 334); a test
   relies on this to repair a missing entry (api_test.go:456-473).
 - `Store.Commit` calls the signing callback with the outcome and returns the
@@ -162,15 +169,15 @@ Facts from the code or its comments; whether they hold is for the reviewer.
 Covered (api_test.go unless noted)
 - Role x method x target matrix, both drops, 5 roles x 6 methods x 22 targets,
   including path-cleaning, percent-encoding, absolute URI, uppercase id,
-  trailing slash, query (`TestWhoMayAskWhat`, 249-281).
+  trailing slash, query (`TestWhoMayAskWhat`, 249-278).
 - Head checks: no length, chunked, wrong or duplicate content type, content
   encoding, length over the ceiling, short body (`TestChecksOfTheHead`,
-  288-319); refused heads must not read the body.
+  288-312); `unread` (280-286) fails if a refused head's body is read.
 - Busy: per-role slot behaviour, 503 `BUSY`, both roles (`TestBusy`,
   `TestBusyIsOfOneRole`, 365-414).
 - Direct uploads: malformed, wrong route, over limit, over limit with inconsistent
   ciphertext, held mismatch, collected, duplicate, conflict, audit records, one
-  outbox entry (`TestDirectUploads`, 416-454).
+  outbox entry (`TestDirectUploads`, 416-452).
 - Outbox fault and repair (`TestOutboxFault`, 456-473).
 - Bundles: bad bundle, not eligible, over limit, tampered package, collected,
   duplicate, conflict answered alike (`TestBundles`, 475-524).
@@ -183,7 +190,8 @@ Covered (api_test.go unless noted)
   above or a status outside {200, 403, 409, 413, 422}.
 - Acceptance tests (not read in depth): a grep for `/v1/ingest` finds
   tests/acceptance/receiver_test.go, gateway_test.go, at16_test.go and
-  at29_test.go. What they assert was not checked.
+  at29_test.go, the fake programs tests/acceptance/fake/{gateway,promotion,
+  receiver}/main.go, and tests/soak/faults_test.go. What they assert was not checked.
 
 Not covered, or not shown by these files
 - `mtls.Role` is not used in any internal/api test; a request header stands for
@@ -206,16 +214,16 @@ Not covered, or not shown by these files
 - No unit test of base64 output of `list` beyond count (`b.receipts`,
   api_test.go:145).
 - No test that a role other than the three can be returned and refused except
-  "other" in the matrix (api_test.go:259).
+  "other" in the matrix (api_test.go:265).
 - No timing or side-channel test. I did not analyse the comparisons in this
   package for timing.
-- Coverage, mutation score: not measured by me (no `go`). D-28 and D-29 give the
-  gate's thresholds for changed lines only.
+- Coverage, mutation score: not measured by me (no `go`). D-28 gives a threshold on
+  changed lines; D-29 is a mutation ratio over changed functions.
 
 ## 5. Provisional or open decisions it rests on (docs/DECISIONS.md)
 
 - D-08 Provisional: maximum transfer size 64 MiB; ParserCeiling equals it
-  (api.go:89, 123; wire/record.go:17).
+  (api.go:89, 123; internal/authorization/wire/record.go:17).
 - D-19 Provisional: key provisioning and rotation; X25519 age recipients stay
   what code does, hybrid post-quantum is the direction. This package signs
   receipts and verifies manifest keys but does not do the encryption; the key

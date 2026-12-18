@@ -4,10 +4,10 @@
 human cryptographic reviewer. It does not say that anything is secure or
 insecure. Nothing in it was decided, tested live or changed.
 
-- Source: origin/main at 9c57a4e0a89a76e191ebc2e338a25860a419e478 (read in a scratch worktree).
+- Source: origin/main at 9c57a4e0a89a76e191ebc2e338a25860a419e478 (read in a scratch worktree). Every file:line below is for that commit. The files under `deploy/digitalocean/` and the cited docs are byte-identical on origin/main at ea7ede5; `deploy/podman/appliance.py` is not (changed by T-263), so its line numbers are for 9c57a4e only and are 14 to 314 lines higher on ea7ede5 (for example `certificates()` is at `appliance.py:851`, `CONFIG` at `appliance.py:140-203` and `check_configuration` at `appliance.py:1062` there).
 - Files (all under `deploy/digitalocean/l4/`): `probe.py` (237), `suite.py` (486), `node.py` (409), `provision.sh` (58).
 - Tests: `deploy/digitalocean/tests/test_l4_probe.py`, `test_l4_suite.py`, `test_l4_node.py`, `test_l4_script.py`.
-- Everything here is synthetic data only; `suite.py:21-24` and `docs/requests/T-130.md` mark the probes and expectations PROVISIONAL. The opening paragraph of `docs/requests/T-130.md` (lines 3-8) says "Approving this design is not approving the code: section 3 needs a person's review", and its section 1 says that a live run was never made.
+- Everything here is synthetic data only; `suite.py:21-24` and `docs/requests/T-130.md` mark the probes and expectations PROVISIONAL. The opening paragraph of `docs/requests/T-130.md` (lines 3-8) says "Approving this design is not approving the code: section 3 needs a person's review", and its section 1 says that the done line is unmet until a person makes a live run, that no cloud provider was contacted, and that the command has run only against stand-ins.
 - Paths are relative to `deploy/digitalocean/l4/` unless a directory is shown. `appliance.py` means `deploy/podman/appliance.py`.
 
 ## 1. What it does
@@ -67,7 +67,7 @@ No nonce is generated or used in this package (grep for `nonce`, `random` and `s
 - `probe.py:79-89` `untrusted()`: the peer certificate in DER equals the pinned one byte for byte (`:81`); the DNS SANs include the expected drop name (`:83-84`); no DNS SAN names the other drop (`:86-88`, case-insensitive, trailing dot stripped).
 - `probe.py:226-227` the pinned certificate is read from a PEM file (first 65536 bytes) and converted with `ssl.PEM_cert_to_DER_cert`.
 - `probe.py:142-147`: `SSLCertVerificationError` gives `server-untrusted`; any other handshake `OSError` gives `error` (the comment at `:145-146` says why), not a refusal.
-- `probe.py:98-114` `await_refusal` (when `--expect-refusal`, `:152-155`): waits up to `--wait` (default `REFUSAL_WAIT` 10 s, `:58`, `:205`) with a non-blocking `recv(1)`. Whatever arrives is classified by `failure()` (`:92-95`): only the six OpenSSL reasons in `CERTIFICATE_ALERTS` (`:48-55`) become `tls-refused`. Silence returns None (`:110`) and the request is sent (`:156-159`). Data before a request or a close without an alert is `error` (`:114`). `failure()` is also applied to an error after the request was sent (`:163-164`), so a certificate alert that arrives then would also be `tls-refused`, in a run with or without `--expect-refusal`.
+- `probe.py:98-114` `await_refusal` (when `--expect-refusal`, `:152-155`): waits up to `--wait` (default `REFUSAL_WAIT` 10 s, `:58`, `:205`) with a non-blocking `recv(1)`. An exception from `recv` is classified by `failure()` (`:92-95`, called at `:112-113`): only the six OpenSSL reasons in `CERTIFICATE_ALERTS` (`:48-55`) become `tls-refused`. Silence returns None (`:110`) and the request is sent (`:156-159`). Data before a request or a close without an alert returns `error` directly (`:114`). `failure()` is also applied to an error after the request was sent (`:163-164`), so a certificate alert that arrives then would also be `tls-refused`, in a run with or without `--expect-refusal`.
 - Client key files are read by `load_cert_chain` with no password argument (`:75`).
 
 ### 2.6 SSH and shell command construction (suite)
@@ -82,14 +82,14 @@ No nonce is generated or used in this package (grep for `nonce`, `random` and `s
 ### 2.7 Output of remote programs
 
 - `suite.py:267-277` `one_line`: output must be exactly one line holding a JSON object; else `Unexpected`.
-- `suite.py:371-374` the transfer id from CONTROL must match a UUIDv7-shaped regex; `node.py:69` `UUID` used by `wait` is not version-restricted.
+- `suite.py:371-373` the transfer id from CONTROL must match a UUIDv7-shaped regex (`UUID`, `suite.py:48`); `node.py:69` `UUID` used by `wait` is not version-restricted.
 - `suite.py:384-406` the suite compares transfer ids, routes, collection and outcome of what the programs print against expected values. It checks no signature. Whether CONTROL's `sync` and `import` check receipt signatures was not read for this dossier; D-33 says an offline import verifies receipts. The suite relies on their printed result and `status` output.
 - `suite.py:188-202` the positive control requires status 200 and at least a given count of receipts, and records the body digests. `suite.py:450-452` requires the same digests after the probes.
 
 ### 2.8 Files put by the run
 
 - `node.py:300-309` `put`: path must fully match `PUT` (`:68`), data at most 65536 bytes, written to a `.tmp` with O_EXCL then renamed.
-- `node.py:312-319` `carry` copies the signed authorization from CONTROL's exchange directory to SOURCE's inbox. It does not verify the authorization; SOURCE does.
+- `node.py:312-319` `carry` copies the signed authorization from CONTROL's exchange directory to SOURCE's inbox. It does not verify the authorization; `carry` contains no verification code (`node.py:312-319`). `docs/ACCEPTANCE.md:1804` says SOURCE verifies authorizations with its `authorization-signing` entries; that code was not read for this dossier.
 
 ## 3. Invariants the code relies on
 
@@ -105,7 +105,7 @@ Stated as the code assumes them; not verified here.
 8. The test certificates name the drops by public IPv4 address and by `high-drop.synthetic.invalid` / `low-drop.synthetic.invalid` (`probe.py:45`, `appliance.py:651`).
 9. The firewalls' behaviour (a blocked connection gets no answer, and a blocked outbound port is dropped at the source) is the premise of the TCP probes (`suite.py:142-153`). Each `no-answer` is paired with a `connected` to the same host.
 10. On the drop hosts any unprivileged process can bind ports 443 and up (`provision.sh:43-45`). The host is single-purpose.
-11. A container with a network uses the host's network (`node.py:83-91`); CONTROL, SOURCE and clapet keep none (T-130 section 2 row 6).
+11. A container with a network uses the host's network (`node.py:83-91`); T-130 section 2 row 6 says CONTROL, SOURCE and clapet keep none; `node.py` was not checked for that.
 12. HIGH management and gateway credentials and the LOW ones are held under one user on the bench (`node.py:52-57`).
 13. Authorization expiry given to CONTROL is 3600 seconds (`suite.py:368`).
 
@@ -118,6 +118,8 @@ Stated as the code assumes them; not verified here.
 - When run here: `test_l4_suite.py` (34 tests) OK, `test_l4_node.py` (16 tests) OK. `test_l4_probe.py`: 16 tests ran and 1 setUpClass error (class `Receiver`) because `go` is not installed in this environment (`go build` of `./cmd/receiver` fails at `test_l4_probe.py:75`), so the classes that use the real receiver did not run here. `test_l4_script.py` was not run.
 
 ### Covered (by test names)
+
+These lines restate test names and line numbers. Whether a test is sufficient was not judged here.
 
 - Probe, `test_l4_probe.py`: against the real receiver on loopback with keys from `transferctl dev init` (class `Receiver`, T-130 section 1 says so); a server with another certificate or address gets no request (`:150`, `:342`, `:349`); TLS 1.2 only is not spoken (`:335`); alerts during the handshake are not refusals (`:275`); close without alert, reset, silence (`:293-319`); only certificate alerts count (`:413-423`, `:463`); the context settings (`:429`); request and name parsing (`:441-461`); connection failures are never a refusal (`:369`).
 - Suite, `test_l4_suite.py`: deploy order and where keys go (`:113`); image IDs (`:134`); each failure of seeding stops the run (`:155`); credentials used only where they live (`:216`); every LOW credential probed for both ids (`:228`); leaks and unclear answers fail (`:245`); an empty endpoint is not enough (`:269`); changed receipts fail (`:281`); firewall tables (`:295-340`); statuses and that nothing is marked passing (`:398`); pinned commit cases (`:453-487`); SSH options and users (`:497-523`); failing pipe (`:525`); `provision.sh` stdin and unknown host (`:540`, `:572`).
@@ -141,7 +143,7 @@ From `docs/DECISIONS.md`:
 - **D-19** (Provisional): key provisioning and rotation. Current text: development keys per run, X25519 recipients stay what the code does, hybrid ML-KEM-768 with X25519 is the chosen direction pending a task, a contract change and a person's cryptographic review; production scheme not designed. This package makes per-run development keys through `transferctl dev init` and the certificate script.
 - **D-20** (Open): cloud provider and regulatory authorization; DigitalOcean for testing with synthetic data only. This package deploys to DigitalOcean droplets.
 - **D-15** (Decided): cloud promotion is logical only and described so everywhere. The `low-drop` host runs promotion (`node.py:56`, `:62`).
-- **D-40** (Provisional): Design 1 stays; HIGH is not sent through LOW (AGENTS.md rule 8 unchanged). The suite's HIGH and LOW routes are separate flows (`suite.py:378-380`).
+- **D-40** (Provisional): Design 1 stays; HIGH is not sent through LOW (AGENTS.md rule 8 unchanged). The suite loops over the two routes (`suite.py:360-382`) and compares the `flow` that SOURCE prints with `route-high` or `route-low` (`suite.py:378-380`). It checks nothing else about which path a package takes.
 - **D-33** (Decided): sync writes an inbox and an offline `control import` takes it in; `suite.py:396-398` follows that.
 - **D-39** (Provisional): whether acceptance tests fail on secrets in output. The `Hosts.run` failure path prints the last 3000 bytes of the failing command's stdout and of its stderr (`suite.py:242-243`); `Failed` messages go to the log. It is not known from this package whether any such output holds a key.
 - **D-26** (Open): retention and deletion; the text says development keeps nothing beyond a run and test environments are destroyed after each run. T-130 section 2 row 8 says the shared environment tag, the default VPC and the local log stay. Destruction is `l4.sh`, outside this package.

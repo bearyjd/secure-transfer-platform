@@ -4,7 +4,7 @@
 
 ## 1. What it does
 
-- A command, `rulecheck`, that mechanizes AGENTS.md rules 3 to 7 (main.go:1). Run by `make` at Makefile:360 (`lint`) and Makefile:426 (`judged`). Its task is T-012 (tasks/tasks.toml:115-121).
+- A command, `rulecheck`, that mechanizes AGENTS.md rules 3 to 7 (main.go:1). Run by `make` at Makefile:360 (`rulecheck lint`, inside target `verify`) and Makefile:426 (`rulecheck judged`, inside target `verify-judged`). Its task is T-012 (tasks/tasks.toml:115-121).
 - `lint` (lint.go:28): reads source with go/parser and go/types, reports test-skip, test-sleep, test-retry, test-network (rules 5, 6) and `crypto-outside-internal-crypto` (rule 7).
 - The rule-7 part is only an **import check**: any file outside `internal/crypto/` that imports `crypto`, `crypto/...`, `golang.org/x/crypto`, or a listed library of primitives is reported (lint.go:56-68, 140-163). It does not look at what code does. A hand-written cipher using no listed import is not reported.
 - `judged` (judged.go:77; dispatched from main.go runCommand): rule 3, compares tests under tests/acceptance/ with BASE's copy. Not about cryptography.
@@ -13,7 +13,7 @@
 
 ## 2. Where it handles keys, nonces, signatures, untrusted input
 
-- Keys, nonces, signatures: **none**. The package has no cryptographic operations. Its only crypto-related content is the list of import paths (lint.go:56-68) and the acceptance allowance (lint.go:80-88).
+- Keys, nonces, signatures: **none** found; the package source has no cryptographic operations by this dossier's reading. Its only crypto-related content is the list of import paths (lint.go:56-68) and the acceptance allowance (lint.go:80-88).
 - Untrusted input, i.e. the source tree being checked (a change under review may be written by an agent; this is an observation about who writes the input, not a claim about how the tool copes):
   - Directory walk and `.go` parse, imports only: lint.go:98-130 (`parser.ImportsOnly|ParseComments`, line 116); a parse error fails the check (lint.go:117-119).
   - Import string unquote: lint.go:150-153; error fails the check.
@@ -26,21 +26,21 @@
 
 ## 3. Invariants the code relies on
 
-- Import paths are matched as exact or `prefix + "/"` (lint.go:63), so `filippo.io/csrf`, `hash/crc32`, `math/rand` are not flagged (asserted in rules_test.go:781-796).
+- Import paths are matched as exact or `prefix + "/"` (lint.go:63), so `filippo.io/csrf`, `hash/crc32`, `math/rand/v2` are not flagged (asserted in rules_test.go:781-796, which imports `math/rand/v2`, not `math/rand`).
 - Relative paths are rooted at the process working directory (main.go:183 `os.Getwd`); `lint` takes no path argument (main.go usage).
 - Any import alias, blank or dot import is read from the spec path, so the form does not matter (lint.go:149-154).
 - The list of "libraries of primitives" is hard-coded and closed: filippo.io/{age,bigmod,edwards25519,hpke,keygen,mlkem768,nistec}, github.com/cloudflare/circl, github.com/ProtonMail/go-crypto, golang.org/x/crypto (lint.go:58-61). An unlisted library is not seen (acknowledged in main.go doc "crypto: an unlisted library, cgo, go:linkname, or a helper under tests/acceptance/ that code elsewhere imports").
-- Findings in `internal/crypto/` are never reported (lint.go:141-143); correctness of that package is outside this tool.
-- A file under tests/acceptance/ is exempted by location only; helpers there that other code imports are not tracked (main.go doc).
-- Any failure to parse, list or type-check yields exit 2, not 0.
+- Findings in `internal/crypto/` are never reported (lint.go:141-143); this tool does not examine that package.
+- A file under tests/acceptance/ is exempted by location only (lint.go:86-88, 147-154); helpers there that other code imports are not tracked (main.go:76-77).
+- Failures to parse, list or type-check return errors (lint.go:117-119, 456-458), which main.go:208-210 reports as exit 2; no test is cited here for each path.
 
 ## 4. Test and fuzz coverage
 
 Tests: lint_test.go, rules_test.go, retry_test.go, judged_test.go (91 Test/Fuzz functions by `grep -c '^func \(Test\|Fuzz\)'`: judged_test 24, lint_test 10, retry_test 1, rules_test 56).
 - Rule 7 covered:
   - TestLintCryptoLibraries (rules_test.go:781): x/crypto, circl, age subpackage outside acceptance, non-crypto lookalikes, an import reached only through testdata (q/testdata/hidden, `crypto/md5`), and a file with `//go:build never`.
-  - TestLintAcceptanceExceptions (lint_test.go:161-203) and TestLintAcceptanceMayImportAge (lint_test.go:212 on): std crypto allowed under tests/acceptance/, `golang.org/x/crypto/sha3` still reported there, `filippo.io/age` allowed, `agessh`/`armor` etc. not, lookalike directories `tests/acceptance-other/` and `cmd/p/tests/acceptance/` not exempt.
-- Fuzz: **one** fuzz test, FuzzJudged (judged_test.go:161), which feeds arbitrary BASE and head Go source to `judged` and asserts nothing about the outcome (`_, _ =` at line 170; result ignored, so only a panic or a failed setup fails it). Seeds at 162-167.
+  - TestLintAcceptanceExceptions (lint_test.go:161-207) and TestLintAcceptanceMayImportAge (lint_test.go:212 on): std crypto allowed under tests/acceptance/, `golang.org/x/crypto/sha3` still reported there, `filippo.io/age` allowed, `agessh`/`armor` etc. not, lookalike directories `tests/acceptance-other/` and `cmd/p/tests/acceptance/` not exempt.
+- Fuzz: **one** fuzz test, FuzzJudged (judged_test.go:161), which feeds arbitrary BASE and head Go source to `judged` and asserts nothing about the outcome (`_, _ =` at line 173; result ignored, so only a panic or a failed setup fails it). Seeds at 162-167.
 - NOT covered by any fuzz test: `lint`, `cryptoImports`, `isCryptoImport`, `sourceFindings`, `goList` JSON decoding, `importedFindings`. AGENTS.md convention says every exported function parsing untrusted input has a fuzz test; these are unexported, so the rule does not literally apply (facts only; reviewer may judge).
 - Not shown by tests (grep of the test files found none; verify): cgo import of crypto (`CgoFiles` are listed at lint.go:215 but no rule-7 test seen), `go:linkname`, vendored copies of a listed library, import-path case or `replace` directives renaming a module, a listed library reached via a module rename, symlinks in `lint`'s walk (the symlink test and rejection exist only for `judged`: judged.go:155, judged_test.go:839).
 - Mutation and coverage floors are gate matters (D-28, D-29), not shown here.

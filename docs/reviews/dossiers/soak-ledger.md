@@ -2,7 +2,8 @@
 
 **This is NOT a review.** It is a list of facts with file:line, made to help a
 human cryptographic reviewer. It claims nothing about security. Source:
-origin/main at 9c57a4e. Paths are in tests/soak/ledger/ (ledger.go, 581 lines;
+origin/main at 9c57a4e (line numbers are for that commit; checked identical
+at origin/main ea7ede5 for ledger.go, ledger_test.go and tests/soak/*_test.go). Paths are in tests/soak/ledger/ (ledger.go, 581 lines;
 ledger_test.go, 306 lines) unless stated.
 
 ## 1. What it does
@@ -25,7 +26,7 @@ ledger_test.go, 306 lines) unless stated.
   delivered (ledger.go:9-10).
 - Used by tests/soak: world_test.go:121 (NewBook), steps_test.go:142 and
   disk_test.go:200 (Expect), canary_test.go:66 and soak_test.go:100 (Audit).
-  tasks/tasks.toml:249-255 (T-140) lists tests/soak/ as the path, role tests.
+  tasks/tasks.toml:249-256 (T-140) lists tests/soak/ as the path, role tests.
 
 ## 2. Where it handles keys, nonces, signatures or untrusted input
 
@@ -40,11 +41,12 @@ from signed objects, as plain strings:
   Nothing in the package checks that. The package takes the caller's word.
 - `Transfer.Authorization` (ledger.go:86-87) and `Transfer.Package`
   (ledger.go:88-90): digests, compared as strings (ledger.go:476, 550).
-- Verification happens in the caller, outside this package:
+- The call to `receipts.OpenReceipt` is in the caller, outside this package:
   tests/soak/observe_test.go:47-98 (`world.served`). It base64-decodes
   (observe_test.go:74, strict), calls `receipts.OpenReceipt(envelope, keys)`
-  (observe_test.go:79) and skips a receipt that does not verify, recording a
-  MISMATCH finding with an empty transfer id (observe_test.go:80-82). The
+  (observe_test.go:79) and, when that returns an error, records a MISMATCH
+  finding with an empty transfer id and moves to the next receipt
+  (observe_test.go:80-82). OpenReceipt itself was not read for this dossier. The
   envelope digest is `crypto.Sum(envelope)` (observe_test.go:84-87), hex-encoded
   (observe_test.go:89). Trusted
   keys come from CONTROL's appliance record (observe_test.go:25-45).
@@ -68,7 +70,8 @@ where those strings are used:
   301, 477). A finding is deduplicated by exact equality (ledger.go:247).
 - `Expect` checks id non-empty, route and fate in the allowed sets, and
   uniqueness (ledger.go:228-233). It does not check format of id or digests.
-- No parser exists in this package; there is no function that parses bytes.
+- This package has no function that takes bytes; `idOf` (ledger.go:326-328)
+  takes a name string. Whether any of this counts as parsing is for the reviewer.
 
 ## 3. Invariants the code relies on
 
@@ -90,8 +93,9 @@ where those strings are used:
 - Route rules: a HIGH transfer must have no receipt at LOW-DROP
   (ledger.go:455-459), none of its names on the LOW path or LOW gateway
   (ledger.go:370-372, 534-542); a LOW transfer is expected PROMOTED at HIGH-DROP
-  (ledger.go:461-464). The rules are of the audit; the package does not itself
-  stop anything.
+  (ledger.go:461-464). These are the rules the audit applies; the package does
+  not itself stop anything. The tests (ledger_test.go:89-232) show only that each
+  listed difference is found; completeness of the rules was not examined.
 - Place-to-route map (ledger.go:167-174): any place not listed as HIGH is LOW
   (default branch), including an unknown `Place` value.
 - Resting places (ledger.go:178): sent-high, sent-low and outbox are allowed to
@@ -99,7 +103,9 @@ where those strings are used:
 - Receipt `ReceivedAt` is stored, not judged (ledger.go:114-116); the time check
   is in the caller (observe_test.go:111).
 - Manifest and ciphertext are compared across receipts of one transfer using
-  the first receipt seen as reference (ledger.go:480-484); this relies on the
+  the first receipt seen as reference (the variables are declared once at
+  ledger.go:452, so the first receipt is per transfer: the first LOW-DROP one for
+  a LOW transfer, the first HIGH-DROP one for a HIGH transfer) (ledger.go:480-484); this relies on the
   order from `copies` (ledger.go:308-312), which is sorted by envelope digest.
   Empty Manifest and empty Ciphertext on the first receipt would be replaced by
   the next (ledger.go:480 tests only manifest == "").
@@ -108,7 +114,7 @@ where those strings are used:
 
 Covered (ledger_test.go):
 - Clean observation yields no finding, twice (77-87).
-- A table of about 45 single differences, each expected to give a given kind
+- A table of 52 single differences, each expected to give a given kind
   for a given id (89-232; names begin at line 99): SOURCE, drops, CONTROL,
   gateways, places, never-sent, strangers.
 - A receipt seen once and then replaced is WITHDRAWN and DUPLICATED (234-245).
@@ -146,16 +152,18 @@ D-id). Records related by subject, stated as such:
   ledger's duplicate and repeat ranges (ledger.go:92-96) relate to repeats.
 - D-15 Decided: cloud promotion is logical only. Relates to the PROMOTED ingest
   and the HIGH-DROP receipt for a LOW transfer (ledger.go:461-464).
-- D-18 Provisional: CONTROL sees receipts and status only. The ledger reads
-  CONTROL status, not content.
+- D-18 Provisional: CONTROL sees receipts and status only. The ledger's CONTROL
+  type holds ID, Route and State (ledger.go, `ControlEntry`, ledger.go:145-146). Whether this
+  matches D-18 was not examined.
 - D-32 Decided: results judged from outside the change's process; "not yet
   built"; until then a passing gate finds mistakes, not forgery.
 - D-33 Decided: CONTROL's sync and records are separated; signed receipt counts
   (option D) not decided, so "a withheld receipt is not detected". The ledger's
   WITHDRAWN (ledger.go:52-53, 301) detects only a receipt a drop served before
   and no longer serves.
-- D-19 Provisional (key provisioning): nothing here handles keys, but the
-  receipts it relies on are signed with keys under that decision.
+- D-19 Provisional (key provisioning): nothing here handles keys. The soak
+  suite takes trusted keys from CONTROL's appliance record
+  (observe_test.go:25-45); how that relates to D-19 was not examined.
 - D-13 Open: handling policies; not used by this package.
 
 ## 6. Questions for the reviewer
@@ -179,13 +187,15 @@ D-id). Records related by subject, stated as such:
    480-484). Is the comparison complete if the first has empty fields?
 7. Is a Withdrawn finding (ledger.go:301) enough given D-33 says a withheld
    receipt is otherwise not detected?
-8. `Place.Route` defaults to LOW (ledger.go:171-173). Should an unknown place
+8. `Place.Route` defaults to LOW (ledger.go:171-172). Should an unknown place
    fail closed instead (AGENTS.md rule 8 speaks of failing closed on doubt)?
 9. Is a fuzz test required for `Audit` or `idOf` under the AGENTS.md
    convention, since observations come from programs under test?
 10. Finding text embeds strings from observations (ledger.go:301, 477). Could
-    any such string carry a secret (D-39 concerns secrets in output)? The
-    values seen here are ids, digests and names.
+    any such string carry a secret (D-39 concerns secrets in output)? Finding
+    text also embeds states and codes supplied by the programs (ledger.go:301,
+    390, 405, 440, 524, 579) and names via `idOf`; nothing here shows what those
+    can contain.
 11. The task confirms "touches signing or keys": this dossier finds no signing
     or key operation in the package itself, only the use of verified receipt
     data. Confirm whether the scope should include

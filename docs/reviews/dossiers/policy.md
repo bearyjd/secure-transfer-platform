@@ -1,6 +1,6 @@
 # Review dossier: internal/policy
 
-**THIS IS NOT A REVIEW.** It is a list of facts with file:line, made to help a human cryptographic reviewer. It makes no claim that anything is secure, correct or complete. Source: origin/main at 9c57a4e, files `internal/policy/policy.go` (330 lines) and `internal/policy/policy_test.go` (373 lines). I could not run the tests (no `go` in this environment), so nothing below says the tests pass.
+**THIS IS NOT A REVIEW.** It is a list of facts with file:line, made to help a human cryptographic reviewer. It makes no claim that anything is secure, correct or complete. Source: commit 9c57a4e (an ancestor of origin/main; every cited file was also checked to be byte-identical at origin/main ea7ede5, so the line numbers are for both), files `internal/policy/policy.go` (330 lines) and `internal/policy/policy_test.go` (373 lines). I could not run the tests (no `go` in this environment), so nothing below says the tests pass.
 
 ## 1. What it does
 
@@ -9,7 +9,7 @@
 - `Policy.Rule(route)` (policy.go:294) returns a copy of the entry for HIGH or LOW; false for any other value or an absent route.
 - `Policy.Release(a)` (policy.go:316) runs steps 5-7 of section 10.5: route present (ROUTE_NOT_PERMITTED), issuer listed (ISSUER_NOT_PERMITTED), `expires_at - issued_at` within `max_validity_seconds` (VALIDITY_TOO_LONG). It returns the route's `Rule` (issuers, max validity, max attempts, promotable).
 - The package itself does no signature check, no key handling, no time check and no encryption. policy.go:315 says "It looks at neither the signature nor the time." The only imports of note are `authorization` and `authorization/wire` (policy.go:27-28).
-- Callers: `cmd/source/checks.go:182-187` (`readPolicy`, reads at most `policy.Limit`), `cmd/source/send.go:64`, `cmd/source/retry.go:57`; also `cmd/transferctl/{config,devinit}.go` and tests import it. Callers use `rule.Promotable` to pick recipient sets (send.go:69, retry.go:144) and `rule.MaxAttempts` for retry (retry.go:70).
+- Callers: `cmd/source/checks.go:181-188` (`readPolicy`, reads at most `policy.Limit`), `cmd/source/send.go:64`, `cmd/source/retry.go:57`; also `cmd/transferctl/{config,devinit}.go` and tests import it. Callers use `rule.Promotable` to pick recipient sets (send.go:69, retry.go:144) and `rule.MaxAttempts` for retry (retry.go:70).
 - The package doc says the policy "only narrows" and names no key, flow, directory or destination (policy.go:11-14).
 
 ## 2. Where it handles keys, nonces, signatures or untrusted input
@@ -33,7 +33,7 @@
 
 ## 3. Invariants the code relies on
 
-- The caller verified the signature, the validity window (`CheckWindow`, authorization/verify.go:62-71, called at verify.go:158) and the envelope before `Release`. The package comment and doc say so (policy.go:310-315); the code does not enforce it. Nothing in the types stops a caller passing an unverified `Authorization`.
+- The caller verified the signature, the validity window (`CheckWindow`, authorization/verify.go:62-75, called at verify.go:158) and the envelope before `Release`. The package comment and doc say so (policy.go:310-315); the code does not enforce it. Nothing in the types stops a caller passing an unverified `Authorization`.
 - `Authorization.Route`, `Issuer` come from the signed record (authorization.go:78-84 says `Route` is covered by the signature). If `Issuer` were not bound to the signature, the issuer check would mean nothing.
 - The zero `Policy` releases nothing (policy.go:13-14, 76-81, 302-304); relies on `high`/`low` being nil.
 - A refused parse returns `Policy{}` (policy.go:89), and callers must not keep a partial policy. `parse` returns an empty `Policy{}` on every error path.
@@ -47,7 +47,7 @@
 ## 4. What the tests and the fuzz test cover, and what they do not
 
 Covered (policy_test.go):
-- `TestParseReadsEachRoute` (58): values read for each route; `promotable` true/false; HIGH not promotable; non-route values (`""`, `"high"`, `"HIGH "`, `"MEDIUM"`) have no rule.
+- `TestParseReadsEachRoute` (58): values read for each route; `promotable` true/false; HIGH not promotable; non-route values (`""`, `"high"`, `"low"`, `"HIGH "`, `"MEDIUM"`) have no rule.
 - `TestParseRoutesAreOptional` (84): one route only, `routes {}`, and the zero `Policy`, which gives `ROUTE_NOT_PERMITTED` for both routes from `Release` (108-110).
 - `TestParseAcceptsOtherSpellings` (114): surrounding white space, any member order, exactly 65536 bytes, widest validity, 64 issuers, 32-character id.
 - `TestParseRefuses` (150): about 95 refusal cases (my grep count of map and table entries, not a run), each asserted to be `POLICY_INVALID` and to leave no rule for either route (255-262). Includes BOM, VT/FF/NBSP, trailing data, comments, over limit, not UTF-8, control characters, duplicate members, unknown members, wrong case, null, version variants, numbers as `1.0`/`1e0`/`-0`/over 64 bits, issuers edge cases (65 entries, duplicate, capitals, underscore, 33 chars, lone surrogate `\ud800`), nesting deeper than the form, and 20000 nested brackets (252).
@@ -62,7 +62,7 @@ Not covered, or not evident (facts only):
 - `TestRelease` does not check that `Release` returns a rule whose `MaxValiditySeconds` or `Issuers` match; only `MaxAttempts` and `Promotable`.
 - No fuzz test for `Release` (its inputs are typed, not bytes).
 - No fuzz harness check on `Rule` mutation, or on the number of allocations or time for adversarial input within 65536 bytes (limit is one size cap and depth cap 4; no timing test).
-- Fuzz is a Go native fuzz target only; I did not find it wired into a script or workflow (grep of `.github/workflows/*` and `scripts/*.sh` for "Fuzz" returned nothing). The Makefile's `verify-quality` fuzz check (Makefile:178-185) requires that a changed exported input-taking function is called by a fuzz target and runs none of the tests. Whether anything runs `FuzzParse` for more than the seed corpus is not shown here.
+- Fuzz is a Go native fuzz target only; I did not find it wired into a script or workflow (grep of `.github/workflows/*` and `scripts/*.sh` for "Fuzz" returned nothing). The Makefile's `verify-quality` fuzz check (comment at Makefile:177-186; the target starts at 187) requires that a changed exported input-taking function is called by a fuzz target and runs none of the tests. Whether anything runs `FuzzParse` for more than the seed corpus is not shown here.
 - No test that a caller verifies before calling `Release`; that is in `cmd/source` tests, which I did not read.
 - No differential test against another JSON parser; behaviour on `json.Valid` and `Decoder.Token` edge cases rests on the Go standard library.
 - No test with the three `Invalid`/`RouteNotPermitted`/etc. code values against the table in docs/ACCEPTANCE.md other than by the constants being used.

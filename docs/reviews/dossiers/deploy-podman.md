@@ -6,7 +6,11 @@ input, and what the tests do and do not cover. It says nothing about whether
 anything is secure, and it decides nothing.
 
 Source: origin/main at 9c57a4e. Paths are relative to the repository root.
-Line numbers are those of that commit. Everything is for synthetic data only
+Line numbers are those of that commit (9c57a4e). On a later main, appliance.py
+is longer (T-263 changed it) and its line numbers here no longer hold.
+KEYS-AND-CONFIG.md and README.md also gained text after the lines cited here;
+the Go files, demo.py, the Containerfile and test_appliance.py did
+not change. Everything is for synthetic data only
 (appliance.py:18, 818).
 
 Files in the package:
@@ -61,8 +65,8 @@ checks in section 2, and it uses `secrets.token_hex(4)` only for the demo's name
 
 ## 2. Where it handles keys, certificates, nonces, signatures, untrusted input
 
-**Nonces:** none in this package. No nonce, IV or counter is made, read or
-checked here. `secrets.token_hex` (demo.py:1027) is a name suffix.
+**Nonces:** none in this package. I found no nonce, IV or counter made, read or
+checked in appliance.py, demo.py or main.go. `secrets.token_hex` (demo.py:1027) is a name suffix.
 
 ### 2.1 Key and certificate generation (appliance.py)
 
@@ -82,7 +86,8 @@ checked here. `secrets.token_hex` (demo.py:1027) is a name suffix.
     extensions, no CRL or OCSP. It does not say what serial openssl then uses.
   - `umask 077` (635).
 - CA private key: written to `/tmp/ca.key` in the container's `--tmpfs /tmp`
-  (639, 644, 670), never to the `/out` mount. Claim in the docstring: gone when
+  (639, 644, 670); the script text writes no CA key to the `/out` mount
+  (no real run is checked here, see 4.2). Claim in the docstring: gone when
   the container exits (630-632).
 - Certificate container: `--network=none`, `--read-only`, `--cap-drop=all`,
   `no-new-privileges`, `--userns=keep-id`, user 65532 (665-671). Image is the
@@ -206,14 +211,16 @@ Each is as stated in the code or its comments. None is shown here to hold.
 
 1. A key is in one role's directory only (KEYS-AND-CONFIG.md; test at
    tests/test_appliance.py:421, 537). On one host, whoever can read `$ROOT`
-   holds every key (KEYS-AND-CONFIG.md, lines 51-53).
+   holds both recipient keys (KEYS-AND-CONFIG.md, lines 53-54, "holds both
+   keys"). Whether such a reader also gets the seeds and TLS keys is a
+   separate point (section 2.2).
 2. The CA key exists only in a memory file system and nothing more can be
    issued afterwards (the docstring's claim, appliance.py:630-632; not tested).
 3. The provisioning directory is gone before `appliance.json` is written, so
    an appliance without it is "made" (734-738). Removal is delete, not wipe.
-4. `init` overwrites nothing (704-706, 697). Note this is a check, then a
+4. `init` overwrites nothing (the statement is at 696-697, the check at 704-706). Note this is a check, then a
    later create, not atomic.
-5. Containers run by image ID, so a moved tag changes nothing (555-556).
+5. The `build` docstring says containers run by image ID, not by tag (555-556). No test starts a container.
 6. After `init`, only the opener is given a recipient key, and it has no
    network (384-399). During `init` the `transferctl dev init` container has
    them in its provisioning mount (721, 731).
@@ -223,12 +230,13 @@ Each is as stated in the code or its comments. None is shown here to hold.
    renews or checks expiry. There is no CRL.
 9. The demotool `receipts` output is unverified, and its caller must verify
    (demo.py:493-497).
-10. The two-network, internal-only layout: `--internal`, `--disable-dns`
-    (580). The label and `internal` are checked (597).
+10. The two-network layout: networks are created with `--internal`,
+    `--disable-dns` (580). `inspect_network` checks the label and `internal`
+    (586-599). No test uses real podman.
 11. The file mode 0600 and a keep-id user mapping decide who can read a key
     on the host (473, 665-669). The host user is the one owner of all of them.
 12. The Containerfile pins the base image by digest (11, 29). Modules come from
-    a read-only mount, verified with `go mod verify` (22).
+    a read-only mount, verified with `go mod verify` (Containerfile:22; the mount is appliance.py:549).
 
 ## 4. What the tests cover and do not
 
@@ -304,15 +312,15 @@ From docs/DECISIONS.md:
   is what the code does; hybrid post-quantum age recipients (ML-KEM-768 with
   X25519, age v1.4.0) are the chosen direction and "nothing on main uses them
   yet"; "the production scheme is not designed". Request: docs/requests/D-19.md
-  (on main; the branch request/D-19-key-id-in-label is a later, unmerged revision).
+  (as at 9c57a4e).
 - **D-13** Handling policies, Open (the printed label's provenance; label
   contract is plaintext for synthetic data).
 - **D-14** Release authority (SOURCE's local policy), Provisional. Policy file
-  is copied to `source-send` and `source-retry` (CONFIG 131-136).
+  is copied to `source-send` and `source-retry` (CONFIG entries `source-send` and `source-retry`, 129-137).
 - **D-16** LOW-to-HIGH encryption compatibility, Provisional. The demo opens a
   LOW package at HIGH with "PROMOTED" ingest (demo.py:550).
-- **D-18** CONTROL may not view HIGH content, Provisional. The opener holds the
-  recipient key and is a separate container (384-388).
+- **D-18** CONTROL may not view HIGH content, Provisional. The opener is the
+  container given the recipient key (384-388).
 - **D-26** Retention, deletion, backup, Open ("Development keeps nothing
   beyond a run"). The `init` deletion is `rmtree`, not wipe.
 - **D-33** Separating CONTROL's networked sync from records, Decided (the
@@ -341,8 +349,8 @@ Certificates and TLS:
    outside development?
 2. What serial number does `openssl req -x509 -CA ... -CAkey` give each
    certificate in the image's openssl version? Are serials unique across
-   certificates of one CA? (The script sets none; the host run above gave a
-   random one.)
+   certificates of one CA? (The script sets none; the openssl 3.5.5 run in the next
+   item gave a random one.)
 3. The script asks for no AKI, SKI or name constraints. (On this dossier's host,
    `openssl` 3.5.5, the same options made a leaf with SKI, AKI and a random
    160-bit serial. The image's `openssl` is another version and was not run.)
@@ -352,7 +360,7 @@ Certificates and TLS:
 4. The same CA signs both drops, the gateways, the promotion client and the
    management clients (one `ca.pem`, CONFIG 121-166). Is a client of one role
    able to present itself as another? The drops pin certificates with
-   `--gateway-cert`, `--management-cert`, `--promotion-cert` (appliance.py:277-282).
+   `--gateway-cert`, `--management-cert`, `--promotion-cert` (appliance.py:277-280).
    Does a pin alone decide that?
 5. 30 days validity with no renewal or check here: what happens in a program
    at expiry, and is there a test of it?

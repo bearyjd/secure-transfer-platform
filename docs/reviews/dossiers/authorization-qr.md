@@ -2,7 +2,9 @@
 
 **THIS IS NOT A REVIEW.** It is a list of facts, with file:line, to help a
 human cryptographic reviewer. It makes no claim that anything here is secure,
-correct or fit for real data. Source: origin/main at 9c57a4e. Paths are
+correct or fit for real data. Source: commit 9c57a4e (an ancestor of
+origin/main; the cited files and line numbers are the same at origin/main
+ea7ede5, except `docs/requests/D-19.md`, which differs there). Paths are
 relative to the repository root.
 
 ## 1. What the package does
@@ -28,13 +30,13 @@ relative to the repository root.
 
 | Item | Where | Fact |
 | --- | --- | --- |
-| Keys | none in package | No key, key id or secret is read, held or generated in `qr.go`. Tests make development keys (`qr_test.go:122-` via `authztest.Key`). |
-| Nonces / randomness | none in package | No randomness in `qr.go`. Tests use `authztest.Random` with fixed seeds (`qr_test.go:122`, TestSizesFit). `authorization.New` takes injected random (`qr_test.go` TestSignedAuthorizationRoundTrip). |
-| Signature | not touched here | The `envelope` argument (`qr.go:50`) is a signed envelope but `Encode` does not look at it: `EncodeLabel` "does not look at what they say" (`label.go:28-30`). Signature checking is `authorization.VerifyRecord` -> `wire.OpenSigned` (`verify.go:42-43`); the round-trip test calls it (`qr_test.go`, TestSignedAuthorizationRoundTrip). |
-| Key material that may be carried | `qr.go:50` | Whatever bytes the caller passes are put into the symbol, 1 to 1024 bytes (`label.go:32`). The package cannot tell a signed authorization from other bytes: `TestEncodeRefusals`/`FuzzEncode` encode arbitrary bytes (`qr_test.go:348-362`). The signed record contains the signer's key id (`verify.go:59`, `KeyID: signed.KeyID`) and the provenance in clear (PROTOCOL.md section 1, lines 214-231). |
+| Keys | none in package | `qr.go` does not read, hold or generate a key, key id or secret. Tests make development keys (`qr_test.go:124` via `authztest.Key`). |
+| Nonces / randomness | none in package | `qr.go` uses no randomness. Tests use `authztest.Random` with fixed seeds (`qr_test.go:129`, seed "round trip"; `:243`, seed "symbols"). `authorization.New` is given the random source in `TestSignedAuthorizationRoundTrip` (`qr_test.go:129`). |
+| Signature | not touched here | The `envelope` argument (`qr.go:50`) is a signed envelope but `Encode` does not look at it: `EncodeLabel` "does not look at what they say" (`label.go:28-30`). Signature checking is `authorization.VerifyRecord` -> `wire.OpenSigned` (`verify.go:42-43`); the round-trip test calls `Verifier.Verify` (`qr_test.go:157`), which calls `VerifyRecord` (`verify.go:154`). |
+| Key material that may be carried | `qr.go:50` | Whatever bytes the caller passes are put into the symbol, 1 to 1024 bytes (`label.go:32`). The package cannot tell a signed authorization from other bytes: `FuzzEncode` encodes arbitrary bytes (`qr_test.go:348-362`); `TestEncodeRefusals` (`qr_test.go:302-310`) only encodes all-zero slices of refused lengths. The signed record contains the signer's key id (`verify.go:59`, `KeyID: signed.KeyID`) and the provenance in clear (PROTOCOL.md section 1, lines 214-231). |
 | Untrusted input | `qr.go:50` `envelope` | Only input of `Encode`; length bound 1..1024 enforced by `label.go:32`, before the encoder. |
-| Untrusted input, third-party | `qr.go:55` | Text is passed to gozxing `Encoder_encodeWithoutHint`; the package trusts its result only after the version, shape and module checks (`qr.go:59-79`). |
-| Untrusted input, decode side | not in package | Scanned text enters through `authorization.DecodeLabel` (`label.go:46`): length cap (`:47`), prefix (`:50`), base32 (`:54`), exact re-encode comparison (`:60`). Used in tests as `read` -> `DecodeLabel` (`qr_test.go:58-72,74-109`). |
+| Untrusted input, third-party | `qr.go:55` | Text is passed to gozxing `Encoder_encodeWithoutHint`; after it, `Encode` checks version (`qr.go:59-62`), matrix shape (`qr.go:65-68`) and that every module is set (`qr.go:76-78`). These checks concern size and cell values; none compares the symbol with the input text. |
+| Untrusted input, decode side | not in package | Scanned text enters through `authorization.DecodeLabel` (`label.go:46`): length cap (`:47`), prefix (`:50`), base32 (`:54`), exact re-encode comparison (`:60`). Used in tests as `read` -> `DecodeLabel` (`read` `qr_test.go:58-70`, `roundTrip` `:74-108`). |
 | Display of data | `qr.go:11-12` | The symbol shows everything in the authorization to anyone who scans it (D-13, open). |
 
 ## 3. Invariants the code relies on
@@ -51,12 +53,14 @@ relative to the repository root.
   (`qr.go:25-27`).
 - `ModuleDots` assumes `dots / (size + 8)` integer division (`qr.go:103`).
 - Zero `Symbol` is empty; `Dark` returns false outside it (`qr.go:92-94`);
-  `Dark` on a zero symbol short-circuits on `x < s.size` so it does not index.
+  the bounds test `x < s.size` comes before the index (`qr.go:93`), and
+  `TestSymbol` calls `Dark` on the zero symbol (`qr_test.go:338-341`).
 - Constants 300 dpi, 696 dots, 5-dot module are assumptions, not measurements
   (`qr.go:5-9,31-37`).
-- Failure returns the zero `Symbol` (`qr.go:53,57,61,66,77,101`).
-- Caller owns `envelope`; `Encode` does not retain or zero it. No secret
-  zeroing exists in the package (there are no secrets handled as such).
+- Failure returns the zero `Symbol` (`qr.go:53,57,61,66,77`; `ModuleDots` errors return `0, error` (`qr.go:101,105`)).
+- Caller owns `envelope`; `Encode` does not zero it. The package has no
+  zeroing code. The input is a signed envelope; whether it is a secret is
+  question 3.
 
 ## 4. What tests and fuzz tests cover, and do not
 
@@ -66,7 +70,7 @@ Covered:
 - `TestSignedAuthorizationRoundTrip` (`:122`): four signed authorizations
   (new, short, longest, non-ASCII) -> symbol -> pictured -> read by gozxing
   decoder -> `DecodeLabel` -> `Verifier.Verify`, record equal. Level "M"
-  asserted (`:74-109`, `roundTrip`). Test-mode clock is used.
+  asserted (`:99-101`, in `roundTrip` `:74-108`). Test-mode clock is used.
 - `TestGoldenVectorsRoundTrip` (`:164`): valid vectors from
   `tests/fixtures/vectors/authorization.json`, at least 3.
 - `TestLabelLimits` (`:194`): constants compared with literals stated in the
@@ -77,15 +81,14 @@ Covered:
 - `TestEncodeRefusals` (`:302`): 0, 1025, 65536 bytes refused with zero symbol.
 - `TestSymbol` (`:312`): finder pattern, `Dark` outside, `ModuleDots` with
   0 and negative width, zero value.
-- `FuzzEncode` (`:348`): any envelope 1..1024 round-trips at level M; other
-  lengths error. Seeds: nil, {0}, 1024x0xff, 1025 zeros.
+- `FuzzEncode` (`:348`): checks that an envelope of 1..1024 bytes round-trips at
+  level M and other lengths error. Seeds: nil, {0}, 1024x0xff, 1025 zeros.
 - Label text fuzzing is in the parent package: `FuzzDecodeLabel`,
-  `FuzzEncodeLabel` (`internal/authorization/label_test.go:106,127`).
+  `FuzzEncodeLabel` (`internal/authorization/label_test.go:107,127`).
 
 Not covered (stated by the tests or visible from them):
 - Scanning a real printed label with a real scanner or camera. `read` uses
-  `PURE_BARCODE` on an upright, noiseless picture (`qr_test.go:49-57` region
-  comment); that 1024 bytes scan reliably is explicitly not shown
+  `PURE_BARCODE` on an upright picture holding only the symbol (`TestDamage` also reads pictures with a blot, `qr_test.go:289,297`) (`read` comment `qr_test.go:52-57`); that 1024 bytes scan reliably is explicitly not shown
   (`qr.go:8-9`; PROTOCOL.md lines 215-218 give it to T-020 to prove and T-901 to check).
 - Any printer: model is open (D-21); dpi and width are assumed.
 - Rotation, perspective, blur, glare, low contrast, partial symbols;
@@ -97,9 +100,9 @@ Not covered (stated by the tests or visible from them):
 - Mask choice or any side channel of the encoder; not tested.
 - Concurrency: tests run `t.Parallel()`; no shared state test beyond that.
 - `Encode` error branches `qr.go:57,61,66-68,77` are not exercised by the
-  tests: there is no test double for the encoder, and line 61 cannot be
-  reached while `authorization.Limit` is 1024 (TestSizesFit shows version 28 at
-  the limit).
+  tests: there is no test double for the encoder, and no test makes line 61
+  run (TestSizesFit shows version 28 for 1024 bytes, both random and zero, and
+  the test sizes are 13 samples, not every length).
 - The decoder in the tests is gozxing, same library family as the encoder, not
   an independent implementation.
 - Behaviour with the `-race`/long-run or memory use: not examined.
@@ -140,7 +143,7 @@ Not covered (stated by the tests or visible from them):
    pinned by hash in go.sum) acceptable? Are its decode side and encode side
    independent enough that the round-trip tests mean anything?
 6. Is level M right for a printed, handled label, given `TestDamage` shows only
-   a single blot and request T-020 lists Q at version 28-33?
+   a single blot and `docs/requests/T-020.md:56` gives version 28 for level M and 33 for level Q at 1024 bytes?
 7. The `DecodeLabel` canonical-form check (`label.go:58-62`) is the only
    barrier against alternative encodings of the same bytes; does the reviewer
    want the same exactness at the QR layer (e.g. mode, ECI, structured append)?

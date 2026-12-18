@@ -1,8 +1,8 @@
 # Review dossier: internal/authorization
 
-**This is NOT a review.** It is a map of the code for a human cryptographic reviewer. It makes no claim that anything here is secure, correct or complete. Every statement is a fact read from the source, with file:line. Where something was not checked, it says so.
+**This is NOT a review.** It is a map of the code for a human cryptographic reviewer. It makes no claim that anything here is secure, correct or complete. Statements are read from the source at the commit named below, with file:line; some rest on doc comments or test names and not on code that was read, and each says so. Where something was not checked, it says so.
 
-- Base: origin/main at 9c57a4e. Paths are relative to `internal/authorization/` unless they start with `internal/crypto`, `docs/` or `tests/`. Every file:line reference in this dossier was re-opened against that commit and checked against the line it names, in a second pass and again in a third (earlier drafts had wrong line numbers in create.go, verify.go, label.go and some test files, including numbers past the end of create.go and label.go; they are corrected here). A bare name such as `cbor.go`, `record.go` or `signed.go` means the file under `wire/`; `internal/authztest` is `internal/authorization/internal/authztest`. A reference to a doc comment names the comment's lines.
+- Base: origin/main at 9c57a4e. Paths are relative to `internal/authorization/` unless they start with `internal/crypto`, `docs/` or `tests/`. The file:line references are for that commit (9c57a4e); `internal/authorization` and `internal/crypto` are byte-identical on origin/main at ea7ede5, so they point at the same lines there. A separate citation check found one wrong line range, one false absence claim and three imprecise references; all are corrected here. A bare name such as `cbor.go`, `record.go` or `signed.go` means the file under `wire/`; `internal/authztest` is `internal/authorization/internal/authztest`. A reference to a doc comment names the comment's lines.
 - Subpackages: `wire`, `appliance`, `check`, `qr`, `internal/authztest`.
 - Not read in full: `internal/crypto` (only the functions this package calls), `internal/provenance` (only `FromValue`/`Value`), `wire/cbor.go` encoder half (lines 345-441), the `_test.go` files (only names and doc comments).
 
@@ -27,7 +27,7 @@ Record 1 of `docs/PROTOCOL.md`: a transfer authorization that CONTROL signs and 
 | Where | What |
 |---|---|
 | verify.go:107-137 | Trusted keys come from the `Trusted` entries of purpose `authorization-signing` in the appliance record (verify.go:115-125). Each is passed to `crypto.NewVerifyKey(entry.Algorithm, entry.PublicKey[:])` (verify.go:120). A refusal gives `CONFIG_INVALID`. |
-| internal/crypto/sign.go:117-128 (called, not in this package) | `NewVerifyKey` accepts only Ed25519, 32 bytes, and refuses seven byte patterns for small-order points by string comparison of hex after clearing the top bit of the last byte (internal/crypto/sign.go:124, 135-146). The doc comment names the all-zero key (internal/crypto/sign.go:114-116). Whether this list is complete is for the reviewer: docs/requests/T-004.md item 3 is where ACCEPTANCE.md 3.1 says a person has to confirm this. |
+| internal/crypto/sign.go:117-128 (called, not in this package) | `NewVerifyKey` accepts only Ed25519, 32 bytes, and refuses seven byte patterns for small-order points by string comparison of hex after clearing the top bit of the last byte (internal/crypto/sign.go:124, 135-146). The doc comment names the all-zero key (internal/crypto/sign.go:114-116). Whether this list is complete is for the reviewer: verify.go:98-101 and docs/requests/T-004.md item 3 say a person has to confirm this. |
 | wire/signed.go:41-57 | `NewKeySet` derives each key id from the key (`k.Key.KeyID()`), rejects a bad appliance id and a repeated key id. The ids in the set are derived from the configured keys, not from the data being verified; the verifier does read a kid out of the data, but only to look it up (wire/signed.go:81-85, 134). |
 | appliance/appliance.go:240-243 | A record 10 entry is accepted only if its `kid` equals `crypto.KeyIDOf(public_key)`. |
 | appliance/appliance.go:237-239 | Algorithm must match the purpose (`authorization-signing` is Ed25519, appliance/appliance.go:56-66). |
@@ -61,7 +61,7 @@ The trusted keys are looked up by key id only (wire/signed.go:85). Binding of ke
 
 | Input | Where it enters | Handling |
 |---|---|---|
-| Signed authorization bytes | `Verifier.Verify`, `VerifyRecord`, `OpenSigned`, `Decode` (verify.go:150, 42; wire/signed.go:76; wire/cbor.go:64) | Length checked first (wire/cbor.go:65). Parser reads well-formed CBOR, notes non-canonical input, then requires encode(decode(x)) == x (wire/cbor.go:83-89). Depth limit 8 (wire/cbor.go:13, 166-168). Indefinite lengths, floats, simple values, tags other than 18, non-ascending/duplicate map keys and key types other than uint/negative/text all set `nonCanonical` (wire/cbor.go:173, 211, 199, 267-272). The decoder's doc comment says it allocates in step with bytes read, not by a stated length (wire/cbor.go:100-101); `take` refuses a length above what is left (wire/cbor.go:110-117). |
+| Signed authorization bytes | `Verifier.Verify`, `VerifyRecord`, `OpenSigned`, `Decode` (verify.go:150, 42; wire/signed.go:76; wire/cbor.go:64) | Length checked first (wire/cbor.go:65). Parser reads well-formed CBOR, notes non-canonical input, then requires encode(decode(x)) == x (wire/cbor.go:83-89). Depth limit 8 (wire/cbor.go:13, 166-168). Indefinite lengths, floats, simple values, tags other than 18, non-ascending/duplicate map keys and key types other than uint/negative/text all set `nonCanonical` (wire/cbor.go:173, 211, 199, 267-272). The decoder's doc comment says it allocates in step with bytes read, not by a stated length (wire/cbor.go:100-101); `array` (wire/cbor.go:244-254) and `mapping` (256-281) append to slices once per item; `take` refuses a length above what is left (wire/cbor.go:110-117). |
 | Label text from a scanner | `DecodeLabel` (label.go:46-64) | Length cap, exact prefix, base32 decode, then re-encode and compare to reject line ends, lower case, padding and non-zero trailing bits (label.go:58-62). Output is not verified. |
 | Appliance record 10 | `appliance.Parse`, called from `NewVerifier` (verify.go:108) | Treated as trusted configuration, but parsed fully with limit 65536 (appliance/appliance.go:21, 118). At most 16 own and 64 trusted entries (appliance/appliance.go:23-24, 169). |
 | Files named on the command line | `check/main.go:100-119` (`readFile`) | Opens with `O_NONBLOCK`, requires a regular file after `Stat` (follows symlinks), reads at most `limit+1` bytes. |
@@ -70,7 +70,7 @@ The trusted keys are looked up by key id only (wire/signed.go:85). Binding of ke
 | Authorization field values | `fromValue`, authorization.go:117-165 | Required keys 2-7, optional 8. Id is 16 bytes with version 7 and RFC 9562 variant (authorization.go:73, 126). Issuer matches `^[a-z][a-z0-9-]{0,31}$` (wire/record.go:126). Operator matches `^[a-z0-9][a-z0-9._-]{0,31}$` (wire/record.go:127). Times 0..`MaxTime` (wire/record.go:14, 99-100). Route is exactly `HIGH` or `LOW` (authorization.go:144). `expires_at > issued_at` else `INCONSISTENT` (authorization.go:160-163). Unknown and non-uint keys are refused (wire/record.go:42-44). Provenance is `provenance.FromValue`. |
 | Time passed to `CheckWindow` | verify.go:66-75 | Negative or pre-`issued_at` is `NOT_YET_VALID`; `>= expires_at` is `EXPIRED`. Uses `now.Unix()`, so sub-second parts are dropped. |
 
-Error text names the problem, not the content (wire/code.go:46-47, `Refusef` doc comment). `TestErrorsCarryNoContent` exists (authorization_test.go); I did not read it.
+The `Refusef` doc comment asks that the message hold no content of the refused input (wire/code.go:46-47); nothing in the code enforces it, and error text can name a key number (wire/record.go:49, `"key %d"`). `TestErrorsCarryNoContent` exists (authorization_test.go); I did not read it.
 
 ## 3. Invariants the code relies on
 
@@ -79,23 +79,23 @@ Error text names the problem, not the content (wire/code.go:46-47, `Refusef` doc
 3. The zero `Verifier` and zero `KeySet` accept nothing (verify.go:87, 151-153; wire/signed.go:30).
 4. A key id is a function of the public key (wire/signed.go:47; appliance/appliance.go:240); `NewKeySet` rejects two keys with one id (wire/signed.go:51-53).
 5. The key id in the protected header is used only as a lookup; the signature is then verified under the key found, and an id not in the set is refused `UNTRUSTED_KEY` (wire/signed.go:85-95).
-6. The check of canonical form is `encode(decode(x)) == x` (wire/cbor.go:81-89). It relies on the deterministic encoding being unique and on `Encode` doing what is meant; `Encode` was not read in full.
+6. The check of canonical form is `encode(decode(x)) == x` (wire/cbor.go:81-89). It depends on the deterministic encoding being unique and on `Encode` doing what is meant; neither was shown, and `Encode` was not read in full.
 7. `VerifyKey.Verify` checks key size, message size (`ParserCeiling`) and signature length before calling `ed25519.Verify` (internal/crypto/sign.go:152-163); `NewVerifyKey` checks the key size (internal/crypto/sign.go:121).
 8. Small-order public keys are refused by comparison against a fixed list (internal/crypto/sign.go:135-146). If the list is incomplete, a trust-list entry could verify without a private key.
 9. Only `authorization-signing` entries become issuers (verify.go:117-119). An entry of another purpose with the same key bytes is skipped, not rejected.
 10. The `limit` for an authorization is 1024 bytes (authorization.go:39), applied to both envelope and payload decode (wire/signed.go:77, 96). Decoded payload is separately bounded by the envelope, since it is inside it.
 11. Time units are whole seconds since 1970; `now` is taken from the clock once per `Verify` (verify.go:158).
-12. Replay protection is done by the caller (authorization.go:13).
+12. Replay protection is left to the caller; this rests on a doc comment (authorization.go:13), and no code was read that does it.
 13. The caller supplies a trustworthy clock and (in production) a CSPRNG; `Clock.Test` is the caller's flag, not detected (verify.go:77-84).
 14. In non-test code, `check` is the only place found that sets `Test: true` (grep over the repository, non-`_test.go` files), and only from `--now` (check/main.go:181-184). Test files were not searched.
-15. The label's base32 form is the unique encoding; `DecodeLabel` accepts only the one text of its bytes (label.go:58-62).
+15. `DecodeLabel` re-encodes the decoded bytes and compares them to the input text (label.go:58-62), so it accepts only the text that `EncodeLabel` makes for those bytes; that the form is unique was not shown beyond this comparison.
 
 ## 4. What the tests cover, and what they do not
 
-### Present (names read; bodies mostly not)
+### Present (names and doc comments read; bodies mostly not). The entries below say what a test is named or documented to do, not what it shows.
 
 - **Golden vectors:** `TestVectors` reads `tests/fixtures/vectors/authorization.json` (authorization_test.go:39-52, 110) with valid and invalid vectors and a trust list. `appliance_test.go`, `cbor_test.go` have their own vector tests (`tests/fixtures/vectors/{appliance,cbor-profile}.json` exist).
-- **Mutation of the signed bytes:** `TestEveryChangeIsRefused` in both authorization_test.go and wire/signed_test.go.
+- **Changes to the signed bytes (by name):** `TestEveryChangeIsRefused` in both authorization_test.go and wire/signed_test.go.
 - **Window:** `TestCheckWindow` (authorization_test.go), `TestVerifier`, `TestVerifierClock`, `TestTestClock` (verify_test.go).
 - **Config:** `TestInvalidConfiguration`, `TestVerifierNeedsToBeMade` (verify_test.go).
 - **Envelope shapes and key sets:** `TestEnvelopeShapes`, `TestNewKeySet`, `TestSignRefusals` (wire/signed_test.go).
@@ -103,13 +103,13 @@ Error text names the problem, not the content (wire/code.go:46-47, `Refusef` doc
 - **Label:** `TestLabelText`, `TestLabelEveryLength`, `TestDecodeLabelRefusals`.
 - **QR:** `TestDamage`, `TestLabelLimits`, `TestSizesFit` in qr/qr_test.go.
 - **Transfer id:** `TestNewTransferID`, `TestATransferIDOfAnotherSizeIsRefused`.
-- **Acceptance-level** tests exist under `tests/acceptance/` (`at01_test.go` to `at32_test.go`, with gaps, and `authz_test.go`, whose comment at line 6 names `check verify`); I did not read their bodies or check which cover the `check` program.
+- **Acceptance-level** tests exist under `tests/acceptance/` (`at01_test.go` to `at33_test.go`, with gaps at 20, 21, 23 and 24, and `authz_test.go`, whose comment at line 6 names `check verify`); I did not read their bodies or check which cover the `check` program.
 
 ### Fuzz tests (all in the package tree)
 
 | Fuzz | Stated property (doc comment) |
 |---|---|
-| FuzzVerifyRecord (authorization_test.go:488) | whatever is accepted is exactly the record the trusted key signs for what it read |
+| FuzzVerifyRecord (authorization_test.go:488) | doc comment: whatever is accepted is exactly the record the trusted key signs for what it read |
 | FuzzSign (authorization_test.go:453) | what is signed verifies to exactly that; else refused |
 | FuzzNew (quality_test.go:71), FuzzNewTransferID (quality_test.go:42), both in the package root | FuzzNew: a valid, signable record for the window asked for, or an error and nothing else. FuzzNewTransferID: a UUIDv7 or an error, with the time asked for |
 | FuzzNewVerifier (verify_test.go:197) | accepted only if a valid SOURCE record 10; every refusal says `CONFIG_INVALID` (per its doc comment) |
@@ -129,14 +129,14 @@ Error text names the problem, not the content (wire/code.go:46-47, `Refusef` doc
 
 - I ran nothing: no `go test`, no fuzzing, no coverage or mutation score. Whether any of the above passes today is unknown to me.
 - No fuzz test found for `readFile` (check/main.go:100); `TestReadFile` exists.
-- No test found that targets the small-order list completeness; that is in `internal/crypto`, not read.
+- Small-order list: tests exist in `internal/crypto` (not read in full): `smallOrderKeys` (internal/crypto/sign_test.go:157-179, seven y values with the sign bit clear and set, 14 encodings), `TestSmallOrderVerifyKeys` (internal/crypto/sign_test.go:183-214: the library accepts a forgery under each, `NewVerifyKey` refuses each, one-byte changes are not refused, 14 distinct encodings) and `FuzzNewVerifyKey` seeded with them (internal/crypto/fuzz_test.go:77). The test list is the same seven y values as the code list (internal/crypto/sign.go:135-146), so it does not independently show the list is complete.
 - The key-id-in-protected-header extraction (wire/signed.go:131-134, including the `len(protected) < KeyIDSize` refusal at 131) has `TestEnvelopeShapes` and the fuzzers; I did not check for a specific case with a protected header shorter than 16 bytes.
 - Replay, retry, and clock skew are out of scope of the package and have no test here.
 - No test of the CSPRNG in production use (the reader is injected).
-- No timing or side-channel tests (none expected by this code; signature comparison is inside `crypto/ed25519`).
+- No timing or side-channel tests (none expected by this code; the signature check is a call to `crypto/ed25519`, whose timing behaviour was not read or tested).
 - `FuzzVerify` and `FuzzVerifyRecord` use test keys made by `authztest` from labels; they do not cover a key chosen by an attacker (small-order, non-canonical encodings) unless the seed corpus has them. I did not check the corpus.
 - The fuzz properties say "accepted is exactly X", and the tests share helper code with the package (authztest builds records through `authorization.Sign`); an error in both would not be found. I did not verify how independent the second statement of the rules is in `FuzzValues`.
-- Hand-read items worth checking against the tests: the 8-level depth limit versus the nesting a real record 1 uses (payload map -> provenance map is shallow; the envelope is tag -> array -> bytes).
+- Not checked against any test: the 8-level depth limit versus the nesting a real record 1 uses (payload map -> provenance map is shallow; the envelope is tag -> array -> bytes).
 
 ## 5. Provisional or open decisions it rests on
 
@@ -146,7 +146,7 @@ From `docs/DECISIONS.md`:
 - **D-14 (Provisional):** release authority is SOURCE's local policy; this package does not apply it.
 - **D-19 (Provisional):** key provisioning and rotation; the owner's chosen direction is hybrid post-quantum age recipients. This package signs with Ed25519 only and has no rotation or revocation. Revocation: nothing here removes a trusted key except a new record 10. The D-19 text says nothing on main uses the hybrid scheme.
 - **D-08 (Provisional):** 64 MiB maximum size; `ParserCeiling` = 67108864 (wire/record.go:17). `appliance.MaxPackageSize` is bounded by it (appliance/appliance.go:137). Authorization limit 1024 is separate and comes from the protocol.
-- **D-21 (Open):** printer model; the QR parameters assume 300 dpi and 696 dots (qr/qr.go:31-33).
+- **D-21 (Open):** printer model; the QR parameters assume 300 dpi and 696 dots (qr/qr.go:31-34).
 - **D-39 (Provisional):** about what the judged acceptance programs may write to stdout/stderr; relevant to `check` (refusals print the code on stdout and the message on stderr, check/main.go:153-156). The authorization `check` prints no provenance (check/main.go:121).
 - **D-01, D-15:** `check` and docs/ARCHITECTURE.md are not read for this dossier beyond the rule in AGENTS.md; no isolation claim is made here.
 
@@ -175,8 +175,8 @@ Time and replay
 11. `Clock.Test` is a bool set by the caller; production refusal depends on `config.Environment` from the same record 10 (verify.go:133). Can a production image be given a record 10 that says `development`? (Question about how record 10 is protected; appliance/appliance.go:5-6 says that is outside the contract.)
 
 Parsing
-12. The decoder loops `for range n` with `n` read from the input up to 2^64 (wire/cbor.go:244 `array`, 256 `mapping`). Each iteration consumes input or fails, so it ends at truncation; is that enough for the concern about allocation?
-13. `item` increments depth by one for each array, map and tag (wire/cbor.go:166-168) and the check applies to major types 4-6; are there other nesting paths (indefinite items go through `d.item(depth+1)`, wire/cbor.go:300)?
+12. The decoder loops `for range n` with `n` read from the input up to 2^64 (`array` is declared at wire/cbor.go:244 and loops at 246; `mapping` at 256 and 259). Each iteration consumes input or fails, so it ends at truncation; is that enough for the concern about allocation?
+13. `item` passes depth+1 for each tag (wire/cbor.go:201), array (247) and map (261, 274), and the limit check at wire/cbor.go:166-168 applies to major types 4-6; are there other nesting paths (indefinite items go through `d.item(depth+1)`, wire/cbor.go:300)?
 14. `keyType` allows string and negative keys in the decoder (wire/cbor.go:338-344) but `CheckFields` refuses any non-uint key (wire/record.go:42-44). Are there paths where non-uint keys are accepted?
 15. `DecodeLabel` checks length before decoding (label.go:47-49). Is the limit exactly `len(LabelPrefix) + ceil(1024*8/5)` (label.go:20)? A 1024-byte envelope gives 1639 base32 characters.
 

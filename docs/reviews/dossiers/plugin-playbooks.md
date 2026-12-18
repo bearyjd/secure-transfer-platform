@@ -1,21 +1,21 @@
 # Review dossier: .paseo/plugins/playbooks
 
-**This is NOT a review.** It is a map of facts, each with file:line, to help a human cryptographic reviewer. It makes no claim that anything is secure, correct or fit for purpose. Read from origin/main at 9c57a4e (checked out in a scratch worktree). Paths below are relative to `.paseo/plugins/playbooks/`.
+**This is NOT a review.** It is a map of facts, each with file:line, to help a human cryptographic reviewer. It makes no claim that anything is secure, correct or fit for purpose. Read at commit 9c57a4e (checked out in a scratch worktree). `.paseo/plugins/playbooks` is identical at 9c57a4e and at origin/main ea7ede5; `tasks/tasks.toml` differs between them but the cited lines (345-474, 355, 391, 436, 472, 481, 490, 499) are at the same numbers at both. Paths below are relative to `.paseo/plugins/playbooks/`.
 
-**Relevance: low, by my reading.** The package contains no cryptography: no keys, no nonces, no signing or verification, no use of `internal/crypto`, `age` or `crypto/*`. The only hash functions are git object ids (SHA-1 or SHA-256) and npm lockfile integrity strings. It is development-process tooling (agent workflow scripts and playbooks), not part of the transfer path. Its security-relevant property is integrity of the review/gate process: it decides whether a change was judged on the bytes its author committed. I made that reading from the code and the task plan; I did not run the scripts or tests.
+**Relevance: low, by my reading.** By grep of the scripts, I found no cryptography in the package: no keys, no nonces, no signing or verification, no use of `internal/crypto`, `age` or `crypto/*`. The only hash use I found is `hashlib` at `units_lib.py:199` (git object ids, SHA-1 or SHA-256) and npm lockfile integrity strings; I did not search `validate/validate.mjs` or `node_modules`. It is development-process tooling (agent workflow scripts and playbooks), not part of the transfer path. The property it is concerned with is the integrity of the review/gate process: it checks whether a change was judged on the bytes its author committed (`units_lib.py:tampered`). I made that reading from the code and the task plan; I did not run the scripts or tests.
 
 ## 1. What it does
 
 - A plugin of YAML playbooks (`task.yaml`, `gate.yaml`, `quality.yaml`, `review.yaml`, `deliver.yaml`, `units.yaml`, `spec_tests.yaml`, `escape_fix.yaml`, `factory.yaml`, `metrics.yaml`, `harness.yaml`, `canary.yaml`, `milestone.yaml`, plus `toy_*` and `spike_*` hidden test fixtures) that drive agents through a task: tests first, then a loop over functions, then quality checks, the gate, review and delivery (tasks/tasks.toml:345-474 describes the factory tasks).
-- `scripts/` holds the non-agent steps. Each prints one JSON report line (`units_lib.py:report`, `:112-125`) and the plugin reads the last line of output.
-- Roles under `roles/*/instructions.md` are prompts for agents. `roles/reviewer/instructions.md:10` tells a reviewer to look for "fail-open behaviour: any path where a bad signature, route, size or ..." and `:15` for secrets in tests. `roles/tests-writer/instructions.md:21` and `roles/regression-tests-writer/instructions.md:14` say "generate keys at test time". These are the only mentions of keys or signatures; they are instructions to agents, not code.
+- `scripts/` holds the non-agent steps. The Python scripts print one JSON report line (`units_lib.py:report`, `:112-125`); I did not check what the bash spike scripts (`spike-stub`, `spike-worklist`) print and the plugin reads the last line of output.
+- Roles under `roles/*/instructions.md` are prompts for agents. `roles/reviewer/instructions.md:10` tells a reviewer to look for "fail-open behaviour: any path where a bad signature, route, size or ..." and `:15` for secrets in tests. `roles/tests-writer/instructions.md:21` and `roles/regression-tests-writer/instructions.md:14` say "generate keys at test time". These are the only mentions of keys or signatures in the roles; they are instructions to agents, not code.
 - `validate/` pins an external plugin repository to a commit (`validate/pin.json`, repository `https://github.com/lerenn/paseo-playbooks.git`, commit `310ad7f5...`) and a Node lockfile, and runs its loader over this repository's playbooks (`validate/validate.mjs`, `scripts/validate-playbooks`).
 
 ## 2. Every place it handles keys, nonces, signatures, hashes or untrusted input
 
 ### 2a. Keys, nonces, signatures: none in the sense of the project's crypto
 
-- No key material, nonce or randomness source is created, read or stored by any script. `grep` for key/nonce/hmac/signature/secret finds only the lines named in section 1 and unrelated dictionary `key=` uses.
+- I found no key material or nonce created, read or stored by any script. Random file names are drawn by `tempfile.mkstemp` (`units_lib.py:339`) and `tempfile.mkdtemp` (`factory-integrate:223`) and `tempfile.TemporaryDirectory` (`validate-playbooks:110`). `grep` for key/nonce/hmac/signature/secret finds only the lines named in section 1, `factory-integrate:126-127` and unrelated dictionary `key=` uses.
 - Signature handling is explicitly turned off, in a throwaway merge: `scripts/factory-integrate:126-127` runs `git -c commit.gpgSign=false -c merge.verifySignatures=false merge ...`. Merge commits are authored `factory <factory@example.invalid>` (`:51-52`) and "are never pushed" (`:50`). The reviewer should confirm that nothing relies on a commit signature anywhere in the factory flow.
 - Nothing in the package checks signed commits, signed tags or signed receipts. Pinning is by commit id only (`scripts/validate-playbooks:75-79`).
 
@@ -25,7 +25,7 @@
 - `units_lib.py:202-208` `read_object` refuses an object whose bytes do not hash to its id ("git does not check that of a stored object when it reads one").
 - `units_lib.py:211-236` `tree_files` walks a commit and its trees through `read_object`, parsing raw tree bytes (mode, name, NUL, binary id). Parsing is of git object data, which may be hostile; malformed trees raise `Refused` (`:227-228`).
 - `units_lib.py:239-261` `differing` hashes files on disk and compares to the stored blob ids, so that an edit git's index cache hides is seen. Symlink and parent-link handling at `:248-256`.
-- `scripts/validate-playbooks:75-79` fetches a pinned commit id and checks `rev-parse HEAD^{commit}` equals it. Trust rests on git's own object hashing; no signature.
+- `scripts/validate-playbooks:75-79` fetches a pinned commit id and checks `rev-parse HEAD^{commit}` equals it. The check compares a git object id; no signature is checked.
 - `scripts/validate-playbooks:119-120` `npm ci --ignore-scripts` against `validate/package-lock.json`. The lock entries carry `sha512-` integrity strings, which `tests/test_harness_scripts.py:245` asserts exist. Network is used (docstring `scripts/validate-playbooks:8`).
 - `COMMIT_ID` accepts 40 or 64 hex (`units_lib.py:29`), covering SHA-1 and SHA-256 repositories.
 
@@ -39,7 +39,7 @@ Environment variables set by the plugin runtime (`PLAYBOOK_*`), which may carry 
 
 Output of code under judgement (the change's own `make` targets, which can print anything):
 - `units-next:43-57` `read_report` parses the last line of `make next-unit` output as JSON and accepts only an item that is a key of the spec, else refuses.
-- `metrics_lib.py` line parsers `GateOutput`, `MutationOutput`, `RedOutput`, `unit_flakes` (regexes at `:136-139`, `:188-189`, `:227-233`) read lines "that may hold anything the change's code printed" (docstring `:131`). Their results go to a ledger and to flake counts. They say in their header that nothing decides a verdict by them (`metrics_lib.py` module docstring, line ~20).
+- `metrics_lib.py` line parsers `GateOutput`, `MutationOutput`, `RedOutput`, `unit_flakes` (regexes at `:136-139`, `:188-189`, `:227-233`) read lines "that may hold anything the change's code printed" (docstring `:131`). Their results go to a ledger and to flake counts. Their header says nothing decides a verdict by them (`metrics_lib.py` module docstring, line ~20); I did not check that no verdict path reads the ledger.
 - `units_lib.py:stream` (`:367-383`) runs commands, echoes each line with a `  | ` prefix "so that no line of it reads as a report" and keeps the last 20 lines. `gate:66-69` and `quality:71-78` take the verdict from the exit status AND the last line (`gate: PASS <task>`, `<target>: PASS`).
 - `canary:31-37` accepts a verdict only for exit 0 with last line `canary: DETECTED: ` or exit 1 with `canary: MISSED: `.
 
@@ -56,7 +56,7 @@ Environment and process hygiene (not untrusted input as such, but relevant to wh
 - `units_lib.py:51-52` `GIT_ENV` disables grafts, replace objects and commit-graph for every git started; `git()` (`:144-151`) also passes `--no-replace-objects`, `--literal-pathspecs`, `core.fsmonitor=false`, `core.ignorecase=false`.
 - `units_lib.py:40,362-364` strip `MAKEFLAGS` and related variables; `:37,264-268` `shadowing` refuses if `GNUmakefile` or `makefile` exists.
 - `validate-playbooks:55-58` drops `GIT_*`, `NODE_OPTIONS`, `NODE_PATH`.
-- Each Python step script I read sets `sys.dont_write_bytecode` and `sys.pycache_prefix = os.devnull` and loads `units_lib` by path (e.g. `gate:22-30`); `units_lib.main` also sets `dont_write_bytecode` (`:131`). `units_lib.py:compiled` (`:408-417`) reports `__pycache__` folders among the judging files, and `tampered` turns that into a refusal (`:443-445`).
+- Of the files in `scripts/`, I confirmed by grep that 20 of 26 set `sys.dont_write_bytecode` and `sys.pycache_prefix = os.devnull` and load `units_lib` by path (e.g. `gate:22-30`); `units_lib.main` sets only `dont_write_bytecode` (`:131`), not `pycache_prefix`. `units_lib.py:compiled` (`:408-417`) reports `__pycache__` folders among the judging files, and `tampered` turns that into a refusal (`:443-445`).
 - State directory: `units_lib.py:271-293` (`state_directory` and `private`) requires an absolute path outside the checkout, mode 0700, owned by the current user. The module says the record only stops a non-converging loop and does not hold against someone running as the same user (class `Attempts` docstring, `:297-308`).
 - Scratch directories: `factory-integrate:223-226`, `validate-playbooks:110-113` refuse a temp directory inside the checkout.
 
@@ -66,7 +66,7 @@ Environment and process hygiene (not untrusted input as such, but relevant to wh
 2. Git object hashing (SHA-1 or SHA-256) is collision-resistant enough that a commit id fixes its contents. SHA-1 repositories are accepted (`units_lib.py:198`).
 3. The last line of a script's stdout is the report and the plugin keeps the last 4,000 characters (`units_lib.py:54-58`, `MAX_REPORT = 3800`); a longer line would be read as no report. `report` refuses rather than print a long line (`:112-125`).
 4. A verdict is not given unless it can be recorded first (`gate:46-48`, `quality:41-43`, `escape-red:125-127`).
-5. Files that judge a change (`JUDGE`, `units_lib.py:44-45`: `.paseo`, `Makefile`, `scripts`, `tools/unitloop`, `deploy/dev`, `go.work`, `go.mod`, `go.sum`, `vendor`) must equal the tests author's commit at judging time, and are re-checked after the change's code has run (`units-next:94-96`, `quality:80-82`, `escape-proof:70`).
+5. Files that judge a change (`JUDGE`, `units_lib.py:44-45`: `.paseo`, `Makefile`, `scripts`, `tools/unitloop`, `deploy/dev`, `go.work`, `go.mod`, `go.sum`, `vendor`; `quality:36` extends it with `tools/quality` and `tools/mutation`) must equal the tests author's commit at judging time, and are re-checked after the change's code has run (`units-next:94-96`, `quality:80-82`, `escape-proof:70`).
 6. `make` reads exactly `Makefile` (`-r -f Makefile`, `units_lib.py:34`).
 7. `origin/main` was freshly fetched; a failed fetch gives no judgement (`gate:39`, docstring `:11-12`).
 8. A run's state directory is private to the user and not tampered with by other processes of the same user (stated limit, section 2c).
@@ -75,11 +75,11 @@ Environment and process hygiene (not untrusted input as such, but relevant to wh
 
 ## 4. What the tests cover, and what they do not
 
-Files: `tests/test_scripts.py` (116 `def test_`), `tests/test_metrics_scripts.py` (57), `tests/test_factory_scripts.py` (33), `tests/test_harness_scripts.py` (22), `tests/harness.test.ts` (about 79 `it`/`test` entries, vitest). Counts are by `grep`, not by running.
+Files: `tests/test_scripts.py` (116 `def test_`), `tests/test_metrics_scripts.py` (57), `tests/test_factory_scripts.py` (33), `tests/test_harness_scripts.py` (22), `tests/harness.test.ts` (61 lines with `it(` or `test(` plus 25 `it.each` blocks, each of which expands to several cases; vitest). Counts are by `grep`, not by running.
 
 Fuzz-like tests, all Python, seeded `random.Random`, fixed iteration counts. There are no Go fuzz targets here (this is not Go code, so the AGENTS.md convention on exported Go parsers does not apply as written):
 - `tests/test_scripts.py:~850-866`, seed 212, 4,000 damaged outputs to `units-next.read_report`: result must be `None`, the one valid unit, or `Refused`.
-- `tests/test_factory_scripts.py:462-490`, seed 231, 4,000 random result sets to `wave()` and `published()`; asserts `accepted > 300`.
+- `tests/test_factory_scripts.py:461-501` (class `Results`, `test_random_results`), seed 231, 4,000 random result sets to `wave()` and `published()`; asserts `accepted > 300`.
 - `tests/test_metrics_scripts.py:~160-180`, seed 241, 400 damaged line sets to the four metrics parsers; asserts they never raise.
 - `tests/test_harness_scripts.py:248-270`, seed 204, seeded edits of `pin.json` into `read_pin`.
 - `tests/test_harness_scripts.py:~232-246` asserts that the pin and lockfile are exact: versions pinned without ranges, `resolved` under `https://registry.npmjs.org/`, `integrity` starting `sha512-`.
@@ -90,7 +90,7 @@ Not covered, or not verified by me:
 - Fixed seeds and fixed iteration counts mean nothing explores beyond them. No coverage-guided fuzzing.
 - No test was found that hands a SHA-256 repository to the scripts (not exhaustively searched).
 - Nothing tests `merge.verifySignatures=false` behaviour, because nothing uses signatures.
-- `tests/test_harness_scripts.py` builds a local plugin repository, pins it by `file://` URL and puts stand-in `npm` and `node` programs in front (`:26-40`, `:58-101`), so that file does not appear to use the network; I did not run it. The real pin and lockfile are only checked for shape (`:235-245`).
+- `tests/test_harness_scripts.py` builds a local plugin repository, pins it by `file://` URL and puts stand-in `npm` and `node` programs in front (stand-in program text `:26-40`; `load()` and `Repo.setUp`, where the `file://` pin is made, `:58-101`; `stand_in` method from `:103`), so that file does not appear to use the network; I did not run it. The real pin and lockfile are only checked for shape (`:235-245`).
 - I did not run any test or script. Whether they pass is not established here.
 - Mutation and coverage floors (D-28, D-29) apply to Go lines; whether any applies to this Python code is not stated in what I read.
 
@@ -99,7 +99,7 @@ Not covered, or not verified by me:
 - **D-30** (Provisional, ADR 0014): at most 20 functions per unit spec and 5 attempts each. Implemented as `MAX_ATTEMPTS` and cited at `units_lib.py:20`, `units-next:2,102`, `units.yaml:2`, `toy_units.yaml:3`.
 - **D-28** (Provisional): 90% coverage floor on changed Go lines; named at `quality:3-5`.
 - **D-29** (Provisional): 70% mutation kill ratio; named at `quality:3-5`.
-- **D-32** (Decided, but "Not yet built"): judge results from outside the change's process. The decision text says until it is built, "a passing gate finds mistakes, not forgery, and a person reviews every change". Much of `units_lib.py` (tamper checks) compensates for this; the reviewer should read it against D-32.
+- **D-32** (Decided, but "Not yet built"): judge results from outside the change's process. The decision text says until it is built, "a passing gate finds mistakes, not forgery, and a person reviews every change". The tamper checks in `units_lib.py` are aimed at the same concern; whether they meet it is for the reviewer, reading them against D-32.
 - **D-31** (Decided): network allowed for setup steps only; "Whether the gate already enforces this has not been verified". `validate-playbooks` uses network (`git fetch`, `npm ci`; docstring `:7-9`).
 - **D-27** (Decided): vulnerability database freshness, applies to the gate it calls, not this package.
 - **Provisional choice in a request, not a D-record**: running `make verify-red` in `escape_fix` is "a provisional choice (docs/requests/T-241.md)" (`escape_lib.py:7-8`). Other requests exist at `docs/requests/T-202.md`, `T-204.md`, `T-240.md`; I did not read them.
@@ -114,6 +114,6 @@ Not covered, or not verified by me:
 5. Verdicts depend on the last output line plus exit status of `make` targets that run the change's own code (`gate:66-69`, `quality:71-78`). What stops that code from printing `gate: PASS <task>` and exiting 0? The indentation of echoed lines applies to the report channel only; the PASS check reads the raw tail (`stream` returns the raw `line`, not the indented one). D-32 says this is known and unbuilt.
 6. Is SHA-1 object-id handling (`units_lib.py:198`) acceptable where the repository uses SHA-1?
 7. The tests that act as the parser fuzzers are seeded and fixed in length. Is that acceptable in place of coverage-guided fuzzing for `read_report`, `wave`, `read_pin` and the metrics parsers?
-8. `.paseo/` itself is under `JUDGE` (`units_lib.py:44`), but is a change to this package's scripts reviewed by a person before it can judge later tasks? tasks/tasks.toml:355,391,436,472 list `.paseo/plugins/playbooks/` as task paths; protected-path status is not checked here.
+8. `.paseo/` itself is under `JUDGE` (`units_lib.py:44`), but is a change to this package's scripts reviewed by a person before it can judge later tasks? tasks/tasks.toml:355,391,436,472,481,490,499 list `.paseo/plugins/playbooks/` as task paths (at 9c57a4e and origin/main ea7ede5 alike); protected-path status is not checked here.
 
 Line numbers prefixed `~` are approximate to within a few lines; the rest were read directly.

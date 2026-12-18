@@ -168,7 +168,7 @@ No nonce is chosen anywhere in this package. ML-DSA signing is deterministic
 6. `SignDeterministic` with a fixed context is acceptable for this use
    (`mldsa.go:66`); nothing in the file discusses hedged signing.
 7. Randomness readers passed to `NewEd25519`/`NewMLDSA65` are cryptographically
-   strong outside tests (`internal/crypto/sign.go:49-52` comment; nothing in
+   strong outside tests (`internal/crypto/sign.go:50-52` comment; nothing in
    `samples` enforces it).
 8. Callers use only the registry and interfaces, not modules by type
    (`registry.go:16-18`); no production caller exists yet.
@@ -231,8 +231,8 @@ Do not cover (facts about what is absent from the files):
 - No test for ML-DSA context mismatch (a signature made under another context),
   determinism of signatures, or reuse of one key across modules.
 - No test in this package of key generation with a short or failing reader, or
-  with a nil reader (`mldsa.go:44`). `internal/crypto/sign_test.go:45-52`
-  tests that for `crypto.GenerateSigningKey` (`sign.go:54`) itself.
+  with a nil reader (`mldsa.go:44`). `internal/crypto/sign_test.go:41-52`
+  tests that for `crypto.GenerateSigningKey` (`sign.go:53`) itself.
 - No concurrency test of the registry; no test that a typed-nil module is
   refused by `Add*`.
 - Fuzz seeds for key use fixed byte readers of 7s and 9s (`samples_test.go:250-251`),
