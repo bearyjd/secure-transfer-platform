@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #145). Which point
+date with `origin/main` through #147). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -212,6 +212,23 @@ valid signed receipt.
 - The appliance driven by a topology: one host's roles only
   (`deploy/podman/`). PROVISIONAL, **built**; no second host has run it. T-263,
   #145.
+- Per-host systemd user units generated from a topology
+  (`deploy/systemd/hosts/`): one host's roles and `stp.target`, and no other
+  host's. PROVISIONAL, **built**; the units have been generated and checked as
+  text, and none has been enabled or started. T-264, #146.
+- A lab runner for devices (`deploy/lab/`): an inventory of devices, a `Host`
+  interface (local or over ssh), one seeded synthetic workload through the
+  single-host appliance, and a history per device. A transfer counts as
+  delivered only if CONTROL shows it RECONCILED on a valid signed HIGH receipt.
+  PROVISIONAL, **built**; it runs the single-host appliance, not roles on
+  several hosts, and no run on a real device is recorded. T-265, #147.
+
+### Decision records
+
+- Option papers for the open decision records, written by an agent and
+  deciding nothing: new `docs/requests/` files for D-01, D-03, D-13, D-20,
+  D-21, D-22, D-23 and D-26, and a marked section added to the D-19, D-39 and
+  D-40 requests. `docs/DECISIONS.md` is not changed. #138.
 
 ### Cloud test environment
 

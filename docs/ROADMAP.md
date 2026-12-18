@@ -4,7 +4,7 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` through #145, and go stale at
+given with it. The figures are for `origin/main` through #147, and go stale at
 the next merge; recompute them rather than trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -43,9 +43,10 @@ None has a date. Each says what is true now.
 5. **Multi-host and Raspberry Pi hardware.** The plan for roles on separate
    hosts and a remote test runner, T-260 to T-268, is on `main` (#123). Built:
    the topology contract (T-260, #139), its loader and validator (T-261,
-   #141), the development certificates and pins for a topology (T-262, #144)
-   and the appliance driven by a topology for one host's roles (T-263, #145);
-   the rest is not. Nothing runs on more than one host yet. D-05 (network interface assignments and the wire leg) is
+   #141), the development certificates and pins for a topology (T-262, #144),
+   the appliance driven by a topology for one host's roles (T-263, #145),
+   per-host systemd user units (T-264, #146) and a lab runner for devices
+   (T-265, #147); the rest is not. Nothing runs on more than one host yet. D-05 (network interface assignments and the wire leg) is
    provisional: assign nothing yet. Preparation of the hardware happens in a
    ladder of steps that is kept outside this repository; nothing in this
    repository builds on it or proves it.
@@ -60,13 +61,13 @@ None has a date. Each says what is true now.
 
 ## Where the plan stands
 
-`python3 -I tools/plan.py check` reports 67 tasks and 33 acceptance tests.
-`python3 -I tools/plan.py done` lists 60 task ids, found in the commit subjects
+`python3 -I tools/plan.py check` reports 68 tasks and 33 acceptance tests.
+`python3 -I tools/plan.py done` lists 62 task ids, found in the commit subjects
 on `origin/main`. **That is a count of ids, not of finished tasks:** a plan
 commit, or a part of a task, that carries a task id counts. One listed id is
-**not done**: T-204, whose CI half is missing. So 59 of the 67 tasks are done,
-and 8 are not: T-204, T-264 to T-268, T-900 and T-901. (The 60 is what the
-command gives; the 59 is after correcting for T-204 by hand.)
+**not done**: T-204, whose CI half is missing. So 61 of the 68 tasks are done,
+and 7 are not: T-204, T-266 to T-268, T-271, T-900 and T-901. (The 62 is what
+the command gives; the 61 is after correcting for T-204 by hand.)
 
 Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -77,7 +78,7 @@ Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 | The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110 |
 | Retrieval: export and the opener | T-150, T-151, T-152, T-153, T-154, T-155 |
 | Containers, cloud test environment, soak | T-120, T-130, T-140, T-300 |
-| Roles on several hosts | T-261, T-262, T-263 |
+| Roles on several hosts | T-261, T-262, T-263, T-264, T-265 |
 | Gate and factory tooling | T-200, T-201, T-202, T-203, T-205, T-206, T-210, T-211, T-212, T-220, T-221, T-222, T-230, T-231, T-240, T-241, T-250 |
 
 A task counted done here may still be PROVISIONAL: built on a recommended
@@ -90,7 +91,9 @@ not been shown:
 | T-130 | Its done line, one command that builds, runs the L4 suite and leaves nothing behind, was shown once from `main` on 2026-12-15; the record is not in the repository |
 | T-156 | No record that a person has read the architecture and threat model text |
 | T-260 | No record that a person has read `docs/MULTIHOST.md`; its choices are PROVISIONAL |
-| T-261 | Its request asks for a plan change so the gate runs the loader's Python tests (draft #143); until that is merged no gate runs them |
+| T-261 | The plan now lets T-261 hold `deploy/hosts/definition_test.go` (#143), but the file is not written; until it is, no gate runs the loader's Python tests |
+| T-264 | The units were generated and checked as text; none was enabled or started |
+| T-265 | The runner and its tests use a fake host; no run on a real device or over ssh is recorded |
 | T-212, T-230 | The toy task ran in a test process with a fake daemon; no daemon run of the composed `task` is recorded |
 | T-220 | The gate self-test has no fixture for the coverage floor or the fuzz check |
 | T-231 | No recorded daemon run; `integrate` not run on a real wave |
@@ -100,14 +103,13 @@ not been shown:
 ## Not done
 
 `python3 -I tools/plan.py ready --git` lists what can start. It goes by the
-same ids. It offers T-264, T-265 and T-266, which are the next three tasks.
+same ids. It offers T-266 and T-271.
 
 | Task | Role | Waits for | What it is |
 | --- | --- | --- | --- |
 | T-204 | lead | a person | The CI half: the workflow that validates the playbooks on every change to `.paseo/` |
-| T-264 | infra | none (T-263 is on `main`) | systemd user units for each host |
-| T-265 | infra | none (T-261 is on `main`) | Remote test runner, local and over ssh |
 | T-266 | tests | none (T-263 is on `main`) | Acceptance tests with the roles on separate loopback addresses |
+| T-271 | lead | none (T-003 is on `main`) | Make the gate self-test read the merge queue workflow as it is on `main` again (T-202 depends on it, #142) |
 | T-267 | human | the owner | The owner decides D-05 |
 | T-268 | lead | T-267 | clapet wire leg; blocked on D-05 and not designed |
 | T-900 | human | a person | Physical isolation evaluation: AT-23 and AT-24 (L6). Needs a person not on the build team |
@@ -164,7 +166,7 @@ answers of 2026-12-05; their request files still say OPEN in their titles.
 
 ## Requests
 
-`docs/requests/` holds 41 files. Each is a request for a person, written by an
+`docs/requests/` holds 53 files. Each is a request for a person, written by an
 agent, and decides nothing.
 
 - Questions on the decision register: `D-19.md` (the owner's choices of
@@ -172,6 +174,10 @@ agent, and decides nothing.
   recipient key in the label, where the agent recommends no change),
   `D-39.md`, `D-40.md`, `F1.md` (answered
   as D-33, option C; the signed receipt counts, option D, are not decided).
+- Option papers (#138): `D-01.md`, `D-03.md`, `D-13.md`, `D-20.md`,
+  `D-21.md`, `D-22.md`, `D-23.md` and `D-26.md` are new, and `D-19.md`,
+  `D-39.md` and `D-40.md` gain a marked section. Agent-prepared; each decides
+  nothing, and `DECISIONS.md` is unchanged.
 - Contract choices: `T-002.md`, `T-003.md`, `T-004.md`, `T-005.md`, `T-006.md`,
   `T-012.md`, `T-150.md`, `T-252.md`.
 - Built provisionally on a recommended option: `T-011.md`, `T-020.md`,
