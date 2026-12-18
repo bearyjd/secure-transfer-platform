@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""The single-host appliance: every service and clapet as a rootless container.
+"""The appliance: every service and clapet as a rootless container, on one host
+or, with a topology file, the roles of one of several hosts.
 
     appliance.py build  --root DIR [--module-cache DIR] [--demo]
     appliance.py init   --root DIR --name NAME [--max-package-size BYTES]
+    appliance.py init   --root DIR --topology FILE --host NAME [--bundle DIR]
+    appliance.py provision --root DIR --topology FILE --bundles DIR [--max-package-size BYTES]
     appliance.py run    --root DIR SERVICE
     appliance.py control --root DIR issue|label|status|import|retire [flags]
     appliance.py source  --root DIR send|retry|status [flags]
@@ -15,6 +18,12 @@ This file is the one definition of what each container is given: its image,
 network, directories and arguments. The systemd units and demo.py start
 containers through it.
 
+Without --topology everything is as on one host. A topology file that gives the
+drops' addresses (docs/MULTIHOST.md, PROVISIONAL) places the roles: provision
+adds each host's records and signing seeds to the bundles that
+deploy/hosts/certs made, and init takes one host's bundle. That host then starts
+the containers of its own roles and no other.
+
 It makes a development appliance with synthetic keys, for synthetic data only.
 Needs Linux, rootless podman 5 or newer and Python 3.11 or newer.
 
@@ -23,6 +32,8 @@ open. Otherwise 0 done and 2 refused or failed.
 """
 import argparse
 import dataclasses
+import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
@@ -36,6 +47,9 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 UNITS = HERE.parent / "systemd"
+# The one loader of topology files (docs/MULTIHOST.md), read only where a
+# topology is given.
+LOADER = HERE.parent / "hosts" / "topology.py"
 
 PODMAN = "podman"
 LABEL = "stp.appliance"
@@ -52,6 +66,22 @@ CLAPET_LIMIT = 67108864
 # The memory of `control import` and `control retire` (provisional,
 # docs/requests/T-120.md).
 IMPORT_MEMORY = "1g"
+
+# The role of a topology that each service is of (docs/MULTIHOST.md section 1),
+# and the side of the drop it serves or connects to.
+ROLE_OF = {
+    "clapet": "CDS", "drop-high": "HIGH-DROP", "drop-low": "LOW-DROP",
+    "gateway-high": "HIGH-GATEWAY", "gateway-low": "LOW-GATEWAY",
+    "promotion": "LOW-DROP", "control-sync": "CONTROL",
+}
+SIDE_OF = {
+    "drop-high": "high", "drop-low": "low", "gateway-high": "high", "gateway-low": "low",
+    "promotion": "high", "control-sync": "high",
+}
+OPERATOR_ROLES = {"control": "CONTROL", "source": "SOURCE"}
+# The certificate files that a program compares byte for byte, which pins.json
+# lists (docs/MULTIHOST.md section 6).
+PIN_FILES = ("ca.pem", "drop.pem", "gateway.pem", "management.pem", "promotion.pem")
 
 IMAGES = ("control", "source", "gateway", "receiver", "promotion", "transferctl", "clapet")
 # Only demo.py needs these. The opener's image is the one place a recipient key
@@ -200,11 +230,20 @@ class Network:
 
 
 @dataclasses.dataclass(frozen=True)
+class Placement:
+    """What a topology says of this host. Both are the loader's values."""
+    topology: object
+    host: object
+
+
+@dataclasses.dataclass(frozen=True)
 class Appliance:
     root: pathlib.Path
     name: str
     networks: dict
     images: dict
+    # None for an appliance that is one host with every role.
+    placement: Placement | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -223,6 +262,7 @@ class Spec:
     network: str = ""    # "" is no network; otherwise a side
     serves: bool = False  # it takes the drop's address of its network
     memory: str = ""      # "" is no limit; otherwise a limit with no swap
+    publish: str = ""     # "" publishes no port; otherwise host address, host port, port
 
 
 def safe_path(path):
@@ -248,7 +288,18 @@ def tls_client(ca="/config/ca.pem"):
 
 
 def drop_url(appliance, side):
-    return f"https://{appliance.networks[side].drop}:{PORT}"
+    if appliance.placement is None:
+        return f"https://{appliance.networks[side].drop}:{PORT}"
+    peer = appliance.placement.topology.drops[f"{side.upper()}-DROP"].peer
+    return f"https://{peer.host}:{peer.port}"
+
+
+def published(appliance, side):
+    """The port a drop's host accepts connections on, and where it leads."""
+    if appliance.placement is None:
+        return ""
+    listen = appliance.placement.topology.drops[f"{side.upper()}-DROP"].listen
+    return f"{listen.host}:{listen.port}:{PORT}"
 
 
 def service(appliance, name):
@@ -281,7 +332,7 @@ def service(appliance, name):
         else:
             args += ("--promotion-outbox", "/data/outbox")
         return Spec("receiver", args, (config_mount(name), Mount(f"data/{name}", "/data")),
-                    network=side, serves=True)
+                    network=side, serves=True, publish=published(appliance, side))
     if name == "promotion":
         return Spec(
             "promotion",
@@ -426,6 +477,8 @@ def podman_argv(appliance, spec, name, replace=False):
         network = appliance.networks[spec.network]
         address = f":ip={network.drop}" if spec.serves else ""
         argv.append(f"--network={network.name}{address}")
+    if spec.publish:
+        argv.append(f"--publish={spec.publish}")
     for mount in spec.mounts:
         options = "ro,z" if mount.read_only else "z"
         argv += ["--volume", f"{appliance.root / mount.source}:{mount.target}:{options}"]
@@ -505,19 +558,147 @@ def parse_name(name):
 
 
 def load(root):
-    """The appliance init made under root."""
+    """The appliance init made under root: a version 1 record is one host with
+    every role, a version 2 record one host of a topology."""
     root = safe_path(root)
     record = read_json(root / "appliance.json")
-    if not isinstance(record, dict) or set(record) != {"version", "name", "networks"} or record["version"] != 1:
-        raise Refused("appliance.json is not a version 1 record")
+    version = record.get("version") if isinstance(record, dict) else None
+    members = {1: {"version", "name", "networks"},
+               2: {"version", "name", "host", "topology_sha256", "pins_sha256", "networks"}}
+    if version not in (1, 2) or set(record) != members[version]:
+        raise Refused("appliance.json is not a version 1 or 2 record")
     name = parse_name(record["name"])
+    placement, sides, prefix = None, SIDES, name
+    if version == 2:
+        placement = place(load_topology(root / "topology.json"), record["host"])
+        if (placement.topology.sha256, placement.topology.name) != (record["topology_sha256"], name):
+            raise Refused("topology.json is not the file this appliance was made from")
+        if not placement.topology.drops:
+            raise Refused("topology.json gives no drops, so it places no host")
+        sides = host_sides(placement.host)
+        prefix = f"{name}-{placement.host.name}"
     networks = record["networks"]
-    if not isinstance(networks, dict) or set(networks) != set(SIDES):
-        raise Refused("appliance.json does not record the two networks")
-    parsed = {side: parse_network(name, side, networks[side]) for side in SIDES}
-    if ipaddress.IPv4Network(parsed["high"].subnet).overlaps(ipaddress.IPv4Network(parsed["low"].subnet)):
+    if not isinstance(networks, dict) or set(networks) != set(sides):
+        raise Refused("appliance.json does not record the networks of this host")
+    parsed = {side: parse_network(prefix, side, networks[side]) for side in sides}
+    subnets = [ipaddress.IPv4Network(network.subnet) for network in parsed.values()]
+    if len(subnets) == 2 and subnets[0].overlaps(subnets[1]):
         raise Refused("the two networks overlap")
-    return Appliance(root, name, parsed, parse_images(read_json(root / "images.json")))
+    return Appliance(root, name, parsed, parse_images(read_json(root / "images.json")), placement)
+
+
+# ---------------------------------------------------------------- topology
+
+
+def topology_module():
+    """deploy/hosts/topology.py, the one loader."""
+    module = sys.modules.get("stp_topology")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("stp_topology", LOADER)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules[spec.name]
+            raise
+    return module
+
+
+def load_topology(path):
+    loader = topology_module()
+    try:
+        return loader.load(path)
+    except loader.Refused as exc:
+        raise Refused(f"{path}: {exc}") from exc
+
+
+def place(topology, host):
+    """The host of that name in the topology."""
+    for one in topology.hosts:
+        if one.name == host:
+            return Placement(topology, one)
+    raise Refused(f"the topology has no host {host!r}")
+
+
+def host_sides(host):
+    """The sides a host needs a network for: those of the drops it serves or
+    connects to."""
+    found = {SIDE_OF[service] for service in SIDE_OF if ROLE_OF[service] in host.roles}
+    return tuple(side for side in SIDES if side in found)
+
+
+def routed_sides(host):
+    """The sides whose network must reach another machine: those that a client
+    of a drop is on (a gateway, promotion, CONTROL's sync). A drop only accepts
+    connections, through its published port, which an internal network lets
+    through, so a network that holds nothing else stays internal."""
+    return tuple(side for side in SIDES
+                 if any(SIDE_OF[service] == side and ROLE_OF[service] in host.roles for service in RUN_ONCE))
+
+
+def side_internal(placement, side):
+    """Whether the network of a side is an internal one."""
+    return placement is None or side not in routed_sides(placement.host)
+
+
+def read_file(path):
+    """A certificate, key, record or topology file: regular and small."""
+    try:
+        found = os.lstat(path)
+        if not stat.S_ISREG(found.st_mode) or found.st_size > 65536:
+            raise Refused(f"{path} is not a file of at most 65536 bytes")
+        with open(path, "rb") as file:
+            return file.read(65536)
+    except OSError as exc:
+        raise Refused(f"cannot read {path}: {exc}") from exc
+
+
+def check_pins(base, placement, directories):
+    """Refuses unless base/pins.json is this host's under this topology, lists
+    every pin of the directories, and each file it lists has the digest listed
+    (docs/MULTIHOST.md section 6). It shows that the files are whole; that the
+    list is the one the provisioning machine made is for a person to compare."""
+    host = placement.host
+    record = read_json(base / "pins.json")
+    if (not isinstance(record, dict) or set(record) != {"version", "host", "topology_sha256", "pins"}
+            or record["version"] != 1 or not isinstance(record["pins"], list)):
+        raise Refused("pins.json is not a version 1 list")
+    if record["host"] != host.name:
+        raise Refused("pins.json is of another host")
+    if record["topology_sha256"] != placement.topology.sha256:
+        raise Refused("pins.json is of another topology file")
+    listed = {}
+    for entry in record["pins"]:
+        if (not isinstance(entry, dict) or set(entry) != {"directory", "file", "sha256"}
+                or not all(isinstance(value, str) for value in entry.values())):
+            raise Refused("pins.json holds an entry that is not a pin")
+        key = entry["directory"], entry["file"]
+        if (key[0] not in host.directories or key[1] not in PIN_FILES or key[1] not in CONFIG[key[0]]
+                or key in listed):
+            raise Refused(f"pins.json lists {key[0]}/{key[1]}, which is no pin of this host, or lists it twice")
+        listed[key] = entry["sha256"]
+    for directory in directories:
+        for name in CONFIG[directory]:
+            if name in PIN_FILES and (directory, name) not in listed:
+                raise Refused(f"pins.json does not list {directory}/{name}")
+    for (directory, name), digest in listed.items():
+        if hashlib.sha256(read_file(base / "config" / directory / name)).hexdigest() != digest:
+            raise Refused(f"{directory}/{name} is not the pinned file")
+
+
+def allow(appliance, role):
+    """Refuses, before a container starts, a role that is not this host's, and a
+    host whose pins are not those it was given."""
+    placement = appliance.placement
+    if placement is None:
+        return
+    if role not in placement.host.roles:
+        raise Refused(f"{role} is not a role of the host {placement.host.name}; it is not started here")
+    recorded = read_json(appliance.root / "appliance.json")["pins_sha256"]
+    if hashlib.sha256(read_file(appliance.root / "pins.json")).hexdigest() != recorded:
+        raise Refused("pins.json is not the list that init took")
+    check_pins(appliance.root, placement, topology_module().DIRECTORIES[role])
 
 
 # ------------------------------------------------------------------ podman
@@ -576,26 +757,31 @@ def build(root, modules, demo=False):
     return images
 
 
-def network_argv(appliance_name, network, subnet=None):
-    argv = ["network", "create", "--internal", "--disable-dns", "--label", f"{LABEL}={appliance_name}"]
+def network_argv(appliance_name, network, subnet=None, internal=True):
+    """An internal network reaches nothing outside this host. Where a topology
+    puts a client of a drop on the network, it must, and is not internal."""
+    argv = ["network", "create", *(["--internal"] if internal else []), "--disable-dns",
+            "--label", f"{LABEL}={appliance_name}"]
     if subnet:
         argv += ["--subnet", subnet]
     return [*argv, network]
 
 
-def inspect_network(appliance_name, name):
-    """The subnet of the network, which must be this appliance's and internal."""
+def inspect_network(appliance_name, name, internal=True):
+    """The subnet of the network, which must be this appliance's and internal or
+    not as asked."""
     found = json.loads(podman("network", "inspect", name).stdout)
     try:
         (one,) = found
         (subnet,) = one["subnets"]
         owned = one.get("labels", {}).get(LABEL) == appliance_name
-        internal = one["internal"] is True
+        as_asked = one["internal"] is internal
         value = subnet["subnet"]
     except (KeyError, TypeError, ValueError) as exc:
         raise Refused(f"network {name} cannot be judged") from exc
-    if not owned or not internal:
-        raise Refused(f"network {name} is not an internal network of this appliance")
+    if not owned or not as_asked:
+        kind = "an internal" if internal else "a routed"
+        raise Refused(f"network {name} is not {kind} network of this appliance")
     return value
 
 
@@ -608,17 +794,18 @@ def network_exists(name):
 
 def create_networks(appliance):
     """Makes a network that is missing, and refuses one that is not as recorded."""
-    for network in appliance.networks.values():
+    for side, network in appliance.networks.items():
+        internal = side_internal(appliance.placement, side)
         if not network_exists(network.name):
-            podman(*network_argv(appliance.name, network.name, network.subnet))
-        if inspect_network(appliance.name, network.name) != network.subnet:
+            podman(*network_argv(appliance.name, network.name, network.subnet, internal))
+        if inspect_network(appliance.name, network.name, internal) != network.subnet:
             raise Refused(f"network {network.name} does not have the recorded subnet")
 
 
 def remove_networks(appliance):
-    for network in appliance.networks.values():
+    for side, network in appliance.networks.items():
         if network_exists(network.name):
-            inspect_network(appliance.name, network.name)
+            inspect_network(appliance.name, network.name, side_internal(appliance.placement, side))
             podman("network", "rm", network.name)
 
 
@@ -745,12 +932,141 @@ def init(root, name, limit=DEFAULT_LIMIT):
     return load(root)
 
 
+def provision(root, topology_path, bundles, limit=DEFAULT_LIMIT):
+    """On the provisioning machine: adds to each host's bundle, which
+    deploy/hosts/certs made, the appliance records, signing seeds and release
+    policy of that host's directories. One set of new signing keys is made for
+    the deployment; the directory that holds all of them is removed (removed, not
+    wiped), and the recipient keys go with it."""
+    root = safe_path(root)
+    bundles = safe_path(bundles)
+    if not 1 <= limit <= CLAPET_LIMIT:
+        raise Refused(f"the size limit is from 1 to {CLAPET_LIMIT}, clapet's policy")
+    topology = load_topology(topology_path)
+    if not topology.drops:
+        raise Refused("the topology gives no drops: init alone makes that appliance")
+    images = parse_images(read_json(root / "images.json"))
+    wanted = []  # (file to write, its file of the provisioning directory)
+    for host in topology.hosts:
+        bundle = bundles / host.name
+        if hashlib.sha256(read_file(bundle / "topology.json")).hexdigest() != topology.sha256:
+            raise Refused(f"the bundle of {host.name} was made from another topology file")
+        for directory in host.directories:
+            for name, origin in CONFIG[directory].items():
+                if not origin.startswith("deployment/"):
+                    continue
+                target = bundle / "config" / directory / name
+                if os.path.lexists(target):
+                    raise Refused(f"{target} is there already; nothing is overwritten")
+                wanted.append((target, origin))
+    work = root / ".provision"
+    if os.path.lexists(work):
+        raise Refused(f"{work} is there already; it may hold keys")
+    work.mkdir(mode=0o700)
+    written = []
+    try:
+        transferctl(Appliance(root, topology.name, {}, images), [Mount(".provision", "/provision")],
+                    "dev", "init", "--out", "/provision/deployment", "--max-package-size", str(limit))
+        for target, origin in wanted:
+            data = read_file(work / origin)
+            target.parent.mkdir(mode=0o700, exist_ok=True)
+            write_new(target, data)
+            written.append(target)
+    except BaseException:
+        for target in written:
+            target.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(work)
+
+
+def take_bundle(bundle, config, host):
+    """Copies the directories of this host out of a bundle, which must hold those
+    and, in each, the files CONFIG lists and no other: a key of another host's
+    role is refused and not passed over."""
+    def names(directory):
+        try:
+            return sorted(os.listdir(directory))
+        except OSError as exc:
+            raise Refused(f"cannot read {directory}: {exc}") from exc
+
+    if names(bundle / "config") != sorted(host.directories):
+        raise Refused("the bundle does not hold the directories of this host and no other")
+    config.mkdir(mode=0o700)
+    for directory in host.directories:
+        source = bundle / "config" / directory
+        if not stat.S_ISDIR(os.lstat(source).st_mode) or names(source) != sorted(CONFIG[directory]):
+            raise Refused(f"{directory} of the bundle does not hold its files and no other")
+        (config / directory).mkdir(mode=0o700)
+        for name in CONFIG[directory]:
+            write_new(config / directory / name, read_file(source / name))
+
+
+def join(root, topology_path, host_name, bundle):
+    """Makes the appliance of one host of a topology from the bundle a person
+    carried to it. It makes no key and no certificate, and overwrites nothing."""
+    root = safe_path(root)
+    bundle = safe_path(bundle)
+    topology = load_topology(topology_path)
+    placement = place(topology, host_name)
+    if not topology.drops:
+        raise Refused("the topology gives no drops: init takes no bundle")
+    data = read_file(topology_path)
+    carried = read_file(bundle / "topology.json")
+    if hashlib.sha256(data).hexdigest() != topology.sha256 or carried != data:
+        raise Refused("the bundle was made from another topology file")
+    images = parse_images(read_json(root / "images.json"))
+    made = [root / part for part in ("appliance.json", "config", "data", "topology.json", "pins.json")]
+    if any(os.path.lexists(path) for path in (*made, root / ".provision", root / RECIPIENTS)):
+        raise Refused(f"{root} already holds an appliance, or part of one; nothing is overwritten")
+    prefix = f"{topology.name}-{placement.host.name}"
+    sides = host_sides(placement.host)
+    if any(network_exists(f"{prefix}-{side}") for side in sides):
+        raise Refused(f"a network of the name {prefix} is there already")
+    created = []
+    try:
+        take_bundle(bundle, root / "config", placement.host)
+        write_new(root / "topology.json", data)
+        pins = read_file(bundle / "pins.json")
+        write_new(root / "pins.json", pins)
+        check_pins(root, placement, placement.host.directories)
+        networks = {}
+        for side in sides:
+            network = f"{prefix}-{side}"
+            internal = side_internal(placement, side)
+            podman(*network_argv(topology.name, network, internal=internal))
+            created.append(network)
+            subnet = inspect_network(topology.name, network, internal=internal)
+            networks[side] = parse_network(prefix, side, {"subnet": subnet})
+        appliance = Appliance(root, topology.name, networks, images, placement)
+        (root / "data").mkdir(mode=0o700)
+        for directory in DATA:
+            (root / "data" / directory).mkdir(mode=0o700)
+        check_configuration(appliance)
+        record = {"version": 2, "name": topology.name, "host": placement.host.name,
+                  "topology_sha256": topology.sha256, "pins_sha256": hashlib.sha256(pins).hexdigest(),
+                  "networks": {side: {"subnet": networks[side].subnet} for side in sides}}
+        write_new(root / "appliance.json", (json.dumps(record, indent=2) + "\n").encode())
+    except BaseException:
+        for path in made[1:]:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        for network in created:
+            podman("network", "rm", network, check=False)
+        raise
+    return load(root)
+
+
 def check_configuration(appliance):
     """Has transferctl read each role's appliance file, signing seed and release
     policy as its program will. It is given those files of the role and no
     certificate or TLS key."""
     for role, files in CONFIG.items():
         if "appliance" not in files:
+            continue
+        if appliance.placement is not None and role not in appliance.placement.host.directories:
             continue
         read = [name for name in CHECKED if name in files]
         args = ["config", "check"]
@@ -766,6 +1082,8 @@ def render_units(root, templates=UNITS):
     """The unit files with this checkout's and this appliance's paths in them."""
     root = safe_path(root)
     program = safe_path(HERE / "appliance.py")
+    if load(root).placement is not None:
+        raise Refused("these units start every service of one host; this appliance is one host of a topology")
     units = {}
     for template in sorted(templates.iterdir()):
         if template.suffix not in (".service", ".path", ".timer", ".target"):
@@ -792,7 +1110,14 @@ def parser():
     one.add_argument("--module-cache", default=default_module_cache())
     one.add_argument("--demo", action="store_true", help="also the image demo.py needs")
     one = command("init")
-    one.add_argument("--name", required=True)
+    one.add_argument("--name", help="not with --topology, whose file names the appliance")
+    one.add_argument("--max-package-size", type=int)
+    one.add_argument("--topology", help="a topology file (docs/MULTIHOST.md)")
+    one.add_argument("--host", help="this machine's name in the topology")
+    one.add_argument("--bundle", help="this host's bundle, where the topology gives the drops")
+    one = command("provision")
+    one.add_argument("--topology", required=True)
+    one.add_argument("--bundles", required=True, help="what deploy/hosts/certs made")
     one.add_argument("--max-package-size", type=int, default=DEFAULT_LIMIT)
     command("run").add_argument("service", choices=SERVICES)
     for program in ("control", "source"):
@@ -808,23 +1133,57 @@ def parser():
     return top
 
 
+def start_init(args):
+    """init as the flags ask: one host with every role, or one host of a
+    topology from its bundle."""
+    limit = DEFAULT_LIMIT if args.max_package_size is None else args.max_package_size
+    if args.topology is None:
+        if args.host is not None or args.bundle is not None or args.name is None:
+            raise Refused("init takes --name, or --topology with --host")
+        init(args.root, args.name, limit)
+    else:
+        if args.host is None or args.name is not None:
+            raise Refused("with --topology, give --host and no --name: the file names the appliance")
+        topology = load_topology(args.topology)
+        place(topology, args.host)
+        if topology.drops:
+            if args.bundle is None or args.max_package_size is not None:
+                raise Refused("this topology gives the drops: give --bundle, and the size limit to provision")
+            join(args.root, args.topology, args.host, args.bundle)
+            digest = hashlib.sha256(read_file(safe_path(args.root) / "pins.json")).hexdigest()
+            print(f"pins.json sha256 {digest}\nCompare it, over another path than the bundle took, with what "
+                  "the provisioning machine printed, and remove the carried copy.", file=sys.stderr)
+        else:
+            # The file says one host with every role: what init makes.
+            if args.bundle is not None:
+                raise Refused("this topology gives no drops: init takes no bundle")
+            init(args.root, topology.name, limit)
+    print("made a development appliance with synthetic keys, for synthetic data only", file=sys.stderr)
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
         if args.command == "build":
             build(args.root, args.module_cache, args.demo)
         elif args.command == "init":
-            init(args.root, args.name, args.max_package_size)
-            print("made a development appliance with synthetic keys, for synthetic data only", file=sys.stderr)
+            start_init(args)
+        elif args.command == "provision":
+            provision(args.root, args.topology, args.bundles, args.max_package_size)
         elif args.command in ("run", "control", "source", "export", "open"):
             appliance = load(args.root)
             if args.command == "run":
+                allow(appliance, ROLE_OF[args.service])
                 spec, name = service(appliance, args.service), args.service
             elif args.command == "export":
+                allow(appliance, f"{args.side.upper()}-DROP")
                 spec, name = export(args.side, args.transfer), f"export-{args.side}"
             elif args.command == "open":
+                if appliance.placement is not None:
+                    raise Refused("a host of a topology keeps no recipient key: nothing is opened here")
                 spec, name = opener(args.side, args.name), "open"
             else:
+                allow(appliance, OPERATOR_ROLES[args.command])
                 spec, name = operator(args.command, args.arguments), args.command
             check_layout(appliance)
             command = podman_argv(appliance, spec, name, replace=name in LONG_RUNNING)
