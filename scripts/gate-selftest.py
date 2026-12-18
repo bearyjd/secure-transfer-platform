@@ -958,13 +958,15 @@ def operand(expr, ctx):
 
 def expression(expr, ctx):
     """A ${{ }} expression: operands joined by ||, which gives the first one
-    that is not empty (the last if none is), as GitHub does."""
-    value = ""
-    for part in split_top(expr, "||"):
-        value = operand(part, ctx)
-        if value:
-            return value
-    return value
+    that is not empty (the last if none is), as GitHub does. GitHub reads the
+    value lazily; the self-test reads every operand, so one it cannot
+    evaluate raises even when an earlier operand already decided the value.
+    A nesting too deep to read raises too."""
+    try:
+        values = [operand(part, ctx) for part in split_top(expr, "||")]
+    except RecursionError:
+        raise CaseError(f"{WORKFLOW}: the self-test cannot evaluate an expression nested this deeply") from None
+    return next((v for v in values if v), values[-1])
 
 
 def expand(value, ctx):

@@ -1045,6 +1045,34 @@ def read_bound_checks(gs, workdir):
     return [("the tree comparison reads at most one byte past the limit", ok, f"read sizes asked for: {asked}")]
 
 
+def expression_checks(gs):
+    """The evaluator of the workflow's ${{ }} expressions fails closed."""
+    ctx = {"a": "A", "b": ""}
+    out = []
+
+    def raises(expr):
+        try:
+            gs.expression(expr, ctx)
+        except gs.CaseError as e:
+            return True, str(e)
+        except BaseException as e:  # a traceback is not a case message
+            return False, f"{type(e).__name__}: {str(e)[:80]}"
+        return False, "no error"
+
+    deep = "format('{0}', " * 3000 + "a" + ")" * 3000
+    ok, why = raises(deep)
+    out.append(("a deeply nested format() is a case error, not a traceback", ok, why))
+    for name, expr in (("an unknown name after a non-empty operand", "a || nope"),
+                       ("unsupported syntax after a non-empty operand", "a || foo(a)"),
+                       ("an unknown name after an empty operand", "b || nope")):
+        ok, why = raises(expr)
+        out.append((f"|| reads every operand: {name} is a case error", ok, why))
+    values = [gs.expression(e, ctx) for e in ("a || b", "b || a", "b || b", "a || format('x{0}', a)")]
+    out.append(("|| keeps its value: the first non-empty operand, else the last",
+                values == ["A", "A", "", "A"], f"values: {values}"))
+    return out
+
+
 def main():
     gs = load_runner()
     RUNNER.append(gs)
@@ -1069,6 +1097,7 @@ def main():
                                  + size_guard_checks(gs, cases, files, env, workdir)
                                  + linked_scratch_checks(gs, cases, files, env, workdir)
                                  + read_bound_checks(gs, workdir)
+                                 + expression_checks(gs)
                                  + decision_rename_checks(workdir)):
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: {detail}", flush=True)
