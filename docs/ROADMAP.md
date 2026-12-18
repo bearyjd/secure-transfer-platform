@@ -43,7 +43,7 @@ None has a date. Each says what is true now.
 5. **Multi-host and Raspberry Pi hardware.** The plan for roles on separate
    hosts and a remote test runner, T-260 to T-268, is on `main` (#123). Built:
    the topology contract (T-260, #139), its loader and validator (T-261,
-   #141), the development certificates and pins for a topology (T-262, #144)
+   #141), the development certificates and pins for a topology (T-262, #144),
    the appliance driven by a topology for one host's roles (T-263, #145),
    per-host systemd user units (T-264, #146) and a lab runner for devices
    (T-265, #147); the rest is not. Nothing runs on more than one host yet. D-05 (network interface assignments and the wire leg) is
