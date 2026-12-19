@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -79,6 +80,15 @@ type drop struct {
 	// unchanged fails the test if the drop's state directory or outbox differs
 	// from what it was when the drop was ready, before any client connected.
 	unchanged func(what string)
+
+	// unchangedBesidesAudit is unchanged for what a drop's refusal of a package
+	// does not write: the directories of packages, held packages, receipts and
+	// temporary files of the state directory, and the outbox. rootNames are the
+	// names in the state directory itself, and audits the number of audit
+	// records, both as they were then. See holdsNothingBesidesAudit.
+	unchangedBesidesAudit func(what string)
+	rootNames             []string
+	audits                int
 }
 
 // target is where a client program connects and what it holds.
@@ -115,6 +125,9 @@ type site struct {
 	// paths are the records a site wrote, by name.
 	paths map[string]string
 	made  int
+
+	// ports hands out the site's port numbers.
+	ports *portRun
 }
 
 // newSite makes the keys, certificates, files and directories of every host,
@@ -122,7 +135,7 @@ type site struct {
 // else.
 func newSite(t testing.TB) *site {
 	t.Helper()
-	s := &site{t: t, root: t.TempDir(), paths: map[string]string{}}
+	s := &site{t: t, root: t.TempDir(), paths: map[string]string{}, ports: newPortRun(t)}
 	s.topo = s.layout()
 	s.ca = netkit.NewAuthority(t, "multihost test CA")
 	s.roles = issueRoles(t, s.ca)
@@ -153,8 +166,8 @@ func newSite(t testing.TB) *site {
 // it: what every program below is given is what the loader printed.
 func (s *site) layout() loaded {
 	s.t.Helper()
-	highPort := reservePort(s.t, addressHigh)
-	lowPort := reservePort(s.t, addressLow)
+	highPort := s.ports.reserve(addressHigh)
+	lowPort := s.ports.reserve(addressLow)
 	topo := loadTopology(s.t, newTopology(highPort, lowPort).bytes(s.t))
 	if err := topo.requireLoopback(); err != nil {
 		s.t.Fatalf("preparing the test: the topology of the test: %v", err)
@@ -318,6 +331,18 @@ func (s *site) startDrop(role string, entry dropOut, server netkit.Identity, tag
 		roots = append(roots, d.outbox)
 	}
 	d.unchanged = judge.Unchanged(s.t, roots...)
+	// The directory names are those of internal/storage/storage.go (packagesDir,
+	// heldDir, receiptsDir, auditDir, tempDir and the lock file).
+	besides := []string{
+		filepath.Join(d.state, "packages"), filepath.Join(d.state, "held"),
+		filepath.Join(d.state, "receipts"), filepath.Join(d.state, "tmp"),
+	}
+	if d.outbox != "" {
+		besides = append(besides, d.outbox)
+	}
+	d.unchangedBesidesAudit = judge.Unchanged(s.t, besides...)
+	d.rootNames = s.entries(d.state)
+	d.audits = len(s.entries(filepath.Join(d.state, "audit")))
 	return d
 }
 
@@ -662,6 +687,44 @@ func (s *site) holdsNothing(label string, d *drop) {
 	if got := s.receipts(d); len(got) != 0 {
 		s.t.Fatalf("%s: %s has signed %d receipt(s), want none", label, d.role, len(got))
 	}
+}
+
+// holdsNothingBesidesAudit is holdsNothing for a drop that was reached and
+// refused a package after TLS: it wrote audit records and nothing else. A
+// refused package is audited (internal/api/api.go, rejected, through
+// Store.Audit into the state directory's audit directory, which
+// internal/api/api_test.go asserts), so the state directory as a whole does
+// change and holdsNothing would fail on the record. This fails if a package, a
+// held package, a receipt, a temporary file or an outbox entry appears or
+// changes, if the state directory gains or loses an entry of its own, if the
+// drop has signed a receipt, or if the audit records are not the number that
+// the baseline and the refusals since give.
+func (s *site) holdsNothingBesidesAudit(label string, d *drop, refusals int) {
+	s.t.Helper()
+	d.unchangedBesidesAudit(label + ": " + d.role)
+	if got := s.entries(d.state); !slices.Equal(got, d.rootNames) {
+		s.t.Fatalf("%s: the state directory of %s holds %v, was %v", label, d.role, got, d.rootNames)
+	}
+	if got, want := len(s.entries(filepath.Join(d.state, "audit"))), d.audits+refusals; got != want {
+		s.t.Fatalf("%s: %s holds %d audit records, want %d: one for each of %d refusals", label, d.role, got, want, refusals)
+	}
+	if got := s.receipts(d); len(got) != 0 {
+		s.t.Fatalf("%s: %s has signed %d receipt(s), want none", label, d.role, len(got))
+	}
+}
+
+// entries is the names in a directory, in order.
+func (s *site) entries(dir string) []string {
+	s.t.Helper()
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		s.t.Fatalf("preparing the test: %v", err)
+	}
+	names := make([]string, len(list))
+	for i, e := range list {
+		names[i] = e.Name()
+	}
+	return names
 }
 
 // refusesConnection fails the test unless nothing accepts a connection at the

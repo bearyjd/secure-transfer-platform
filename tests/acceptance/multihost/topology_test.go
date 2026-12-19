@@ -17,6 +17,8 @@ package multihost
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +31,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -295,39 +296,55 @@ func separateHosts() topology {
 // The ports. A port is taken from a range below the one Linux hands out to
 // connections that choose their own (32768 and up, by default), so that nothing
 // of the machine takes one in between: a client's own port, an earlier test's
-// connection. The range is walked by a counter shared by all tests of the
-// process, with a start that depends on the process, and a port is used only if
-// a listener can bind it on the address now. The test does not hold the port
-// after that, because the programs take an address and not an open socket: the
-// one thing that can still take it is a program that binds that very number on
-// that address on purpose, which a program that binds it and fails to start
-// would show at once as a failed test and not as a pass.
+// connection. Each site has its own run of numbers: a random start in the range,
+// then one number after another, each one used only if a listener can bind it on
+// the address now. There is no state outside the site.
+//
+// What remains: the test does not hold a port after the check, because the
+// programs take an address and not an open socket. Another process may bind that
+// very number on that address between the check and the program's bind, and two
+// sites of tests that run together may start their runs within a few numbers of
+// each other and be given the same number before either program has bound it.
+// Either shows as a program that fails to start, which fails the test and is not
+// a pass.
 const (
 	portBase = 20000
 	portSpan = 10000
 )
 
-var portCounter atomic.Uint64 //nolint:gochecknoglobals // One counter for the tests of the process, so that no two take one port.
+// portRun is the ports one site hands out.
+type portRun struct {
+	t    testing.TB
+	next int // an offset into the range
+}
 
-// reservePort returns a port that nothing binds on the address now and that no
-// other call of this process returns. It is also the port of an address that
-// must stay refused: nothing the tests start binds a port that was not given to
-// it.
-func reservePort(t testing.TB, address string) int {
+func newPortRun(t testing.TB) *portRun {
 	t.Helper()
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatalf("preparing the test: %v", err)
+	}
+	return &portRun{t: t, next: int(binary.BigEndian.Uint16(b[:])) % portSpan}
+}
+
+// reserve returns a port that nothing binds on the address now and that this
+// run has not returned before. It is also the port of an address that must stay
+// refused: nothing the tests start binds a port that was not given to it.
+func (r *portRun) reserve(address string) int {
+	r.t.Helper()
 	for range portSpan {
-		n := portCounter.Add(1) + uint64(os.Getpid())*131 //nolint:gosec // A process number is positive.
-		port := portBase + int(n%portSpan)
-		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(address, strconv.Itoa(port)))
+		port := portBase + r.next%portSpan
+		r.next++
+		l, err := (&net.ListenConfig{}).Listen(r.t.Context(), "tcp", net.JoinHostPort(address, strconv.Itoa(port)))
 		if err != nil {
 			continue // In use by another process: the next number of the range.
 		}
 		if err := l.Close(); err != nil {
-			t.Fatalf("preparing the test: %v", err)
+			r.t.Fatalf("preparing the test: %v", err)
 		}
 		return port
 	}
-	t.Fatalf("preparing the test: no free port in %d to %d on %s (Linux answers all of 127.0.0.0/8)",
+	r.t.Fatalf("preparing the test: no free port in %d to %d on %s (Linux answers all of 127.0.0.0/8)",
 		portBase, portBase+portSpan-1, address)
 	return 0
 }
@@ -433,6 +450,14 @@ func TestRealLoaderRefuses(t *testing.T) {
 	if r := runLoader(t, good.bytes(t)); r.status != 0 {
 		t.Fatalf("the layout the cases change is refused (exit status %d): %s", r.status, r.stderr)
 	}
+	sameAddress := newTopology(41001, 41002)
+	sameAddress.Drops = map[string]dropEntry{
+		roleHighDrop: {Listen: endpoint{Address: addressHigh, Port: 41001}, Peer: endpoint{Host: addressHigh, Port: 41001}},
+		roleLowDrop:  {Listen: endpoint{Address: addressHigh, Port: 41002}, Peer: endpoint{Host: addressHigh, Port: 41002}},
+	}
+	if r := runLoader(t, sameAddress.bytes(t)); r.status != 0 {
+		t.Fatalf("a file of one host with both drops on one address and two ports is refused (exit status %d): %s", r.status, r.stderr)
+	}
 	setDrop := func(role string, change func(*dropEntry)) func(*topology) {
 		return func(x *topology) {
 			d := x.Drops[role]
@@ -440,52 +465,67 @@ func TestRealLoaderRefuses(t *testing.T) {
 			x.Drops[role] = d
 		}
 	}
+	// reason is a stable part of what the loader says on standard error, which
+	// the case is meant to provoke: another rule's refusal does not pass it.
 	cases := []struct {
 		name   string
+		reason string
 		change func(*topology)
 	}{
-		{"another version", func(x *topology) { x.Version = 2 }},
-		{"a role on two hosts", func(x *topology) { x.Hosts[0].Roles = append(x.Hosts[0].Roles, roleSource) }},
-		{"the same role twice on one host", func(x *topology) { x.Hosts[0].Roles = []string{roleControl, roleControl} }},
-		{"a role on no host", func(x *topology) { x.Hosts = x.Hosts[:3] }},
-		{"an unknown role", func(x *topology) { x.Hosts[0].Roles = append(x.Hosts[0].Roles, "OPENER") }},
-		{"a gateway apart from the spool roles", func(x *topology) {
+		{"another version", "version is not 1", func(x *topology) { x.Version = 2 }},
+		{"a role on two hosts", "CONTROL", func(x *topology) { x.Hosts[1].Roles = append(x.Hosts[1].Roles, roleControl) }},
+		{"a drop's role on two hosts", "HIGH-DROP", func(x *topology) { x.Hosts[3].Roles = append(x.Hosts[3].Roles, roleHighDrop) }},
+		{"the same role twice on one host", "holds an entry twice", func(x *topology) { x.Hosts[0].Roles = []string{roleControl, roleControl} }},
+		{"a role on no host", "found 0 times", func(x *topology) { x.Hosts = x.Hosts[:3] }},
+		{"an unknown role", "is none of the values allowed", func(x *topology) { x.Hosts[0].Roles = append(x.Hosts[0].Roles, "OPENER") }},
+		{"a gateway apart from the spool roles", "LOW-GATEWAY", func(x *topology) {
 			x.Hosts[1].Roles = []string{roleSource, roleCDS, roleHighGateway}
-			x.Hosts[0].Roles = []string{roleControl, roleLowGateway}
+			x.Hosts = append(x.Hosts, hostEntry{"gateway-host", []string{roleLowGateway}, clockNote})
 		}},
-		{"more than one host and no drops", func(x *topology) { x.Drops = nil }},
-		{"a HIGH gateway pointed at the LOW drop", func(x *topology) { x.Connections[0] = connection{roleHighGateway, roleLowDrop} }},
-		{"a LOW gateway pointed at the HIGH drop", func(x *topology) { x.Connections[1] = connection{roleLowGateway, roleHighDrop} }},
-		{"a fifth connection", func(x *topology) { x.Connections = append(x.Connections, connection{roleControl, roleLowDrop}) }},
-		{"only three connections", func(x *topology) { x.Connections = x.Connections[:3] }},
-		{"two hosts with one name", func(x *topology) { x.Hosts[3].Name = x.Hosts[2].Name }},
-		{"a multicast listen address", setDrop(roleHighDrop, func(d *dropEntry) { d.Listen.Address = "224.0.0.1" })},
-		{"a link-local listen address", setDrop(roleHighDrop, func(d *dropEntry) { d.Listen.Address = "169.254.1.1" })},
-		{"both drops on one address and port", func(x *topology) {
+		{"more than one host and no drops", "no member drops", func(x *topology) { x.Drops = nil }},
+		{"a HIGH gateway pointed at the LOW drop", "connections[0]", func(x *topology) { x.Connections[0] = connection{roleHighGateway, roleLowDrop} }},
+		{"a LOW gateway pointed at the HIGH drop", "connections[1]", func(x *topology) { x.Connections[1] = connection{roleLowGateway, roleHighDrop} }},
+		{"a fifth connection", "too many entries", func(x *topology) { x.Connections = append(x.Connections, connection{roleControl, roleLowDrop}) }},
+		{"only three connections", "too few or too many", func(x *topology) { x.Connections = x.Connections[:3] }},
+		{"two hosts with one name", "two hosts have one name", func(x *topology) { x.Hosts[3].Name = x.Hosts[2].Name }},
+		{"a multicast listen address", "listen address is a multicast", setDrop(roleHighDrop, func(d *dropEntry) { d.Listen.Address = "224.0.0.1" })},
+		{"a link-local listen address", "listen address is a multicast", setDrop(roleHighDrop, func(d *dropEntry) { d.Listen.Address = "169.254.1.1" })},
+		{"both drops on one address and port", "one listen address and port", func(x *topology) {
 			x.Drops[roleLowDrop] = dropEntry{Listen: x.Drops[roleHighDrop].Listen, Peer: x.Drops[roleLowDrop].Peer}
 		}},
-		{"both drops on one address on two hosts", setDrop(roleLowDrop, func(d *dropEntry) {
+		{"both drops on one address on two hosts", "two hosts and have one listen address", setDrop(roleLowDrop, func(d *dropEntry) {
 			d.Listen.Address = documentHigh
 			d.Listen.Port = documentPort + 1
 		})},
-		{"both drops with one peer", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer = peerAt(documentHigh) })},
-		{"a port below 1024", setDrop(roleLowDrop, func(d *dropEntry) { d.Listen.Port = 443 })},
-		{"a peer of numbers and dots that is no address", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "198.51.100" })},
-		{"a peer that is a name ending in a number", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "host.5" })},
-		{"a peer that is the other drop's name", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "high-drop.synthetic.invalid" })},
-		{"a peer that is a multicast address", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "224.0.0.1" })},
-		{"a drop's host that holds another role", func(x *topology) {
+		{"both drops with one peer", "one peer host and port", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer = peerAt(documentHigh) })},
+		{"a port below 1024", "out of range", setDrop(roleLowDrop, func(d *dropEntry) { d.Listen.Port = 443 })},
+		{"a peer of numbers and dots that is no address", "numbers and dots and no IPv4", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "198.51.100" })},
+		{"a peer that is a name ending in a number", "ends in a number", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "host.5" })},
+		{"a peer that is the other drop's name", "is the name of HIGH-DROP", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "high-drop.synthetic.invalid" })},
+		{"a peer that is a multicast address", "peer host is a multicast", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "224.0.0.1" })},
+		{"a drop's host that holds another role", "holds a drop and another role", func(x *topology) {
 			x.Hosts = []hostEntry{x.Hosts[1], {hostHigh, []string{roleHighDrop, roleControl}, clockNote}, x.Hosts[3]}
 		}},
-		{"the two drops on one host", func(x *topology) {
+		{"the two drops on one host", "holds a drop and another role", func(x *topology) {
 			x.Hosts = []hostEntry{x.Hosts[0], x.Hosts[1], {hostHigh, []string{roleHighDrop, roleLowDrop}, clockNote}}
 		}},
-		{"swapped drops", func(x *topology) {
+		{"swapped drops", "the drops are swapped", func(x *topology) {
 			x.Drops[roleHighDrop] = dropEntry{Listen: x.Drops[roleHighDrop].Listen, Peer: peerAt(documentLow)}
 			x.Drops[roleLowDrop] = dropEntry{Listen: x.Drops[roleLowDrop].Listen, Peer: peerAt(documentHigh)}
 		}},
-		{"a loopback peer on more than one host", setDrop(roleHighDrop, func(d *dropEntry) { d.Peer.Host = addressHigh })},
-		{"a localhost peer on more than one host", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "low.localhost" })},
+		// Rule 9's second clause: one host, one address, two ports, each drop's
+		// peer holding the other's whole endpoint. The same file with each peer
+		// its own drop's is accepted (checked below), so the refusal is the swap
+		// and not the shared address.
+		{"swapped drops on one address and two ports", "the drops are swapped", func(x *topology) {
+			*x = newTopology(41001, 41002)
+			x.Drops = map[string]dropEntry{
+				roleHighDrop: {Listen: endpoint{Address: addressHigh, Port: 41001}, Peer: endpoint{Host: addressHigh, Port: 41002}},
+				roleLowDrop:  {Listen: endpoint{Address: addressHigh, Port: 41002}, Peer: endpoint{Host: addressHigh, Port: 41001}},
+			}
+		}},
+		{"a loopback peer on more than one host", "loopback name or address", setDrop(roleHighDrop, func(d *dropEntry) { d.Peer.Host = addressHigh })},
+		{"a localhost peer on more than one host", "loopback name or address", setDrop(roleLowDrop, func(d *dropEntry) { d.Peer.Host = "low.localhost" })},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -496,6 +536,9 @@ func TestRealLoaderRefuses(t *testing.T) {
 			if r.status != refused || r.stdout != "" || r.stderr == "" {
 				t.Fatalf("the loader on %s: exit status %d, stdout %q, stderr %q; want status %d, no stdout and a reason",
 					c.name, r.status, r.stdout, r.stderr, refused)
+			}
+			if !strings.Contains(r.stderr, c.reason) {
+				t.Fatalf("the loader on %s refused it for another reason: stderr %q does not hold %q", c.name, r.stderr, c.reason)
 			}
 		})
 	}

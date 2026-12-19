@@ -91,7 +91,7 @@ func TestWrongPinIsRefusedAndLeavesNothingBehind(t *testing.T) {
 	// same names, issued by the same authority, which no client has pinned.
 	other := dropCertificate(t, s.ca, s.topo.Drops[roleHighDrop].Peer.Host, netkit.HighDropName)
 	entry := s.topo.Drops[roleHighDrop]
-	entry.Listen.Port = reservePort(t, entry.Listen.Host)
+	entry.Listen.Port = s.ports.reserve(entry.Listen.Host)
 	entry.Peer.Port = entry.Listen.Port
 	impostor := s.startDrop(roleHighDrop, entry, other, "-impostor")
 	toImpostor := target{impostor.url, s.serverHigh, s.roles.gatewayHigh}
@@ -143,7 +143,7 @@ func TestWrongNameIsRefusedAndLeavesNothingBehind(t *testing.T) {
 	// but it holds another address than the one in the URL.
 	elsewhere := dropCertificate(t, s.ca, addressNobody, netkit.HighDropName)
 	entry := s.topo.Drops[roleHighDrop]
-	entry.Listen.Port = reservePort(t, entry.Listen.Host)
+	entry.Listen.Port = s.ports.reserve(entry.Listen.Host)
 	entry.Peer.Port = entry.Listen.Port
 	wrongAddress := s.startDrop(roleHighDrop, entry, elsewhere, "-wrong-address")
 	to := target{wrongAddress.url, elsewhere, s.roles.gatewayHigh}
@@ -169,7 +169,7 @@ func TestWrongNameIsRefusedAndLeavesNothingBehind(t *testing.T) {
 	} {
 		// A port that nothing of the tests binds: the refusing program does not
 		// listen, and no other program is ever given this number.
-		port := reservePort(t, highHost)
+		port := s.ports.reserve(highHost)
 		r := s.run(name, s.receiver, "serve", "--appliance", s.file("drop-high"), "--signing-key", s.file("high-seed"),
 			"--state", s.dir(hostHigh, "refused-state"+strconv.Itoa(port)),
 			"--listen", net.JoinHostPort(highHost, strconv.Itoa(port)),
@@ -248,7 +248,9 @@ func TestHighTransferPointedAtLowDropIsRefused(t *testing.T) {
 	if err != nil || status != http.StatusUnprocessableEntity || string(body) != `{"code":"WRONG_ROUTE"}` {
 		t.Fatalf("a HIGH package offered at LOW-DROP: status %d, %q, %v; want 422 WRONG_ROUTE", status, body, err)
 	}
-	s.holdsNothing("after a HIGH package was offered at LOW-DROP", s.low)
+	// LOW-DROP reached the package, refused it and audited the refusal: one
+	// record, and no package, receipt or outbox entry.
+	s.holdsNothingBesidesAudit("after a HIGH package was offered at LOW-DROP", s.low, 1)
 	s.holdsNothing("after a HIGH package was offered at LOW-DROP", s.high)
 	s.controlStatus("at the end", map[string]string{h.id: "HIGH:" + awaiting, l.id: "LOW:" + awaiting})
 }
@@ -282,4 +284,41 @@ func TestExpiredAuthorizationIsRefusedAndLeavesNothingBehind(t *testing.T) {
 	s.holdsNothing("after only a HIGH transfer", s.low)
 	states[h.id] = "HIGH:" + awaiting
 	s.controlStatus("at the end", states)
+}
+
+// TestWrongPinAtLowDropIsRefusedAndLeavesNothingBehind is the wrong pin at the
+// other drop: a certificate that chains to the authority and is not one LOW-DROP
+// pins, for either role, fails the handshake, and LOW-DROP keeps nothing, writes
+// no audit record (the connection never reaches the program's handler) and
+// still takes the pinned gateway's upload afterwards.
+func TestWrongPinAtLowDropIsRefusedAndLeavesNothingBehind(t *testing.T) {
+	s := newSite(t)
+	_, lp := s.transfer("LOW transfer", low)
+	uris := withURI(t, uriLow)
+	for _, c := range []struct {
+		name   string
+		who    netkit.Identity
+		method string
+		target string
+		body   []byte
+	}{
+		{"the HIGH gateway's certificate", s.roles.gatewayHigh, http.MethodPost, "/v1/ingest/direct", lp.body},
+		{"the HIGH management certificate", s.roles.managementHigh, http.MethodGet, "/v1/receipts", nil},
+		{"a gateway certificate LOW-DROP does not pin", s.ca.Client(t, "gateway-low", uris), http.MethodPost, "/v1/ingest/direct", lp.body},
+		{"a management certificate LOW-DROP does not pin", s.ca.Client(t, "management-low", uris), http.MethodGet, "/v1/receipts", nil},
+	} {
+		contentType := ""
+		if c.body != nil {
+			contentType = "application/octet-stream"
+		}
+		if status, body, err := s.ask(s.low, c.who, c.method, c.target, contentType, c.body); err == nil {
+			t.Fatalf("LOW-DROP answered %s with status %d, %q: the handshake was to fail", c.name, status, body)
+		}
+		s.holdsNothing("after the handshake with "+c.name, s.low)
+		s.holdsNothing("after the handshake with "+c.name, s.high)
+	}
+	s.gatewayRun("the pinned certificates", low, s.legit(roleLowGateway), outcome{acknowledged: []parcel{lp}})
+	if got := len(s.receipts(s.low)); got != 1 {
+		t.Fatalf("LOW-DROP signed %d receipts, want 1", got)
+	}
 }
