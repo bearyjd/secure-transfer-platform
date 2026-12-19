@@ -680,3 +680,51 @@ depends = ["T-003"]
 paths = ["scripts/gate-selftest.py", "scripts/gate-selftest-check.py", "tests/gate-selftest/patches/scratch-tasks.patch"]
 acceptance = []
 done = "make gate-selftest judges all its cases on main again, each as its case says and none loosened: the self-test evaluates the workflow's || and format() expressions that the merge queue change (#118) put in .github/workflows/gate.yml, its own checks edit the workflow as it now reads, and the scratch-task fixture patch applies to tasks/tasks.toml as it now is."
+
+# T-005 item 25 (#108). The owner authorized fixture-only changes to existing
+# tests: issue the synthetic drop URI in the ten named cases, their helpers,
+# the previously approved server case and affected appliance and test fixtures.
+# Preserve assertions, expected outcomes and the reason each refusal is tested.
+# Update certificate makers before enforcing the rule in the same change.
+# Production naming and issuance stay with D-19. New acceptance cases for
+# AT-14, AT-16, AT-18 and AT-19 remain separate work.
+[[task]]
+id = "T-272"
+title = "Role certificates name their drop: makers of certificates, the check in mTLS and its tests"
+role = "lead"
+depends = ["T-011", "T-041", "T-120", "T-140"]
+paths = ["internal/crypto/mtls/", "tests/acceptance/netkit/", "tests/acceptance/at14_test.go", "tests/acceptance/control_test.go", "tests/acceptance/gateway_test.go", "tests/acceptance/promotion_test.go", "tests/acceptance/receiver_test.go", "tests/soak/world_test.go", "tests/end-to-end/bench_test.go", "deploy/podman/appliance.py", "deploy/podman/tests/test_appliance.py"]
+acceptance = []
+done = "Each role certificate issued for a drop by the acceptance fixtures, the soak suite, the demonstration bench and appliance.py carries exactly one URI subject alternative name, urn:stp:synthetic:drop:high or urn:stp:synthetic:drop:low, for the drop it is used at; internal/crypto/mtls reads the URIs from the raw subject alternative name extension (OID 2.5.29.17) with encoding/asn1 and compares bytes, NewServer and NewClient return ErrConfig for a role or client certificate that does not name their drop, and claim refuses a role key that is a role key under the other drop; its tests cover each refused form at both constructors and both drops, the exact name accepted, one role key under both drops across calls and a fuzz target for the name reader, and existing test edits are limited to certificate fixtures and their exact issuance commands per T-005 item 25, preserving every assertion, expected result and original check; make verify and the demonstration pass; nothing in docs/DECISIONS.md or docs/adr/ changes."
+
+[[task]]
+id = "T-274"
+title = "Factory builds tasks that have no unit spec of Go functions; make verify runs the playbook tests"
+role = "lead"
+depends = ["T-231"]
+paths = [".paseo/plugins/playbooks/", "docs/PROCESS.md", "Makefile"]
+acceptance = []
+done = "An eligible non-human task whose paths hold no Go package is routed past spec_tests, units and the unit checks of quality to one implementer step and still reaches quality, gate, review and deliver, and the factory's plan step preserves role and path restrictions; make verify runs the Python tests under .paseo/plugins/playbooks/tests/ offline in the pinned image and fails when one fails; docs/PROCESS.md section 12 says which tasks are built and that no step runs the red-first check; the tests of the playbooks (python3 -I .paseo/plugins/playbooks/tests/test_scripts.py and test_factory_scripts.py) show a docs-only and a Makefile-only task routed and a Go task unchanged. Nothing is claimed run on a Paseo daemon."
+
+# Adapt the four fixtures from b3d6452 to the current gate. D-28 remains
+# provisional. Exercise the configured floor without changing policy.
+[[task]]
+id = "T-275"
+title = "Gate self-test fixtures for the coverage floor and the fuzz-required check"
+role = "tests"
+depends = ["T-202", "T-220", "T-271"]
+paths = ["tests/gate-selftest/"]
+acceptance = []
+done = "tests/gate-selftest/cases.toml holds, on the known-good package, a control and a rejecting case for the provisional D-28 changed-line coverage floor and a control and a rejecting case for an exported function that takes input from outside and has no fuzz target, each rejecting case with the exact verify-quality line it must produce and no case marked pending; make gate-selftest ends with 0 pending and 0 fail."
+
+# The owner selected Docker and Podman and GitHub Container Registry (GHCR).
+# Prepare versioned images locally. Publication requires separate owner
+# authorization. No key provisioning, change to D-19, D-25 or D-26, or release.
+[[task]]
+id = "T-277"
+title = "Build versioned service images with Docker and Podman for GitHub Container Registry"
+role = "infra"
+depends = ["T-120", "T-155", "T-263"]
+paths = ["deploy/release/"]
+acceptance = []
+done = "python3 -I -B deploy/release/build.py --engine docker|podman --version V --dry-run prints the selected engine's build arguments for all nine final service targets in deploy/podman/Containerfile with ghcr.io/bearyjd/secure-transfer-platform/<target>:V tags, without building or using the network. A local build writes release-manifest.json with engine, image, tag and local image ID (config digest) for each target, distinct from a registry manifest digest. Reject latest, invalid tags, failed builds and missing IDs. Offline tests (python3 -I -B -m unittest discover deploy/release/tests) mock both engines, cover success and failure, verify that build contexts exclude keys and certificates and that neither engine logs in or pushes. deploy/release/README.md documents both engines, GHCR naming, separate publication approval and outstanding rotation and notices. No delivery or assurance claims."
