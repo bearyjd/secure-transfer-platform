@@ -935,24 +935,14 @@ def split_top(expr, sep):
 
 
 def operand(expr, ctx):
-    """One operand of a workflow expression: a context name the self-test
-    knows, or format('text {0}', operand, ...). Anything else raises."""
+    """Support context names and the workflow's single substitution.
+    Requiring exactly one {0} keeps nested formats from multiplying a value."""
     expr = expr.strip()
     if expr in ctx:
         return ctx[expr]
-    m = re.fullmatch(r"format\((.*)\)", expr)
+    m = re.fullmatch(r"format\(\s*'([^'{}]*)\{0\}([^'{}]*)'\s*,(.*)\)", expr)
     if m:
-        args = split_top(m.group(1), ",")
-        fmt = re.fullmatch(r"\s*'([^']*)'\s*", args[0])
-        if fmt and len(args) > 1:
-            vals = [operand(a, ctx) for a in args[1:]]
-            text = fmt.group(1)
-            if re.sub(r"\{(\d+)\}", "", text).count("{") or re.sub(r"\{(\d+)\}", "", text).count("}"):
-                raise CaseError(f"{WORKFLOW}: the self-test cannot evaluate format({m.group(1)})")
-            used = [int(n) for n in re.findall(r"\{(\d+)\}", text)]
-            if any(n >= len(vals) for n in used):
-                raise CaseError(f"{WORKFLOW}: format({m.group(1)}) names an argument it was not given")
-            return re.sub(r"\{(\d+)\}", lambda k: vals[int(k.group(1))], text)
+        return m[1] + operand(m[3], ctx) + m[2]
     raise CaseError(f"{WORKFLOW}: the self-test cannot evaluate ${{{{ {expr} }}}}")
 
 

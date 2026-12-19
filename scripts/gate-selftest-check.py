@@ -1067,9 +1067,14 @@ def expression_checks(gs):
                        ("an unknown name after an empty operand", "b || nope")):
         ok, why = raises(expr)
         out.append((f"|| reads every operand: {name} is a case error", ok, why))
-    values = [gs.expression(e, ctx) for e in ("a || b", "b || a", "b || b", "a || format('x{0}', a)")]
+    for name, expr in (("a repeated placeholder", "format('{0}{0}', a)"),
+                       ("an oversized argument index", "format('{" + "9" * 4301 + "}', a)")):
+        ok, why = raises(expr)
+        out.append((f"format rejects {name}", ok, why[:100]))
+    values = [gs.expression(e, ctx) for e in ("a || b", "b || a", "b || b", "a || format('x{0}', a)",
+                                               "b || format('origin/{0}', a)")]
     out.append(("|| keeps its value: the first non-empty operand, else the last",
-                values == ["A", "A", "", "A"], f"values: {values}"))
+                values == ["A", "A", "", "A", "origin/A"], f"values: {values}"))
     return out
 
 
