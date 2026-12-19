@@ -77,12 +77,13 @@ TASK_KIND = '          echo "kind=task" >> "$GITHUB_OUTPUT"\n'
 TASK_ID = '          echo "id=$id" >> "$GITHUB_OUTPUT"\n'
 GATE_IF = "      - name: Gate\n        if: steps.task.outputs.kind == 'task'\n"
 GATE_NAME = "      - name: Gate\n"
-GATE_RUN = '        run: scripts/gate.sh "${{ steps.task.outputs.id }}" "origin/${{ github.base_ref }}"\n'
+GATE_BASE = "${{ github.event.merge_group.base_sha || format('origin/{0}', github.event.pull_request.base.ref) }}"
+GATE_RUN = f'        run: scripts/gate.sh "${{{{ steps.task.outputs.id }}}}" "{GATE_BASE}"\n'
 # The Gate script split across two lines with no continuation: gate.sh runs
 # with the task id alone, then "origin/main" runs as a command.
 GATE_RUN_SPLIT = ('        run: |\n'
                   '          scripts/gate.sh "${{ steps.task.outputs.id }}"\n'
-                  '          "origin/${{ github.base_ref }}"\n')
+                  f'          "{GATE_BASE}"\n')
 REMOVE_PACKAGE_STEP = '''      - name: Tidy the workspace
         if: steps.task.outputs.kind == 'task'
         run: rm -rf internal/printer/selftestprint
@@ -1044,6 +1045,39 @@ def read_bound_checks(gs, workdir):
     return [("the tree comparison reads at most one byte past the limit", ok, f"read sizes asked for: {asked}")]
 
 
+def expression_checks(gs):
+    """The evaluator of the workflow's ${{ }} expressions fails closed."""
+    ctx = {"a": "A", "b": ""}
+    out = []
+
+    def raises(expr):
+        try:
+            gs.expression(expr, ctx)
+        except gs.CaseError as e:
+            return True, str(e)
+        except BaseException as e:  # a traceback is not a case message
+            return False, f"{type(e).__name__}: {str(e)[:80]}"
+        return False, "no error"
+
+    deep = "format('{0}', " * 3000 + "a" + ")" * 3000
+    ok, why = raises(deep)
+    out.append(("a deeply nested format() is a case error, not a traceback", ok, why))
+    for name, expr in (("an unknown name after a non-empty operand", "a || nope"),
+                       ("unsupported syntax after a non-empty operand", "a || foo(a)"),
+                       ("an unknown name after an empty operand", "b || nope")):
+        ok, why = raises(expr)
+        out.append((f"|| reads every operand: {name} is a case error", ok, why))
+    for name, expr in (("a repeated placeholder", "format('{0}{0}', a)"),
+                       ("an oversized argument index", "format('{" + "9" * 4301 + "}', a)")):
+        ok, why = raises(expr)
+        out.append((f"format rejects {name}", ok, why[:100]))
+    values = [gs.expression(e, ctx) for e in ("a || b", "b || a", "b || b", "a || format('x{0}', a)",
+                                               "b || format('origin/{0}', a)")]
+    out.append(("|| keeps its value: the first non-empty operand, else the last",
+                values == ["A", "A", "", "A", "origin/A"], f"values: {values}"))
+    return out
+
+
 def main():
     gs = load_runner()
     RUNNER.append(gs)
@@ -1068,6 +1102,7 @@ def main():
                                  + size_guard_checks(gs, cases, files, env, workdir)
                                  + linked_scratch_checks(gs, cases, files, env, workdir)
                                  + read_bound_checks(gs, workdir)
+                                 + expression_checks(gs)
                                  + decision_rename_checks(workdir)):
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: {detail}", flush=True)

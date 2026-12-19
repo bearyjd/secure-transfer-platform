@@ -2,11 +2,10 @@ diff --git a/tasks/tasks.toml b/tasks/tasks.toml
 index 73d61c5..c98d8ad 100644
 --- a/tasks/tasks.toml
 +++ b/tasks/tasks.toml
-@@ -341,3 +341,32 @@ depends = []
- paths = ["renovate.json", "go.mod", "go.sum"]
+@@ -24,6 +24,35 @@ paths = ["docs/THREAT-MODEL.md", "docs/adr/", "docs/DECISIONS.md", "docs/reviews
  acceptance = []
- done = "Renovate opens Go module updates titled 'T-250: ...'; a human merges each one only after its gate passes. Container images and GitHub Actions stay manual."
-+
+ done = "Every threat in the handoff's list has a row; every provisional decision has an ADR."
+ 
 +# Scratch tasks for the gate self-test (tests/gate-selftest). Each lists the
 +# same protected path; only the role differs.
 +[[task]]
@@ -35,3 +34,7 @@ index 73d61c5..c98d8ad 100644
 +paths = ["tests/acceptance/selftest/"]
 +acceptance = []
 +done = "Never merged."
++
+ [[task]]
+ id = "T-002"
+ title = "Shared schemas, canonical encoding rules and golden vectors for all ten record types"
