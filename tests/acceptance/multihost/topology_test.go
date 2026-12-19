@@ -96,21 +96,25 @@ var theFourConnections = []connection{
 	{roleControl, roleHighDrop}, {roleLowDrop, roleHighDrop},
 }
 
-// clone is a copy that a test may change without changing the original.
-func (t topology) clone() topology {
-	out := t
-	out.Hosts = slices.Clone(t.Hosts)
-	for i := range out.Hosts {
-		out.Hosts[i].Roles = slices.Clone(out.Hosts[i].Roles)
+// clone is a copy that a test may change without changing the original. Its
+// receiver and local are not named t or out: the judged-test rule of
+// tools/rulecheck records, tree-wide and by bare name, every name assigned from
+// a testing value, so "out := t" would make "out" one in the other acceptance
+// tests too.
+func (top topology) clone() topology {
+	dup := top
+	dup.Hosts = slices.Clone(top.Hosts)
+	for i := range dup.Hosts {
+		dup.Hosts[i].Roles = slices.Clone(dup.Hosts[i].Roles)
 	}
-	out.Connections = slices.Clone(t.Connections)
-	out.Drops = maps.Clone(t.Drops)
-	return out
+	dup.Connections = slices.Clone(top.Connections)
+	dup.Drops = maps.Clone(top.Drops)
+	return dup
 }
 
-func (t topology) bytes(tb testing.TB) []byte {
+func (top topology) bytes(tb testing.TB) []byte {
 	tb.Helper()
-	data, err := json.Marshal(t)
+	data, err := json.Marshal(top)
 	if err != nil {
 		tb.Fatalf("preparing the test: %v", err)
 	}
