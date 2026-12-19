@@ -317,7 +317,7 @@ func TestWrongPinAtLowDropIsRefusedAndLeavesNothingBehind(t *testing.T) {
 		s.holdsNothing("after the handshake with "+c.name, s.low)
 		s.holdsNothing("after the handshake with "+c.name, s.high)
 	}
-	s.gatewayRun("the pinned certificates", low, s.legit(roleLowGateway), outcome{acknowledged: []parcel{lp}})
+	s.gatewayRun("the pinned certificates", low, s.legit(roleLowGateway), outcome{received: []parcel{lp}, acknowledged: []parcel{lp}})
 	if got := len(s.receipts(s.low)); got != 1 {
 		t.Fatalf("LOW-DROP signed %d receipts, want 1", got)
 	}
