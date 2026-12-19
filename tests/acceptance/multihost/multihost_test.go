@@ -16,21 +16,23 @@ const (
 	reconciled = "RECONCILED"
 )
 
-// TestEachRoleIsOnItsOwnAddress: each drop is where the topology file says, on
-// its own address of 127.0.0.0/8 and no other, and nothing else listens on
-// 127.0.0.1 on its behalf.
+// TestEachRoleIsOnItsOwnAddress: each drop is where the loader says the topology
+// file puts it, on its own address of 127.0.0.0/8, and the port of one drop is
+// not open at the address of the other or at an address no program listens on.
+// Only addresses that the test owns are dialled: not 127.0.0.1, where another
+// process may hold any port number.
 func TestEachRoleIsOnItsOwnAddress(t *testing.T) {
 	s := newSite(t)
-	highPort, lowPort := s.topo.Drops[roleHighDrop].Listen.Port, s.topo.Drops[roleLowDrop].Listen.Port
+	highDrop, lowDrop := s.topo.Drops[roleHighDrop], s.topo.Drops[roleLowDrop]
 	hostPort := func(address string, port int) string { return net.JoinHostPort(address, strconv.Itoa(port)) }
-	s.acceptsConnection("HIGH-DROP at its address", hostPort(addressHigh, highPort))
-	s.acceptsConnection("LOW-DROP at its address", hostPort(addressLow, lowPort))
-	s.refusesConnection("HIGH-DROP's port at LOW-DROP's address", hostPort(addressLow, highPort))
-	s.refusesConnection("LOW-DROP's port at HIGH-DROP's address", hostPort(addressHigh, lowPort))
-	s.refusesConnection("HIGH-DROP's port at 127.0.0.1", hostPort("127.0.0.1", highPort))
-	s.refusesConnection("LOW-DROP's port at 127.0.0.1", hostPort("127.0.0.1", lowPort))
-	if s.topo.hostOf(roleHighDrop) == s.topo.hostOf(roleLowDrop) {
-		t.Fatal("the drops are on one host")
+	s.acceptsConnection("HIGH-DROP at its address", highDrop.Listen.hostPort())
+	s.acceptsConnection("LOW-DROP at its address", lowDrop.Listen.hostPort())
+	s.refusesConnection("HIGH-DROP's port at LOW-DROP's address", hostPort(lowDrop.Listen.Host, highDrop.Listen.Port))
+	s.refusesConnection("LOW-DROP's port at HIGH-DROP's address", hostPort(highDrop.Listen.Host, lowDrop.Listen.Port))
+	s.refusesConnection("HIGH-DROP's port at an address of the test with no program", hostPort(addressNobody, highDrop.Listen.Port))
+	s.refusesConnection("LOW-DROP's port at an address of the test with no program", hostPort(addressNobody, lowDrop.Listen.Port))
+	if highDrop.Listen.Host == lowDrop.Listen.Host {
+		t.Fatalf("both drops are at %s", highDrop.Listen.Host)
 	}
 }
 
@@ -87,9 +89,9 @@ func TestWrongPinIsRefusedAndLeavesNothingBehind(t *testing.T) {
 
 	// A second server for HIGH-DROP's address that shows a certificate of the
 	// same names, issued by the same authority, which no client has pinned.
-	other := dropCertificate(t, s.ca, addressHigh, netkit.HighDropName)
+	other := dropCertificate(t, s.ca, s.topo.Drops[roleHighDrop].Peer.Host, netkit.HighDropName)
 	entry := s.topo.Drops[roleHighDrop]
-	entry.Listen.Port = freePort(t, addressHigh)
+	entry.Listen.Port = reservePort(t, entry.Listen.Host)
 	entry.Peer.Port = entry.Listen.Port
 	impostor := s.startDrop(roleHighDrop, entry, other, "-impostor")
 	toImpostor := target{impostor.url, s.serverHigh, s.roles.gatewayHigh}
@@ -139,9 +141,9 @@ func TestWrongNameIsRefusedAndLeavesNothingBehind(t *testing.T) {
 
 	// The certificate is pinned and chains to the authority and names HIGH-DROP,
 	// but it holds another address than the one in the URL.
-	elsewhere := dropCertificate(t, s.ca, "127.20.0.99", netkit.HighDropName)
+	elsewhere := dropCertificate(t, s.ca, addressNobody, netkit.HighDropName)
 	entry := s.topo.Drops[roleHighDrop]
-	entry.Listen.Port = freePort(t, addressHigh)
+	entry.Listen.Port = reservePort(t, entry.Listen.Host)
 	entry.Peer.Port = entry.Listen.Port
 	wrongAddress := s.startDrop(roleHighDrop, entry, elsewhere, "-wrong-address")
 	to := target{wrongAddress.url, elsewhere, s.roles.gatewayHigh}
@@ -159,15 +161,18 @@ func TestWrongNameIsRefusedAndLeavesNothingBehind(t *testing.T) {
 	s.gatewayRun("the right address", high, s.legit(roleHighGateway), outcome{acknowledged: []parcel{hp}})
 
 	// A drop that names the other drop does not start, and listens nowhere.
+	highHost := s.topo.Drops[roleHighDrop].Listen.Host
 	for name, cert := range map[string]netkit.Identity{
-		"a HIGH-DROP certificate that names LOW-DROP": s.ca.Server(t, netkit.OnlyAddress(addressHigh), netkit.Names(netkit.LowDropName)),
-		"a HIGH-DROP certificate that names both":     s.ca.Server(t, netkit.OnlyAddress(addressHigh), netkit.Names(netkit.HighDropName, netkit.LowDropName)),
-		"a HIGH-DROP certificate that names neither":  s.ca.Server(t, netkit.OnlyAddress(addressHigh)),
+		"a HIGH-DROP certificate that names LOW-DROP": s.ca.Server(t, netkit.OnlyAddress(highHost), netkit.Names(netkit.LowDropName)),
+		"a HIGH-DROP certificate that names both":     s.ca.Server(t, netkit.OnlyAddress(highHost), netkit.Names(netkit.HighDropName, netkit.LowDropName)),
+		"a HIGH-DROP certificate that names neither":  s.ca.Server(t, netkit.OnlyAddress(highHost)),
 	} {
-		port := freePort(t, addressHigh)
+		// A port that nothing of the tests binds: the refusing program does not
+		// listen, and no other program is ever given this number.
+		port := reservePort(t, highHost)
 		r := s.run(name, s.receiver, "serve", "--appliance", s.file("drop-high"), "--signing-key", s.file("high-seed"),
 			"--state", s.dir(hostHigh, "refused-state"+strconv.Itoa(port)),
-			"--listen", net.JoinHostPort(addressHigh, strconv.Itoa(port)),
+			"--listen", net.JoinHostPort(highHost, strconv.Itoa(port)),
 			"--tls-cert", s.cert(hostHigh, cert), "--tls-key", s.key(hostHigh, cert),
 			"--client-ca", s.write(hostHigh, "ca.pem", s.ca.PEM),
 			"--gateway-cert", s.cert(hostHigh, s.roles.gatewayHigh),
@@ -176,7 +181,7 @@ func TestWrongNameIsRefusedAndLeavesNothingBehind(t *testing.T) {
 		if err := r.RefusesWith("CONFIG_INVALID"); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		s.refusesConnection(name, net.JoinHostPort(addressHigh, strconv.Itoa(port)))
+		s.refusesConnection(name, net.JoinHostPort(highHost, strconv.Itoa(port)))
 	}
 	s.controlStatus("at the end", map[string]string{h.id: "HIGH:" + awaiting})
 }

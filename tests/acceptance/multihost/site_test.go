@@ -75,6 +75,10 @@ type drop struct {
 	dns    string
 	state  string
 	outbox string
+
+	// unchanged fails the test if the drop's state directory or outbox differs
+	// from what it was when the drop was ready, before any client connected.
+	unchanged func(what string)
 }
 
 // target is where a client program connects and what it holds.
@@ -86,10 +90,9 @@ type target struct {
 
 // site is one deployment.
 type site struct {
-	t       testing.TB
-	root    string
-	topo    topology
-	topoRaw string
+	t    testing.TB
+	root string
+	topo loaded
 
 	ca    netkit.Authority
 	roles roleCertificates
@@ -123,8 +126,8 @@ func newSite(t testing.TB) *site {
 	s.topo = s.layout()
 	s.ca = netkit.NewAuthority(t, "multihost test CA")
 	s.roles = issueRoles(t, s.ca)
-	s.serverHigh = dropCertificate(t, s.ca, addressHigh, netkit.HighDropName)
-	s.serverLow = dropCertificate(t, s.ca, addressLow, netkit.LowDropName)
+	s.serverHigh = dropCertificate(t, s.ca, s.topo.Drops[roleHighDrop].Peer.Host, netkit.HighDropName)
+	s.serverLow = dropCertificate(t, s.ca, s.topo.Drops[roleLowDrop].Peer.Host, netkit.LowDropName)
 	s.source, s.control, s.highReceipt, s.lowReceipt, s.promotion =
 		newSeeded(t), newSeeded(t), newSeeded(t), newSeeded(t), newSeeded(t)
 	s.recipientHigh, s.recipientLow = records.NewRecipientKey(t), records.NewRecipientKey(t)
@@ -146,17 +149,16 @@ func newSite(t testing.TB) *site {
 	return s
 }
 
-// layout picks the ports and writes the topology file, which everything below
-// reads.
-func (s *site) layout() topology {
+// layout picks the ports, writes the topology file and has the real loader read
+// it: what every program below is given is what the loader printed.
+func (s *site) layout() loaded {
 	s.t.Helper()
-	highPort := freePort(s.t, addressHigh)
-	lowPort := freePort(s.t, addressLow)
-	for lowPort == highPort {
-		lowPort = freePort(s.t, addressLow)
+	highPort := reservePort(s.t, addressHigh)
+	lowPort := reservePort(s.t, addressLow)
+	topo := loadTopology(s.t, newTopology(highPort, lowPort).bytes(s.t))
+	if err := topo.requireLoopback(); err != nil {
+		s.t.Fatalf("preparing the test: the topology of the test: %v", err)
 	}
-	path, topo := writeTopology(s.t, s.root, newTopology(highPort, lowPort))
-	s.topoRaw = path
 	return topo
 }
 
@@ -275,14 +277,14 @@ func (s *site) key(host string, id netkit.Identity) string {
 // startDrop starts a receiver for the entry, with the certificate as its own.
 // The role certificates are the site's. A drop of an entry other than the
 // site's is a second receiver on the same address.
-func (s *site) startDrop(role string, entry dropEntry, server netkit.Identity, tag string) *drop {
+func (s *site) startDrop(role string, entry dropOut, server netkit.Identity, tag string) *drop {
 	s.t.Helper()
 	host, name, dns, who := hostHigh, "drop-high", netkit.HighDropName, s.roles
 	if role == roleLowDrop {
 		host, name, dns = hostLow, "drop-low", netkit.LowDropName
 	}
 	d := &drop{
-		role: role, listen: entry.Listen.listen(), url: "https://" + entry.Peer.peer(), dns: dns,
+		role: role, listen: entry.Listen.hostPort(), url: "https://" + entry.Peer.hostPort(), dns: dns,
 		state: s.dir(host, "state"+tag),
 	}
 	args := []string{"serve",
@@ -308,6 +310,14 @@ func (s *site) startDrop(role string, entry dropEntry, server netkit.Identity, t
 	if ready["address"] != d.listen || ready["ready"] != true {
 		s.t.Fatalf("the receiver of %s says %v, want it listening on %s as its topology says", role, ready, d.listen)
 	}
+	// One request of the test's own, so that what a first request writes is in
+	// the baseline, and then the state is recorded as it is before any client.
+	s.receipts(d)
+	roots := []string{d.state}
+	if d.outbox != "" {
+		roots = append(roots, d.outbox)
+	}
+	d.unchanged = judge.Unchanged(s.t, roots...)
 	return d
 }
 
@@ -643,19 +653,14 @@ func (s *site) receipts(d *drop) []string {
 	return answer.Receipts
 }
 
-// holdsNothing fails the test unless the drop has signed no receipt and its
-// outbox, if it has one, is empty: nothing of a transfer was kept.
+// holdsNothing fails the test unless the drop kept nothing: its state directory
+// and outbox are as they were when it was ready, so that a package stored
+// without a receipt fails as well, and it has signed no receipt.
 func (s *site) holdsNothing(label string, d *drop) {
 	s.t.Helper()
+	d.unchanged(label + ": " + d.role)
 	if got := s.receipts(d); len(got) != 0 {
 		s.t.Fatalf("%s: %s has signed %d receipt(s), want none", label, d.role, len(got))
-	}
-	if d.outbox != "" {
-		entries, err := os.ReadDir(d.outbox)
-		s.mustPrepare(err)
-		if len(entries) != 0 {
-			s.t.Fatalf("%s: the outbox of %s holds %d entr(ies), want none", label, d.role, len(entries))
-		}
 	}
 }
 
