@@ -369,6 +369,7 @@ verify: in-image vulndb-fresh
 		go test -race -count=1 -skip '$(ACCEPTANCE_TESTS)' $$acc; \
 	fi
 	python3 -I tools/test_plan.py
+	python3 -I tools/test_roadmap.py
 	python3 -I tools/test_refdecode.py
 	python3 -I tools/test_unit_input.py
 	python3 -I tools/test_quality_input.py
