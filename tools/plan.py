@@ -9,7 +9,8 @@
   plan.py changes TASK BASE_REF     fail if the diff from BASE_REF touches paths TASK may not touch, or
                                     (non-lead) changes more of go.mod than its require lines. Besides its
                                     paths a task may touch docs/requests/TASK.md and its unit spec,
-                                    docs/units/TASK.toml
+                                    docs/units/TASK.toml. A standalone T-008 plan append is checked
+                                    against ROADMAP rather than the proposed task permissions.
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py cloud                     print the L4 ids, which the offline gate does not prove
@@ -291,12 +292,66 @@ def not_regular(path):
     return bool(entry) and entry.split()[0] not in ("100644", "100755")
 
 
-def changes(task_id, base):
-    protected, tasks, _ = load()
-    t = next((x for x in tasks if x["id"] == task_id), None)
-    if not t:
-        print(f"plan: no task {task_id}", file=sys.stderr)
+# Owner review remains mandatory under /tasks/ in CODEOWNERS. This batch
+# grants no standing plan-writing permission to T-008. A later batch needs
+# a new review of its roles, dependencies and writable paths.
+PLAN_PATH = "tasks/tasks.toml"
+ROADMAP = {
+    "T-272": ("lead", ["T-011", "T-041", "T-120", "T-140"], [
+        "internal/crypto/mtls/", "tests/acceptance/netkit/", "tests/acceptance/at14_test.go",
+        "tests/acceptance/control_test.go", "tests/acceptance/gateway_test.go",
+        "tests/acceptance/promotion_test.go", "tests/acceptance/receiver_test.go",
+        "tests/soak/world_test.go", "tests/end-to-end/bench_test.go",
+        "deploy/podman/appliance.py", "deploy/podman/tests/test_appliance.py"]),
+    "T-274": ("lead", ["T-231"], [".paseo/plugins/playbooks/", "docs/PROCESS.md", "Makefile"]),
+    "T-275": ("tests", ["T-202", "T-220", "T-271"], ["tests/gate-selftest/"]),
+    "T-277": ("infra", ["T-120", "T-155", "T-263"], ["deploy/release/"]),
+}
+
+
+def roadmap_changes(task_id, base, files):
+    """Check committed bytes before trusting any task permissions in the checkout."""
+    def reject(reason):
+        print(f"plan: {PLAN_PATH}: {reason}", file=sys.stderr)
         return 1
+
+    if task_id != "T-008" or files != [PLAN_PATH]:
+        return reject("only a standalone T-008 roadmap append is allowed")
+    path = ROOT / PLAN_PATH
+    if path.is_symlink() or not path.is_file():
+        return reject("expected a regular plan file")
+    for ref in (base, "HEAD"):
+        if not history("ls-tree", ref, "--", PLAN_PATH).startswith("100644 blob "):
+            return reject("expected a regular non-executable plan at base and HEAD")
+    before = subprocess.check_output(["git", "show", f"{base}:{PLAN_PATH}"], cwd=ROOT)
+    after = subprocess.check_output(["git", "show", f"HEAD:{PLAN_PATH}"], cwd=ROOT)
+    if not after.startswith(before) or path.read_bytes() != after:
+        return reject("existing bytes and the committed checkout must match")
+    try:
+        old = tomllib.loads(before.decode())
+        new = tomllib.loads(after.decode())
+    except (UnicodeError, tomllib.TOMLDecodeError):
+        return reject("invalid plan encoding or TOML")
+    # A TOML append can still add fields to the last existing task.
+    if not any(t.get("id") == task_id and t.get("role") == "lead" for t in old.get("task", [])):
+        return reject("the base must define T-008 as a lead task")
+    count = len(old["task"])
+    added = new["task"][count:]
+    if dict(new, task=new["task"][:count]) != old:
+        return reject("existing task definitions and protections must stay unchanged")
+    if [t.get("id") for t in added] != list(ROADMAP):
+        return reject("expected exactly T-272, T-274, T-275 and T-277 in order")
+    for t in added:
+        tid = t["id"]
+        if (set(t) != {"id", "title", "role", "depends", "paths", "acceptance", "done"}
+                or (t["role"], t["depends"], t["paths"]) != ROADMAP[tid]
+                or t["acceptance"] != []
+                or any(not isinstance(t[k], str) or not t[k].strip() for k in ("title", "done"))):
+            return reject(f"{tid} does not match the reviewed scope")
+    return check()
+
+
+def changes(task_id, base):
     # --no-renames: a file moved into the task's paths is also a deletion where it was.
     out = subprocess.run(["git", "diff", "--name-only", "--no-renames", f"{base}...HEAD"], cwd=ROOT,
                          capture_output=True, text=True)
@@ -304,6 +359,13 @@ def changes(task_id, base):
         print("plan: " + out.stderr.strip(), file=sys.stderr)
         return 1
     files = [f for f in out.stdout.splitlines() if f]
+    if PLAN_PATH in files:
+        return roadmap_changes(task_id, base, files)
+    protected, tasks, _ = load()
+    t = next((x for x in tasks if x["id"] == task_id), None)
+    if not t:
+        print(f"plan: no task {task_id}", file=sys.stderr)
+        return 1
     bad = []
     spec = UNIT_SPEC.format(task_id)
     for f in files:
