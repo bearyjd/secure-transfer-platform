@@ -370,6 +370,7 @@ verify: in-image vulndb-fresh
 	fi
 	python3 -I tools/test_plan.py
 	python3 -I tools/test_roadmap.py
+	python3 -I tools/test_bundle_scope.py
 	python3 -I tools/test_refdecode.py
 	python3 -I tools/test_unit_input.py
 	python3 -I tools/test_quality_input.py

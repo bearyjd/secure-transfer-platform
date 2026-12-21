@@ -9,8 +9,8 @@
   plan.py changes TASK BASE_REF     fail if the diff from BASE_REF touches paths TASK may not touch, or
                                     (non-lead) changes more of go.mod than its require lines. Besides its
                                     paths a task may touch docs/requests/TASK.md and its unit spec,
-                                    docs/units/TASK.toml. A standalone T-008 plan append is checked
-                                    against ROADMAP rather than the proposed task permissions.
+                                    docs/units/TASK.toml. Standalone T-008 plan changes are limited
+                                    to the roadmap append or the T-272 bundle checker amendment.
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py cloud                     print the L4 ids, which the offline gate does not prove
@@ -18,6 +18,7 @@
 
 No third-party packages. Exit status is non-zero on any problem.
 """
+import json
 import os
 import pathlib
 import re
@@ -309,6 +310,26 @@ ROADMAP = {
 }
 
 
+def bundle_amendment(before, after, old, new):
+    """Only the reviewed T-272 paths line may gain the host bundle checker."""
+    matches = [t for t in old["task"] if t["id"] == "T-272"]
+    if len(matches) != 1:
+        return False
+    task = matches[0]
+    if (task["role"], task["depends"], task["paths"]) != ROADMAP["T-272"]:
+        return False
+    # Require the exact source edit as well as the parsed change. In particular
+    # a matching line in a comment or string cannot authorize another change.
+    def paths_line(paths):
+        return f"paths = {json.dumps(paths)}\n".encode()
+
+    line = paths_line(task["paths"])
+    amended = dict(task, paths=[*task["paths"], "deploy/hosts/certs/bundle.go"])
+    if before.count(line) != 1 or after != before.replace(line, paths_line(amended["paths"])):
+        return False
+    return new == dict(old, task=[amended if t is task else t for t in old["task"]])
+
+
 def roadmap_changes(task_id, base, files):
     """Check committed bytes before trusting any task permissions in the checkout."""
     def reject(reason):
@@ -316,7 +337,7 @@ def roadmap_changes(task_id, base, files):
         return 1
 
     if task_id != "T-008" or files != [PLAN_PATH]:
-        return reject("only a standalone T-008 roadmap append is allowed")
+        return reject("only a standalone T-008 roadmap change is allowed")
     path = ROOT / PLAN_PATH
     if path.is_symlink() or not path.is_file():
         return reject("expected a regular plan file")
@@ -325,16 +346,20 @@ def roadmap_changes(task_id, base, files):
             return reject("expected a regular non-executable plan at base and HEAD")
     before = subprocess.check_output(["git", "show", f"{base}:{PLAN_PATH}"], cwd=ROOT)
     after = subprocess.check_output(["git", "show", f"HEAD:{PLAN_PATH}"], cwd=ROOT)
-    if not after.startswith(before) or path.read_bytes() != after:
-        return reject("existing bytes and the committed checkout must match")
+    if path.read_bytes() != after:
+        return reject("the checkout must match the committed plan")
     try:
         old = tomllib.loads(before.decode())
         new = tomllib.loads(after.decode())
     except (UnicodeError, tomllib.TOMLDecodeError):
         return reject("invalid plan encoding or TOML")
-    # A TOML append can still add fields to the last existing task.
     if not any(t.get("id") == task_id and t.get("role") == "lead" for t in old.get("task", [])):
         return reject("the base must define T-008 as a lead task")
+    if not after.startswith(before):
+        if not bundle_amendment(before, after, old, new):
+            return reject("only the T-272 bundle checker may amend the existing plan")
+        return check()
+    # A TOML append can still add fields to the last existing task.
     count = len(old["task"])
     added = new["task"][count:]
     if dict(new, task=new["task"][:count]) != old:
