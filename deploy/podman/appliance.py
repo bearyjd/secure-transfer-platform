@@ -836,7 +836,9 @@ def certificate_script(drops):
     for side in SIDES:
         address = str(ipaddress.IPv4Address(drops[side]))
         lines.append(leaf(f"drop-{side}", "serverAuth", f"IP:{address},DNS:{DROP_NAMES[side]}"))
-    lines += [leaf(client, "clientAuth") for client in CLIENTS]
+    for client in CLIENTS:
+        side = "high" if client == "promotion" else client.rsplit("-", 1)[1]
+        lines.append(leaf(client, "clientAuth", f"URI:urn:stp:synthetic:drop:{side}"))
     return "\n".join(lines) + "\n"
 
 

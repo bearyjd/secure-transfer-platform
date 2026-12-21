@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,10 +133,19 @@ func (a ca) server(t testing.TB, changes ...func(*x509.Certificate)) identity {
 	return a.issueFor(t, newKey(t), tmpl)
 }
 
-// client is the same for a client's certificate.
+// roleAt supplies the synthetic role URI independently of the production reader.
+func roleAt(drop DropName) func(*x509.Certificate) {
+	return func(c *x509.Certificate) {
+		side := map[DropName]string{HighDropName: "high", LowDropName: "low"}[drop]
+		c.URIs = []*url.URL{{Scheme: "urn", Opaque: "stp:synthetic:drop:" + side}}
+	}
+}
+
+// client issues a role certificate for HIGH-DROP unless a change overrides it.
 func (a ca) client(t testing.TB, changes ...func(*x509.Certificate)) identity {
 	t.Helper()
 	tmpl := template(t, "test client")
+	roleAt(HighDropName)(tmpl)
 	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	for _, change := range changes {
 		change(tmpl)

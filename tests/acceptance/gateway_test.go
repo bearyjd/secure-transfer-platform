@@ -71,7 +71,7 @@ func newGatewayBench(t testing.TB, prog judge.Program, role string) *gatewayBenc
 		b.spool = b.low
 	}
 	b.ca = netkit.NewAuthority(t, "gateway test CA")
-	b.server, b.client = b.ca.Server(t, netkit.Names(b.dropName())), b.ca.Client(t, "gateway")
+	b.server, b.client = b.ca.Server(t, netkit.Names(b.dropName())), b.ca.Client(t, "gateway", netkit.ForDrop(t, b.dropName()))
 	b.drop = b.newDrop(netkit.ServerConfig{})
 	b.startSim()
 	return b

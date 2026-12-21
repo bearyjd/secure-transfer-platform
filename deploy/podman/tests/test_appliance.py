@@ -487,8 +487,11 @@ class ConfigurationTests(unittest.TestCase):
             leaf(f"drop-{side}", "serverAuth", "-addext",
                  f"subjectAltName=IP:{address},DNS:{side}-drop.synthetic.invalid")
             for side, address in (("high", "10.0.0.10"), ("low", "10.0.1.10"))
-        ] + [leaf(client, "clientAuth") for client in
-             ("gateway-high", "gateway-low", "promotion", "management-high", "management-low")]
+        ] + [
+            leaf(client, "clientAuth", "-addext", f"subjectAltName=URI:urn:stp:synthetic:drop:{side}")
+            for client, side in (("gateway-high", "high"), ("gateway-low", "low"), ("promotion", "high"),
+                                 ("management-high", "high"), ("management-low", "low"))
+        ]
         # Every command of the script and every argument of each: nothing more
         # is run, and no certificate is given anything more.
         self.assertEqual([shlex.split(line) for line in lines[3:]], want)

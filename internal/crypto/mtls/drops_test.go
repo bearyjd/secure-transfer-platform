@@ -18,9 +18,10 @@ func (a ca) serverOn(t testing.TB, key *ecdsa.PrivateKey, drop DropName) identit
 }
 
 // clientOn issues a client certificate on a given key.
-func (a ca) clientOn(t testing.TB, key *ecdsa.PrivateKey) identity {
+func (a ca) clientOn(t testing.TB, key *ecdsa.PrivateKey, drop DropName) identity {
 	t.Helper()
 	tmpl := template(t, "test client")
+	roleAt(drop)(tmpl)
 	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	return a.issueFor(t, key, tmpl)
 }
@@ -57,16 +58,16 @@ func TestOneKeyDoesNotServeBothDrops(t *testing.T) {
 	} {
 		t.Run(string(tc.first)+" first", func(t *testing.T) {
 			a, key := newCA(t), newKey(t)
-			mustServe(t, tc.first, a.filesOf(a.serverOn(t, key, tc.first), a.client(t)))
+			mustServe(t, tc.first, a.filesOf(a.serverOn(t, key, tc.first), a.client(t, roleAt(tc.first))))
 
-			mustRefuse(t, tc.second, a.filesOf(a.serverOn(t, key, tc.second), a.client(t)))
+			mustRefuse(t, tc.second, a.filesOf(a.serverOn(t, key, tc.second), a.client(t, roleAt(tc.second))))
 			b := newCA(t)
-			mustRefuse(t, tc.second, b.filesOf(b.serverOn(t, key, tc.second), b.client(t)))
+			mustRefuse(t, tc.second, b.filesOf(b.serverOn(t, key, tc.second), b.client(t, roleAt(tc.second))))
 
 			// The first drop keeps its key, with the same or a new certificate.
-			mustServe(t, tc.first, a.filesOf(a.serverOn(t, key, tc.first), a.client(t)))
+			mustServe(t, tc.first, a.filesOf(a.serverOn(t, key, tc.first), a.client(t, roleAt(tc.first))))
 			// The second drop is served by a key of its own.
-			mustServe(t, tc.second, a.filesOf(a.serverOn(t, newKey(t), tc.second), a.client(t)))
+			mustServe(t, tc.second, a.filesOf(a.serverOn(t, newKey(t), tc.second), a.client(t, roleAt(tc.second))))
 		})
 	}
 }
@@ -81,13 +82,13 @@ func TestAServersKeyIsNoRoleAtTheOtherDrop(t *testing.T) {
 	} {
 		t.Run("served "+string(tc.first)+", then a role", func(t *testing.T) {
 			a, key := newCA(t), newKey(t)
-			mustServe(t, tc.first, a.filesOf(a.serverOn(t, key, tc.first), a.client(t)))
-			mustRefuse(t, tc.second, a.filesOf(a.serverOn(t, newKey(t), tc.second), a.clientOn(t, key)))
+			mustServe(t, tc.first, a.filesOf(a.serverOn(t, key, tc.first), a.client(t, roleAt(tc.first))))
+			mustRefuse(t, tc.second, a.filesOf(a.serverOn(t, newKey(t), tc.second), a.clientOn(t, key, tc.second)))
 		})
 		t.Run("a role at "+string(tc.first)+", then serves", func(t *testing.T) {
 			a, key := newCA(t), newKey(t)
-			mustServe(t, tc.first, a.filesOf(a.serverOn(t, newKey(t), tc.first), a.clientOn(t, key)))
-			mustRefuse(t, tc.second, a.filesOf(a.serverOn(t, key, tc.second), a.client(t)))
+			mustServe(t, tc.first, a.filesOf(a.serverOn(t, newKey(t), tc.first), a.clientOn(t, key, tc.first)))
+			mustRefuse(t, tc.second, a.filesOf(a.serverOn(t, key, tc.second), a.client(t, roleAt(tc.second))))
 		})
 	}
 }
@@ -101,12 +102,12 @@ func TestARefusedServerClaimsNoKey(t *testing.T) {
 
 	// Refused for its role, which has HIGH-DROP's key: the server's key, low,
 	// is not thereby LOW-DROP's.
-	mustRefuse(t, LowDropName, a.filesOf(a.serverOn(t, low, LowDropName), a.clientOn(t, high)))
+	mustRefuse(t, LowDropName, a.filesOf(a.serverOn(t, low, LowDropName), a.clientOn(t, high, LowDropName)))
 	// Refused for its server's key: its role's key is not thereby a role's at
 	// LOW-DROP.
-	mustRefuse(t, LowDropName, a.filesOf(a.serverOn(t, high, LowDropName), a.clientOn(t, role)))
+	mustRefuse(t, LowDropName, a.filesOf(a.serverOn(t, high, LowDropName), a.clientOn(t, role, LowDropName)))
 	// Refused for another reason, no role at all.
-	files := a.filesOf(a.serverOn(t, low, LowDropName), a.client(t))
+	files := a.filesOf(a.serverOn(t, low, LowDropName), a.client(t, roleAt(LowDropName)))
 	files.Roles = nil
 	mustRefuse(t, LowDropName, files)
 
@@ -120,7 +121,7 @@ func TestOneKeyDoesNotServeBothDropsAtOnce(t *testing.T) {
 	drops := []DropName{HighDropName, LowDropName}
 	files := make([]ServerFiles, len(drops))
 	for i, drop := range drops {
-		files[i] = a.filesOf(a.serverOn(t, key, drop), a.client(t))
+		files[i] = a.filesOf(a.serverOn(t, key, drop), a.client(t, roleAt(drop)))
 	}
 	const each = 8
 	var (

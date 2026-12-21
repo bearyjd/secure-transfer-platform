@@ -101,9 +101,9 @@ func newDropBench(t testing.TB, prog judge.Program, w world, ca netkit.Authority
 		b.outbox = b.directory("outbox")
 	}
 	b.server = ca.Server(t, netkit.Names(b.dropName()))
-	b.gateway = ca.Client(t, "gateway")
-	b.management = ca.Client(t, "management")
-	b.promoter = ca.Client(t, "promotion")
+	b.gateway = ca.Client(t, "gateway", netkit.ForDrop(t, b.dropName()))
+	b.management = ca.Client(t, "management", netkit.ForDrop(t, b.dropName()))
+	b.promoter = ca.Client(t, "promotion", netkit.ForDrop(t, netkit.HighDropName))
 	b.gatewayFile = b.file("gateway.pem", b.gateway.PEM)
 	return b
 }
