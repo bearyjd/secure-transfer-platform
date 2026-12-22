@@ -62,9 +62,12 @@ KEEP_NAMES = ("Makefile", "go.mod", "go.sum")
 SKIP_DIRECTORIES = ("testdata", ".git", "__pycache__")
 SKIP_PATHS = ("clapet/build",)
 # Key or certificate material inside a file that would be kept. The bare
-# markers are in the code that parses them; what counts is a marker with data.
+# markers are in the code that parses them; what counts is a marker with data,
+# also after PEM header lines or in the next of several joined string literals.
+GAP = rb"(?:\s|\\[nrt]|[\"'`]\s*(?:\+\s*)?[\"'`])*"
+HEADERS = rb"(?:[A-Za-z][A-Za-z0-9-]{0,40}:[^\n\\\"'`]{0,200}(?:\n|\\[nr])" + GAP + rb"){0,8}"
 MATERIAL = re.compile(
-    rb"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)[A-Z0-9 ]*-----(?:\s|\\[nr])*[A-Za-z0-9+/=]{16}"
+    rb"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)[A-Z0-9 ]*-----" + GAP + HEADERS + rb"[A-Za-z0-9+/=]{16}"
     rb"|AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{20}")
 
 

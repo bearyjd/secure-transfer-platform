@@ -347,6 +347,27 @@ class Refusals(Case):
                 self.put(self.repo / "internal/y/z.go", f"package y\n\nconst z = `{secret}`\n")
                 self.assert_refused(engine, "holds a key or a certificate")
 
+    def test_key_material_with_headers_or_in_joined_literals(self):
+        headers = PEM.replace("KEY-----\n", "KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00FF\n\n", 1)
+        lines = PEM.splitlines()
+        for name, text in {
+            "headers": f"const z = `{headers}`",
+            "headers, escaped": 'const z = "' + headers.replace("\n", "\\n") + '"',
+            "joined in Go": "const z = " + " +\n\t".join(f'"{line}\\n"' for line in lines),
+            "joined in C": "char *z = " + "\n  ".join(f'"{line}\\n"' for line in lines) + ";",
+        }.items():
+            with self.subTest(name):
+                self.assertIsNotNone(build.MATERIAL.search(text.encode()))
+                self.put(self.repo / "internal/y/z.go", f"package y\n\n{text}\n")
+                self.assert_refused("podman", "holds a key or a certificate")
+
+    def test_a_marker_without_data_is_not_key_material(self):
+        marker = PEM.splitlines()[0]
+        for text in (f'const a = "{marker}"\n\nconst aLongEnoughIdentifier = 1',
+                     f'f("{marker}", aLongEnoughIdentifier)', f'"{marker}\\n" + aLongEnoughIdentifier'):
+            with self.subTest(text):
+                self.assertIsNone(build.MATERIAL.search(text.encode()))
+
     def test_missing_inputs(self):
         cases = {
             "cmd/control/main.go": "nothing to build",

@@ -60,7 +60,9 @@ Copies made for one build under `~/.cache/stp-release/<engine>` (or
 
 A key or certificate file is not of a kind that is copied. A file that would be
 copied and has a PEM private key or certificate, or an age secret key, in its
-text stops the build. Other forms of secret in a source file are not noticed.
+text stops the build. A PEM block is also found after header lines, or when its
+whole lines are separate plain string literals, adjacent or joined by `+`. Other
+forms of secret in a source file, such as a split age key, are not noticed.
 
 The shared Containerfile is not changed. The engine reads a copy,
 `generated/<engine>.Containerfile`, that differs in one step: it has no
