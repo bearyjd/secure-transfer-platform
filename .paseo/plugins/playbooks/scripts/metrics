@@ -3,9 +3,9 @@
 escape_fix: write the record of the run that just ended (metrics_lib), with
 attempts, tests seen to pass only sometimes, the mutation score and escapes.
 
-Inputs: task_id, workflow (task, for route_task too, or escape_fix), run_status (completed or
-failed, as the plugin says it), pr_url (empty when the run opened no pull
-request). Outcome recorded. Anything that cannot be read or written fails the
+Inputs: task_id, workflow (task, for route_task too, or escape_fix), run_status
+(completed or failed, as the plugin says it), pr_url (empty when the run opened
+no pull request). Outcome recorded. Anything that cannot be read or written fails the
 step: the plugin shows it on the after-task, and the run's result stands.
 """
 import importlib.util

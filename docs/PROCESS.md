@@ -387,8 +387,8 @@ These playbooks have been loaded and run by the plugin's own loader and runtime
 inside a test process, with a fake daemon and with stand-ins for the agents and
 for slow tools. That test (`tests/harness.test.ts`) is run by hand;
 `make verify` runs the Python tests of the scripts (`tests/test_*.py`) offline
-in the pinned image. **None has been run on a Paseo daemon.** The plugin's format is
-pre-1.0 and may change between minor releases, so validate before the first run
+in the pinned image. **None has been run on a Paseo daemon.** The plugin's
+format is pre-1.0 and may change between minor releases, so validate before the first run
 and after every plugin upgrade, and change the pin in `validate/pin.json` in
 the same change.
 

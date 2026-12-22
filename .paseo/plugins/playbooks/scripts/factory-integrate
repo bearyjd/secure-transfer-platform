@@ -8,9 +8,10 @@ Everything happens in a new clone of origin in a temporary directory, which is
 removed: nothing is pushed and no ref or file of this checkout changes.
 
 A task has a commit to check when its run completed and gave both a pr_url and
-a commit, or the two by the names route_task has for the route without Go. Such a commit must be the head of a branch on origin, and must change
-only what tools/plan.py of origin/main lets its task change, so that what then
-judges the merged tree is origin/main's. The commits are merged onto
+a commit, or the two by the names route_task has for the route without Go. Such
+a commit must be the head of a branch on origin, and must change only what
+tools/plan.py of origin/main lets its task change, so that what then judges the
+merged tree is origin/main's. The commits are merged onto
 origin/main one after another, and on the result make verify and make
 verify-acceptance run, the latter with the ids plan.py requires for each of the
 tasks (both use the network where their own image and module steps do). A task
