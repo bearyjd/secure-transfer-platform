@@ -1,0 +1,42 @@
+diff --git a/internal/printer/selftestprint/parse.go b/internal/printer/selftestprint/parse.go
+new file mode 100644
+index 0000000..6727a84
+--- /dev/null
++++ b/internal/printer/selftestprint/parse.go
+@@ -0,0 +1,16 @@
++package selftestprint
++
++import (
++	"fmt"
++	"strconv"
++	"strings"
++)
++
++// ParseJob reads a job number, written as Header writes it.
++func ParseJob(text string) (int, error) {
++	job, err := strconv.Atoi(strings.TrimSpace(text))
++	if err != nil || job < 0 {
++		return 0, fmt.Errorf("%q is not a job number", text)
++	}
++	return job, nil
++}
+diff --git a/internal/printer/selftestprint/parse_test.go b/internal/printer/selftestprint/parse_test.go
+new file mode 100644
+index 0000000..c6f8a83
+--- /dev/null
++++ b/internal/printer/selftestprint/parse_test.go
+@@ -0,0 +1,14 @@
++package selftestprint
++
++import "testing"
++
++func TestParseJob(t *testing.T) {
++	if got, err := ParseJob(" 000042 "); got != 42 || err != nil {
++		t.Errorf("ParseJob() = %d, %v, want 42", got, err)
++	}
++	for _, text := range []string{"", "-1", "job"} {
++		if got, err := ParseJob(text); got != 0 || err == nil {
++			t.Errorf("ParseJob(%q) = %d, %v, want an error", text, got, err)
++		}
++	}
++}
