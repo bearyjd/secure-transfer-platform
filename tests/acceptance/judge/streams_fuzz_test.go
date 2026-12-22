@@ -57,6 +57,8 @@ func FuzzBoundedBuffer(f *testing.F) {
 func FuzzRaceWatch(f *testing.F) {
 	secret := []byte("a synthetic secret")
 	f.Add([]byte("noise\n"+raceMarker+"\nnoise"), secret, uint8(3))
+	// Cut before the last byte of the report.
+	f.Add([]byte(raceMarker), secret, uint8(len(raceMarker)-2))
 	f.Add([]byte(raceMarker[:len(raceMarker)-1]), secret, uint8(0))
 	f.Add(slices.Concat([]byte(raceMarker[1:]), secret), secret, uint8(4))
 	f.Add(bytes.Repeat([]byte("synthetic"), stderrKept/4), secret, uint8(200))
