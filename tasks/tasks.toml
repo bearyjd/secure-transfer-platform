@@ -726,3 +726,27 @@ depends = ["T-120", "T-155", "T-263"]
 paths = ["deploy/release/"]
 acceptance = []
 done = "Before starting, obtain owner confirmation of local Docker and Podman builds and GHCR naming. Publication requires separate authorization. python3 -I -B deploy/release/build.py --engine docker|podman --version V --dry-run prints the selected engine's build arguments for all nine final service targets in deploy/podman/Containerfile with ghcr.io/bearyjd/secure-transfer-platform/<target>:V tags, without preparing a cache, building or using the network. Compile offline with a curated Go module cache containing only required dependencies. For Docker, generate a build definition under deploy/release/ that mounts a BuildKit named context read-only. For Podman, use a read-only build volume. Keep the shared Containerfile unchanged. Exclude keys and certificates from every context and mount. Fail on missing dependencies. A local build writes release-manifest.json with engine, image, tag and local image ID (config digest) for each target, distinct from a registry manifest digest. Reject latest, invalid tags, failed builds and missing IDs. Offline tests (python3 -I -B -m unittest discover deploy/release/tests) mock both engines and verify both cache paths, exclusion of keys and certificates, successful builds, missing inputs, failure propagation and that neither engine logs in or pushes. deploy/release/README.md documents both engines, GHCR naming, separate publication approval and outstanding rotation and notices. No delivery or assurance claims."
+
+# The tests behind the secrets rule of docs/ACCEPTANCE.md section 2.3 (D-39,
+# provisional). How much of a key is enough to fail waits on the owner; this
+# task does not answer it.
+[[task]]
+id = "T-273"
+title = "Judged tests fail a run whose program output holds a secret"
+role = "tests"
+depends = ["T-040", "T-041", "T-042"]
+paths = ["tests/acceptance/"]
+acceptance = []
+done = "Every run of SOURCE, the gateway, the receiver, promotion or CONTROL made by AT-06 to 11, 13, 14, 16 to 19, 22 and 25 to 30, a killed run and a service included, fails when its standard output or standard error holds the whole of a secret that docs/ACCEPTANCE.md section 2.3 lists, as bytes, in hexadecimal or in base64; the failure names the stream and the kind of secret without repeating it. As section 2.3 allows, a value so short that output which leaks nothing could hold it by chance, such as the empty content of AT-26, need not be searched for. Nothing section 2.3 excludes is searched for, and the tests of sections 3 and 4 search for nothing. How much of a key is enough to fail is open and waits on the owner (D-39): this task adds no measure of a part, does not use the 16-byte samples of tests/acceptance/leak for this search, and no self-test expects either result for output that holds only a part. For each of the five programs a self-test has a leaking fake that the search fails, for every kind of secret that program is given; both streams, the three forms, a killed run and a service each appear. No existing case, assertion, expected code or file-leak rule is changed or removed, and the self-test time budget of section 2.8 holds. If a program on main fails the new search, stop and file a request."
+
+# Images only: binaries and other images stay on the roadmap. The existing
+# pin of each final stage to COPY, USER and ENTRYPOINT stays as it is; one COPY
+# line carries all three files.
+[[task]]
+id = "T-276"
+title = "Ship the licence and third-party notices in the appliance images"
+role = "infra"
+depends = ["T-120", "T-269"]
+paths = ["THIRD-PARTY-NOTICES.md", "deploy/podman/Containerfile", "deploy/podman/Containerfile.containerignore", "deploy/podman/README.md", "deploy/podman/tests/test_notices.py", "CHANGELOG.md", "docs/ROADMAP.md"]
+acceptance = []
+done = "THIRD-PARTY-NOTICES.md names, with version and the licence and notice texts copied from its source, every module go.mod requires, the Go standard library and runtime of the pinned toolchain, and the C library and compiler runtime linked statically into clapet-sim; the pull request says where each text was read. In each of the nine final stages of deploy/podman/Containerfile the one existing COPY line also copies LICENSE and THIRD-PARTY-NOTICES.md to /, so deploy/podman/tests/test_appliance.py passes unchanged; the comment that an image holds its program and nothing else is corrected. A new deploy/podman/tests/test_notices.py fails when a final stage's COPY line lacks either file, when a build stage or the build context does not supply them, or when a go.mod module and version or the toolchain version is not in the notices. After appliance.py build --demo, an export of a container created from each of the nine images holds its program and both files, byte for byte as in the repository; the pull request records that run. The notices claim no legal sufficiency: a person reads them before any image is distributed. The docs/ROADMAP.md item stays for binaries and other images."
