@@ -305,6 +305,36 @@ func TestAddKeyRefusesWhatHoldsNoKey(t *testing.T) {
 	}
 }
 
+// TestAddKeyKnowsAFileAgain: the same file is registered once, and a key of
+// another kind than the tests give a program is refused.
+func TestAddKeyKnowsAFileAgain(t *testing.T) {
+	t.Parallel()
+	private, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := NewSecrets()
+	for range 2 {
+		if err := secrets.AddKey(keyFile(t, private.Bytes())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(secrets.list); n != 2 { // the scalar and the text
+		t.Fatalf("%d values are registered for one key file", n)
+	}
+	other, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.AddKey(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})); err == nil {
+		t.Fatal("an X25519 key was taken")
+	}
+}
+
 // FuzzSecrets: any value that is long enough is found in each form after any
 // text and before any other.
 func FuzzSecrets(f *testing.F) {

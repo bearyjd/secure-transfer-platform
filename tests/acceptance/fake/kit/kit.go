@@ -160,7 +160,7 @@ func SigningKey(path string, a contract.Appliance, purpose string) (records.Sign
 	if err != nil || len(seed) != 32 {
 		return records.SigningKey{}, false
 	}
-	Tell("seed", seed)
+	TellSeed(seed, a, purpose)
 	key := records.KeyFromSeed(seed)
 	own := slices.ContainsFunc(a.Keys, func(k contract.Key) bool {
 		return k.Purpose == purpose && bytes.Equal(k.Public, key.Public)

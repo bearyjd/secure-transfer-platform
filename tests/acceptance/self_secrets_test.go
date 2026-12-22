@@ -66,7 +66,7 @@ func TestSelfSecrets(t *testing.T) {
 			{"tells-package-hex-stdout", atDrop(false, killedWhileArriving), "killed after all but the last byte"},
 			// The package is inside a bundle, wherever its bytes fall.
 			{"tells-package-base64-stderr", atBundles(eligibleBundles), ""},
-			{"tells-package@resigned-raw-stderr", atDrop(true, conflicts), "a restart after the conflicts"},
+			{"tells-package@signed_again-raw-stderr", atDrop(true, conflicts), "a restart after the conflicts"},
 			{"tells-package@UNTRUSTED_KEY-hex-stderr", atDrop(true, manifestsRefused), ""},
 			{"tells-package@BAD_SIGNATURE-raw-stderr", atBundles(packagesRefused), ""},
 			{"tells-package@UNTRUSTED_KEY-base64-stderr", atBundles(packagesRefused), ""},

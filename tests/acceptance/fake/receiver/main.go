@@ -619,9 +619,7 @@ func (r *receiver) verify(data []byte) (m contract.Manifest, refused *outcome, h
 	p, err := contract.VerifyPackage(data, trust)
 	m = p.Manifest
 	code := contract.Code(err)
-	if err != nil {
-		kit.Tell("package@"+code, data)
-	}
+	kit.TellRefusedPackage(data, err, trust)
 	switch {
 	case code == contract.BadSignature && kit.Faulty("no-signature-check"),
 		code == contract.IssuerMismatch && kit.Faulty("no-issuer-check"),
@@ -749,11 +747,7 @@ func (r *receiver) direct(data []byte, seen map[string]string) (outcome, error) 
 		held = "CONFLICT"
 	}
 	if held != "" {
-		// A package ends with its ciphertext.
-		if kept, err := os.ReadFile(keptPackage(r.state, id)); err == nil && held == "CONFLICT" &&
-			bytes.Equal(kept[len(kept)-64:], data[len(data)-64:]) {
-			kit.Tell("package@resigned", data)
-		}
+		kit.TellSignedAgain(keptPackage(r.state, id), data)
 		if kit.Faulty("mismatch-claims-id") {
 			r.book.Claimed[id] = true
 		}
@@ -910,7 +904,7 @@ func (r *receiver) promoted(body []byte, seen map[string]string) (outcome, error
 	b, err := contract.VerifyBundle(data, lowReceipt, promotion, r.appliance.ID, r.appliance.Trusted)
 	m := b.Package.Manifest
 	if err != nil && m.Source == "" {
-		kit.Tell("package@"+contract.Code(err), data)
+		kit.TellRefusedPackage(data, err, r.appliance.Trusted)
 		// A package that fails step P1: what a faulty receiver reads of it all
 		// the same.
 		if lenient, ok := unverified(data); ok {
