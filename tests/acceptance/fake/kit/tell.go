@@ -13,6 +13,9 @@ import (
 //
 //	tells-<what>-<form>-<stream>[-crashing]
 //
+// What may end in "@" and which of them, for a secret that only some runs are
+// given: package@BAD_SIGNATURE is a package refused with that code.
+//
 // The form is raw, hex or base64, the stream stdout or stderr. With -crashing
 // only a run that is given a crash point tells.
 func Tell(what string, secret []byte) {

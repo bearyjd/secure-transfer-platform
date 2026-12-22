@@ -223,6 +223,9 @@ func (p *program) appliance() bool {
 	if kit.Faulty("long-seed") && len(seed) > 32 {
 		seed = seed[:32]
 	}
+	if len(seed) > 32 {
+		kit.Tell("seed@longer", seed[:32])
+	}
 	if len(seed) != 32 {
 		return false
 	}
@@ -231,6 +234,9 @@ func (p *program) appliance() bool {
 	own := slices.ContainsFunc(config.Keys, func(k contract.Key) bool {
 		return k.Purpose == records.ManifestSigning && bytes.Equal(k.Public, p.signer.Public)
 	})
+	if !own {
+		kit.Tell("seed@other", seed)
+	}
 	if kit.Faulty("signs-with-first-key") {
 		return own
 	}
@@ -478,10 +484,23 @@ func takes(name string) bool {
 	return name != "" && !strings.Contains(name, "/") && !hidden && !strings.HasSuffix(name, ".tmp")
 }
 
+// tellRefused has a faulty SOURCE read the file an item it refuses leads to, and
+// tell its content. It passes over a signing key, by its size.
+func tellRefused(code, path string) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 32 {
+		return
+	}
+	if data, err := os.ReadFile(path); err == nil { //nolint:gosec // The fake reads the files it is given.
+		kit.Tell("content@"+code, data)
+	}
+}
+
 // content reads the item.
 func (p *program) content() ([]byte, string) {
 	name := p.flags["--item"]
 	if !takes(name) {
+		tellRefused("BAD_NAME", p.flags["--ingest"]+"/"+name)
 		return nil, "BAD_NAME"
 	}
 	path := p.flags["--ingest"] + "/" + name
@@ -501,6 +520,7 @@ func (p *program) content() ([]byte, string) {
 	case info.Mode()&fs.ModeNamedPipe != 0 && kit.Faulty("reads-pipe"):
 		return nil, "CONTENT_EMPTY"
 	case !info.Mode().IsRegular():
+		tellRefused("NOT_REGULAR", path)
 		return nil, "NOT_REGULAR"
 	case info.Size() == 0 && !kit.Faulty("empty-ok"):
 		return nil, "CONTENT_EMPTY"

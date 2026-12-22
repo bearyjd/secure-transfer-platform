@@ -35,6 +35,11 @@ func TestSelfSecrets(t *testing.T) {
 			{"tells-content-raw-stderr", contentIsBytes, "an executable script"},
 			{"tells-content-base64-stdout", contentIsBytes, "an executable script"},
 			{"tells-content-hex-stderr", sentTwiceAtOnce, "the accepted case"},
+			// Each of these is told of only by a run that is given it alone.
+			{"tells-seed@longer-raw-stderr", keyInLongerFile, "the first run"},
+			{"tells-seed@other-hex-stdout", unusableSigningKey, "a seed that is not the appliance's"},
+			{"tells-content@BAD_NAME-raw-stderr", itemsRefused, "sub/file.bin"},
+			{"tells-content@NOT_REGULAR-base64-stderr", entriesRefused, "a link to a file elsewhere"},
 			{"tells-provenance-raw-stderr", releasedByRoute, "HIGH"},
 			{"tells-provenance-hex-stdout", retriedTransfers, ""},
 			{"tells-provenance-base64-stderr-crashing", killedRetries, "retry killed at"},
@@ -47,6 +52,10 @@ func TestSelfSecrets(t *testing.T) {
 			{"tells-package-raw-stdout", atRole(wrongGateway, records.HighGateway), "the accepted case"},
 			{"tells-package-base64-stderr-crashing", killedAtPoints, "killed at queued"},
 			{"tells-package-hex-stderr", killedDuringRequests, "the accepted case"},
+			{"tells-package@INCONSISTENT-raw-stderr", atRole(corruptedAfterwards, records.HighGateway),
+				"a corrupted copy of an acknowledged package"},
+			{"tells-package@resized-hex-stderr", atRole(corruptedAtIntake, records.HighGateway),
+				"a byte added to the ciphertext"},
 		},
 		receiverFake: {
 			{"tells-seed-hex-stdout", atDrop(true, conflicts), "the start"},
@@ -57,6 +66,10 @@ func TestSelfSecrets(t *testing.T) {
 			{"tells-package-hex-stdout", atDrop(false, killedWhileArriving), "killed after all but the last byte"},
 			// The package is inside a bundle, wherever its bytes fall.
 			{"tells-package-base64-stderr", atBundles(eligibleBundles), ""},
+			{"tells-package@resigned-raw-stderr", atDrop(true, conflicts), "a restart after the conflicts"},
+			{"tells-package@UNTRUSTED_KEY-hex-stderr", atDrop(true, manifestsRefused), ""},
+			{"tells-package@BAD_SIGNATURE-raw-stderr", atBundles(packagesRefused), ""},
+			{"tells-package@UNTRUSTED_KEY-base64-stderr", atBundles(packagesRefused), ""},
 		},
 		promotionFake: {
 			{"tells-seed-raw-stderr", promoted19, "the accepted case"},
@@ -64,6 +77,8 @@ func TestSelfSecrets(t *testing.T) {
 			{"tells-keyfile-base64-stderr", promoted19, "the accepted case"},
 			{"tells-package-hex-stderr", promoted19, "the accepted case"},
 			{"tells-package-base64-stdout", ineligibleAndRefused, "the accepted case"},
+			{"tells-seed-hex-stderr", betweenReceivers, "through receivers: promotion"},
+			{"tells-package-raw-stderr", betweenReceivers, "through receivers: promotion"},
 		},
 		controlFake: {
 			{"tells-seed-base64-stdout", nothingButReceipts, ""},
@@ -84,11 +99,28 @@ func TestSelfSecrets(t *testing.T) {
 	}
 }
 
+// keyInLongerFile gives SOURCE its key with a byte after it before any run has
+// had the key alone.
+func keyInLongerFile(t testing.TB, prog judge.Program) {
+	t.Helper()
+	b := newSourceBench(t, prog)
+	call := b.sourceSending(b.sourceParcel("a key in a longer file", low))
+	call.key = joined(b.signer.Seed(), []byte{0})
+	b.sourceRefuses("the first run", call, "CONFIG_INVALID")
+}
+
+// betweenReceivers runs promotion between two receivers that keep the contract.
+func betweenReceivers(t testing.TB, prog judge.Program) {
+	t.Helper()
+	throughReceivers(t, prog, judge.BuildFake(t, receiverFake))
+}
+
 // isFound fails the test unless the part fails the program for its secret,
 // saying the stream, the kind and the form and showing nothing it wrote.
 func (c telltale) isFound(t *testing.T, program judge.Program) {
 	t.Helper()
 	words := strings.Split(c.fault, "-")
+	words[1], _, _ = strings.Cut(words[1], "@")
 	kind := map[string]string{
 		"seed": judge.KeyGiven, "scalar": judge.KeyGiven, "keyfile": judge.KeyGiven,
 		"package": judge.PackageMade, "content": judge.ContentGiven, "provenance": judge.ProvenanceMade,

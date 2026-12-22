@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
@@ -163,6 +164,36 @@ func TestASecretAcrossWhatIsLetGoOf(t *testing.T) {
 	}
 }
 
+// TestAnIncludedSecretAcrossWhatIsLetGoOf: the same for a secret of an included
+// set, which is longer than any the set itself holds.
+func TestAnIncludedSecretAcrossWhatIsLetGoOf(t *testing.T) {
+	t.Parallel()
+	value := randomBytes(t, 3*searchEvery/2)
+	other, secrets := NewSecrets(), NewSecrets()
+	other.Add(PackageMade, value)
+	secrets.Add(KeyGiven, randomBytes(t, 32))
+	secrets.Include(other)
+	written := len(value) / 2
+	before := bytes.Repeat([]byte("."), 2*len(value)-written)
+	got := overheardIn(t, secrets, append(before, value[:written]...), value[written:])
+	if want := PackageMade + ", as it is"; got != want {
+		t.Fatalf("found %q, want %q", got, want)
+	}
+}
+
+// TestTheShortestSecret: a value of 8 bytes is looked for and one of 7 is not.
+func TestTheShortestSecret(t *testing.T) {
+	t.Parallel()
+	for size, want := range map[int]string{7: "", 8: ContentGiven + ", as it is"} {
+		value := randomBytes(t, size)
+		secrets := NewSecrets()
+		secrets.Add(ContentGiven, value)
+		if got := overheardIn(t, secrets, value); got != want {
+			t.Errorf("a value of %d bytes: found %q, want %q", size, got, want)
+		}
+	}
+}
+
 func TestWhatIsTooShortIsPassedOver(t *testing.T) {
 	t.Parallel()
 	secrets := NewSecrets()
@@ -227,6 +258,29 @@ func TestTheFormsOfAKeyFile(t *testing.T) {
 		}
 		if got := overheardIn(t, secrets, []byte("-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n")); got != "" {
 			t.Errorf("%s: found %q in a file with no key", name, got)
+		}
+	}
+}
+
+// TestAnEd25519KeyFile: the secret value of an Ed25519 key in PEM is its seed.
+func TestAnEd25519KeyFile(t *testing.T) {
+	t.Parallel()
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	secrets := NewSecrets()
+	if err := secrets.AddKey(file); err != nil {
+		t.Fatal(err)
+	}
+	for what, text := range map[string][]byte{"the seed": private.Seed(), "the file": file} {
+		if got := overheardIn(t, secrets, text); !strings.HasPrefix(got, KeyGiven) {
+			t.Errorf("%s: found %q", what, got)
 		}
 	}
 }

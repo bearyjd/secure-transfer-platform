@@ -455,8 +455,8 @@ func (b *sourceBench) sourceArguments(c sourceCall) []string {
 			key = c.signer.Seed()
 		}
 		if len(key) == len(b.signer.Seed()) {
-			// A file of another length holds no key, or the bench's own beside
-			// something else, which is registered.
+			// A file of another length is not searched for: how much of a key
+			// counts is open (D-39).
 			b.givenKey(key)
 		}
 		flags = append(flags, [2]string{"--signing-key", input(c.keyPath, "signing-key", key)},

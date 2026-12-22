@@ -342,6 +342,12 @@ func (g *gateway) check(path, name string) (id, digest, code string, err error) 
 	}
 	p, err := contract.VerifyPackage(content, g.trust)
 	manifest := p.Manifest
+	if err != nil {
+		kit.Tell("package@"+contract.Code(err), content)
+		if m, only := contract.CiphertextMismatch(content, g.trust); only && !ciphertextIs(content, m.CiphertextSize) {
+			kit.Tell("package@resized", content)
+		}
+	}
 	switch got := contract.Code(err); {
 	case got == "":
 	case got == contract.Inconsistent && kit.Faulty("no-integrity"):
@@ -375,6 +381,17 @@ func (g *gateway) check(path, name string) (id, digest, code string, err error) 
 		return "", "", "CONFLICT", nil
 	}
 	return id, digest, "", nil
+}
+
+// ciphertextIs reports whether the ciphertext of a package has this size.
+func ciphertextIs(content []byte, size uint64) bool {
+	v, err := contract.Decode(content, records.ParserCeiling)
+	pkg, ok := v.(*contract.Map)
+	if err != nil || !ok || len(pkg.Values) != 4 {
+		return false
+	}
+	ciphertext, ok := pkg.Values[3].([]byte)
+	return ok && uint64(len(ciphertext)) == size
 }
 
 // over reports whether a file of this size is over the gateway's limit.
