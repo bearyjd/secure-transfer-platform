@@ -28,10 +28,20 @@ VERSION = "1.2.3"
 MANIFEST_DIGEST = "sha256:" + "d" * 64
 
 
+# The one way the shared Containerfile may take the license and the notices.
+NOTICES_LINE = "COPY LICENSE THIRD-PARTY-NOTICES.md /notices/\n"
+
+
 def without_root_files(text):
-    """The Containerfile without the lines that copy only the license and the
-    notices: what it says before and after it ships them is then the same."""
-    return re.sub(r"(?m)^COPY (?:(?:LICENSE|THIRD-PARTY-NOTICES\.md) )+\S+\n", "", text)
+    """The Containerfile without NOTICES_LINE, which is in no stage or once in
+    each of the two build stages. Any other line that copies these files stays."""
+    parts = re.split(r"(?m)^(?=FROM )", text)
+    builds = [part for part in parts if part.startswith("FROM ") and not part.startswith("FROM scratch ")]
+    counts = [len(re.findall("(?m)^" + re.escape(NOTICES_LINE), part)) for part in builds]
+    everywhere = len(re.findall("(?m)^" + re.escape(NOTICES_LINE), text))
+    if everywhere and (counts != [1, 1] or everywhere != 2):
+        raise AssertionError(f"not once in each build stage: {everywhere} lines, {counts} in the build stages")
+    return re.sub("(?m)^" + re.escape(NOTICES_LINE), "", text)
 
 
 def tree(top):
@@ -558,6 +568,37 @@ class Repository(unittest.TestCase):
             changed = build.definition(text, engine)
             step = "RUN " + (build.MOUNT if engine == "docker" else "") + "mkdir /out"
             self.assertEqual(changed, text.replace("RUN go mod verify \\\n    && mkdir /out", step))
+
+    def test_only_the_one_line_in_each_build_stage_is_set_aside(self):
+        bare = without_root_files((REPO / build.CONTAINERFILE).read_text())
+        sources = build.copied_paths(bare)
+        first, second = "COPY go.mod go.sum ./\n", "COPY clapet .\n"
+
+        def with_lines(one, two, rest=""):
+            self.assertEqual((bare.count(first), bare.count(second)), (1, 1))
+            return bare.replace(first, one + first).replace(second, two + second) + rest
+
+        self.assertEqual(build.copied_paths(without_root_files(with_lines(NOTICES_LINE, NOTICES_LINE))), sources)
+        line, final = NOTICES_LINE, "FROM scratch AS extra\n"
+        apart = ["COPY LICENSE /notices/\n", "COPY THIRD-PARTY-NOTICES.md /notices/\n"]
+        refused = {
+            "another destination": with_lines(line.replace("/notices/", "/src/"), line.replace("/notices/", "/src/")),
+            "over other files": with_lines("COPY LICENSE go.mod\n", "COPY THIRD-PARTY-NOTICES.md internal/x.go\n"),
+            "files in different stages": with_lines(*apart),
+            "one build stage only": with_lines(line, ""),
+            "doubled": with_lines(line + line, line + line),
+            "twice in one stage": with_lines(line + line, ""),
+            "a final stage too": with_lines(line, line, final + line),
+            "a final stage instead": with_lines(line, "", final + line),
+            "a final stage from the context": with_lines("", "", final + "COPY LICENSE /\n"),
+        }
+        for name, text in refused.items():
+            with self.subTest(name):
+                try:
+                    found = build.copied_paths(without_root_files(text))
+                except (AssertionError, build.Refused):
+                    continue
+                self.assertNotEqual(found, sources)
 
     def test_every_required_module_has_a_hash(self):
         modules = build.required_modules((REPO / "go.mod").read_text())
