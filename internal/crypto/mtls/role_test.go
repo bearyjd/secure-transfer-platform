@@ -68,6 +68,8 @@ func TestRoleDrop(t *testing.T) {
 			{"extra", []asn1.RawValue{uri(tc.own), uri("urn:other")}, false},
 			{"as a DNS name", []asn1.RawValue{dnsEntry(tc.own)}, false},
 			{"constructed", []asn1.RawValue{constructed}, false},
+			{"constructed, the bare name", []asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 6,
+				IsCompound: true, Bytes: []byte(tc.own)}}, false},
 			{"scheme case", []asn1.RawValue{uri("URN" + tc.own[3:])}, false},
 			{"name case", []asn1.RawValue{uri(strings.ToUpper(tc.own))}, false},
 			{"escaped", []asn1.RawValue{uri(strings.Replace(tc.own, "stp", "%73tp", 1))}, false},
