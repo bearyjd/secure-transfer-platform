@@ -8,9 +8,7 @@ This file claims no legal sufficiency. No person has reviewed it: a person reads
 it before any image is distributed. It covers the images as built for
 linux/amd64, and no other binary or image.
 
-## Go modules
-
-Every module `go.mod` requires, directly or not.
+Every module `go.mod` requires, directly or not, has a section of its own.
 
 ## Go module filippo.io/age v1.4.0
 
@@ -48,7 +46,8 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~~~
 
-One file of this module carries a notice of its own.
+`internal/bech32/bech32.go` carries a notice of its own, under other terms than the
+module's `LICENSE`.
 
 Read from the Go module cache, `filippo.io/age@v1.4.0/internal/bech32/bech32.go`:
 
@@ -73,6 +72,21 @@ Read from the Go module cache, `filippo.io/age@v1.4.0/internal/bech32/bech32.go`
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
+~~~~~~
+
+Other files of this module name a copyright holder in their header and refer
+to the module's license. Among them `plugin/client.go` names Google LLC. It is
+compiled with its package; no function of that file was found in the programs
+built for this record.
+
+Read from the Go module cache, `filippo.io/age@v1.4.0/plugin/client.go`:
+
+~~~~~~text
+// Copyright 2021 Google LLC
+//
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file or at
+// https://developers.google.com/open-source/licenses/bsd
 ~~~~~~
 
 ## Go module filippo.io/hpke v0.4.0
@@ -1168,6 +1182,8 @@ Read from the build image, `/usr/local/go/src/crypto/internal/fips140/nistec/p25
 
 
 ## C library: glibc 2.36-9+deb12u14
+
+Pinned base image of the build stage: `sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f`
 
 Linked statically into `clapet-sim`: `libc.a`, `crt1.o`, `crti.o` and `crtn.o`,
 from the Debian package `libc6-dev` of the pinned build image.
@@ -2538,6 +2554,8 @@ Public License instead of this License.
 ~~~~~~
 
 ## Compiler runtime: GCC 12.2.0-14+deb12u1
+
+Pinned base image of the build stage: `sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f`
 
 Linked statically into `clapet-sim`: `libgcc.a`, `libgcc_eh.a`, `crtbeginT.o`
 and `crtend.o`, from the Debian package `libgcc-12-dev` of the pinned build

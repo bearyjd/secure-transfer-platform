@@ -11,6 +11,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 PODMAN = HERE.parent
 REPO = HERE.parents[2]
 FILES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
+# All that a build stage may say of /notices, in this order. The mode is set
+# there because it would otherwise be that of the checkout.
+NOTICES_STEPS = ["COPY LICENSE THIRD-PARTY-NOTICES.md /notices/",
+                 "RUN chmod 0644 /notices/LICENSE /notices/THIRD-PARTY-NOTICES.md"]
+LINKED = (r"## C library: glibc \S+", r"## Compiler runtime: GCC \S+")
+FENCE = "~~~~~~"
 
 
 def stages(containerfile):
@@ -96,6 +102,80 @@ def version_problems(containerfile, gomod, notices):
     return problems
 
 
+def instructions(containerfile):
+    """Each instruction on one line, with the name of its stage."""
+    stage, pending = "", ""
+    for line in containerfile.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.endswith("\\"):
+            pending += line[:-1]
+            continue
+        words = (pending + line).split()
+        pending = ""
+        if words[0].upper() == "FROM":
+            stage = words[-1]
+        yield stage, " ".join(words)
+
+
+def notices_step_problems(containerfile):
+    """A build stage that a final stage copies from says of /notices what
+    NOTICES_STEPS say and no more. A write that does not name it is not seen."""
+    origins = sorted(set(re.findall(r"^COPY --from=(\S+)", containerfile, re.MULTILINE)))
+    if not origins:
+        return ["no final stage copies from a build stage"]
+    problems = []
+    for origin in origins:
+        said = [text for stage, text in instructions(containerfile) if stage == origin and "notices" in text]
+        if said != NOTICES_STEPS:
+            problems.append(f"{origin}: of /notices it says {said}")
+    return problems
+
+
+def sections(notices):
+    """[heading, level, the texts below it] of every heading outside a text."""
+    found, open_, text = [], [], None
+    for line in notices.splitlines():
+        if text is not None:
+            if line == FENCE:
+                for section in open_:
+                    section[2].append("\n".join(text))
+                text = None
+            else:
+                text.append(line)
+        elif line.startswith(FENCE):
+            text = []
+        elif re.match(r"#+ ", line):
+            level = len(line) - len(line.lstrip("#"))
+            open_ = [section for section in open_ if section[1] < level]
+            found.append([line, level, []])
+            open_.append(found[-1])
+    return found
+
+
+def section_problems(containerfile, notices):
+    """The C library and the compiler runtime have their sections, each made
+    for the base image that clapet-sim is linked in, and no text is empty."""
+    found = sections(notices)
+    problems = [f"a section without a text: {heading}" for heading, _, texts in found
+                if not texts or not all(body.strip() for body in texts)]
+    lines = notices.splitlines()
+    pinned = re.findall(r"^FROM \S+@(sha256:[0-9a-f]{64}) AS build-clapet$", containerfile, re.MULTILINE)
+    if len(pinned) != 1:
+        return [*problems, "the base image of build-clapet is not pinned by digest"]
+    for pattern in LINKED:
+        headings = [at for at, line in enumerate(lines) if re.fullmatch(pattern, line)]
+        if len(headings) != 1:
+            problems.append(f"not one section {pattern}")
+            continue
+        body = lines[headings[0] + 1:]
+        body = body[:next((at for at, line in enumerate(body) if line.startswith(("## ", FENCE))), len(body))]
+        if f"Pinned base image of the build stage: `{pinned[0]}`" not in body:
+            problems.append(f"not made for the base image of build-clapet: {lines[headings[0]]}")
+    return problems
+
+
 def read(path):
     return path.read_text(encoding="utf-8")
 
@@ -117,6 +197,8 @@ class NoticesTests(unittest.TestCase):
         self.assertEqual(final_stage_problems(self.containerfile), [])
         self.assertEqual(context_problems(self.ignore), [])
         self.assertEqual(version_problems(self.containerfile, self.gomod, self.notices), [])
+        self.assertEqual(notices_step_problems(self.containerfile), [])
+        self.assertEqual(section_problems(self.containerfile, self.notices), [])
 
     def test_a_final_stage_without_a_file(self):
         lines = re.findall(r"^COPY --from=.*$", self.containerfile, re.MULTILINE)
@@ -175,6 +257,60 @@ class NoticesTests(unittest.TestCase):
         notices = self.changed(self.notices, f"runtime go{version}\n", "runtime go0.0\n")
         self.assertEqual(version_problems(self.containerfile, self.gomod, notices),
                          [f"not in the notices: go{version}"])
+
+    def test_something_else_in_a_build_stage_at_notices(self):
+        copy, chmod = (step + "\n" for step in NOTICES_STEPS)
+        self.assertEqual(self.containerfile.count(copy + chmod), 2)
+        for stage, position in (("build", 0), ("build-clapet", 1)):
+            for name, new in {
+                "emptied": copy + chmod + "RUN : > /notices/LICENSE\n",
+                "written over": copy + chmod + "COPY clapet/ /notices/\n",
+                "written in a longer step": copy + chmod + "RUN true \\\n    && rm /notices/LICENSE\n",
+                "entered": copy + chmod + "WORKDIR /notices\n",
+                "no mode": copy,
+                "another mode": copy + chmod.replace("0644", "0600"),
+                "the mode first": chmod + copy,
+            }.items():
+                with self.subTest(stage=stage, name=name):
+                    parts = self.containerfile.split(copy + chmod)
+                    steps = [new if at == position else copy + chmod for at in range(2)]
+                    text = parts[0] + steps[0] + parts[1] + steps[1] + parts[2]
+                    (problem,) = notices_step_problems(text)
+                    self.assertTrue(problem.startswith(f"{stage}: of /notices it says"), problem)
+
+    def test_a_base_image_the_notices_were_not_made_for(self):
+        (digest,) = set(re.findall(r"@(sha256:[0-9a-f]{64})", self.containerfile))
+        other = "sha256:" + "0" * 64
+        expected = [f"not made for the base image of build-clapet: {line}"
+                    for pattern in LINKED for line in re.findall(f"(?m)^{pattern}$", self.notices)]
+        self.assertEqual(len(expected), 2)
+        text = self.changed(self.containerfile, digest, other, count=-1)
+        self.assertEqual(section_problems(text, self.notices), expected)
+        self.assertEqual(section_problems(self.containerfile,
+                                          self.changed(self.notices, digest, other, count=-1)), expected)
+
+    def test_a_linked_section_that_is_missing(self):
+        for pattern in LINKED:
+            with self.subTest(pattern=pattern):
+                (heading,) = re.findall(f"(?m)^{pattern}$", self.notices)
+                start = self.notices.index(heading + "\n")
+                following = self.notices.find("\n## Compiler runtime", start + 1)
+                end = following if following > 0 else len(self.notices)
+                for notices in (self.notices[:start] + self.notices[end:],
+                                self.changed(self.notices, heading, "## Something else")):
+                    self.assertIn(f"not one section {pattern}", section_problems(self.containerfile, notices))
+
+    def test_a_section_without_a_text(self):
+        texts = list(re.finditer(rf"(?ms)^{FENCE}text\n(.*?)^{FENCE}$", self.notices))
+        self.assertTrue(texts)
+        for match in texts:
+            with self.subTest(at=match.start()):
+                notices = self.notices[:match.start(1)] + self.notices[match.end(1):]
+                self.assertTrue(section_problems(self.containerfile, notices))
+        for heading, _, _ in sections(self.notices)[1:]:
+            with self.subTest(heading=heading):
+                notices = self.changed(self.notices, heading + "\n", f"{heading}\n\n## Empty\n")
+                self.assertTrue(section_problems(self.containerfile, notices))
 
 
 if __name__ == "__main__":
