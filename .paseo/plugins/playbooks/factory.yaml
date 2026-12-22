@@ -6,11 +6,11 @@
 # (docs/requests/T-231.md). No step merges anything or pushes.
 title: Build every ready task
 description: >-
-  Checks the playbooks and the gate, then runs "Build one task" for each ready
-  task of role implementer, a few at a time, then checks that the commits their
-  pull requests were opened from merge with origin/main and pass together. One
-  wave per run. Ends success only when no ready task is left without a pull
-  request. It never merges into main.
+  Checks the playbooks and the gate, then runs "Build one task by its route" for
+  each ready task of role implementer, a few at a time, then checks that the
+  commits their pull requests were opened from merge with origin/main and pass
+  together. One wave per run. Ends success only when no ready task is left
+  without a pull request. It never merges into main.
 isolation: worktree
 manager: { mode: none }
 outcomes: [success, incomplete]
@@ -41,7 +41,7 @@ steps:
     needs: [plan]
     inputs: { items: "{{ steps.plan.outputs.items }}" }
     fanout:
-      playbook: task
+      playbook: route_task
       items: "{{ inputs.items }}"
       key: "{{ item.id }}"
       inputs: { task_id: "{{ item.id }}" }

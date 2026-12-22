@@ -3,13 +3,14 @@
 tools/plan.py ready --git against a freshly fetched origin/main.
 
 No inputs. Outputs items, a list of {"id": "T-NNN"}: every ready task of role
-implementer. Output left: every other ready task with its role, or "none"; the
-task playbook starts with a unit spec of Go functions and is not started for
-those. Outcomes ready (items is not empty), none_buildable (only left is not)
-and nothing_ready. Gives no judgement, which fails the run, when the fetch
+implementer, with or without a Go package in its paths; route_task, which is
+started for each, takes the route. Output left: every other ready task with its
+role, or "none". The summary also names the ready tasks without a Go package
+(route_lib). Outcomes ready (items is not empty), none_buildable (only left is
+not) and nothing_ready. Gives no judgement, which fails the run, when the fetch
 fails, when a tracked file the harness judged or the plan is read from differs
-from the fresh origin/main, or when a line of the plan's answer is not
-understood.
+from the fresh origin/main, when any implementer's task of the plan claims a
+protected path, or when a line of the plan's answer is not understood.
 """
 import importlib.util
 import os
@@ -25,6 +26,7 @@ sys.pycache_prefix = os.devnull
 _found = importlib.util.spec_from_file_location("units_lib", pathlib.Path(__file__).resolve().parent / "units_lib.py")
 lib = importlib.util.module_from_spec(_found)
 _found.loader.exec_module(lib)
+routes = lib.beside("route_lib")
 
 MAIN = "refs/remotes/origin/main"
 # What the harness judged (the playbooks, the gate and its self-test) and what
@@ -36,7 +38,6 @@ JUDGED = (*(p for p in lib.JUDGE if p not in PRODUCT), "tools", "tasks", "tests/
           "acceptance/matrix.toml")
 # A line of plan.py ready: id, two spaces, role padded with spaces, title.
 LINE = re.compile(r"(T-[0-9]{3})  (lead|tests|implementer|infra) +\S.*")
-BUILDS = "implementer"
 
 
 def step():
@@ -62,17 +63,29 @@ def step():
         if not found or found[1] in seen:
             raise lib.Refused(f"plan.py ready --git printed a line that is not understood: {line[:200]!r}")
         seen.add(found[1])
-        if found[2] == BUILDS:
+        if found[2] == routes.BUILDS:
             items.append({"id": found[1]})
         else:
             left.append(f"{found[1]} ({found[2]})")
+    # Of the same commit as the plan that was just read: nothing in it differs.
+    main = lib.git(root, "rev-parse", "--verify", f"{MAIN}^{{commit}}").decode("ascii").strip()
+    protected, tasks = routes.read_plan(lib, root, main)
+    claims = [f"{t} ({', '.join(paths)})" for t, task in tasks.items() if (paths := routes.claimed(task, protected))]
+    if claims:
+        raise lib.Refused(f"implementer tasks of the plan claim protected paths: {'; '.join(claims)}")
+    if seen - tasks.keys():
+        unknown = ", ".join(sorted(seen - tasks.keys()))
+        raise lib.Refused(f"plan.py ready --git named tasks the plan does not hold: {unknown}")
+    files = routes.files_at(lib, root, main)
+    plain = ", ".join(t for t in sorted(seen) if not routes.has_go(tasks[t]["paths"], files)) or "none"
     listed = ", ".join(left) or "none"
     if items:
         outcome = "ready"
     else:
         outcome = "none_buildable" if left else "nothing_ready"
     said = ", ".join(item["id"] for item in items) or "none"
-    lib.report(outcome, f"to build: {said}; ready and left for a person: {listed}", items=items, left=listed)
+    lib.report(outcome, f"to build: {said}; ready and left for a person: {listed}; "
+               f"without a Go package: {plain}", items=items, left=listed)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,10 @@ kill ratio of changed functions, D-29), both of the commit at HEAD against where
 it left origin/main. D-28 and D-29 are provisional.
 
 Inputs: task_id, spec_commit (the tests author's commit) and, from escape_fix
-only, unit_spec=none: its regression test comes without a unit spec. Each
+only, unit_spec=none: its regression test comes without a unit spec. From
+task_without_go, base_commit (the commit the task started from) in place of
+spec_commit: no unit was specified, so nothing is held against a tests author's
+commit, but a change to a Go file is rejected (lib.off_route). Each
 verdict is recorded for the run's metrics (metrics_lib) with the mutation score;
 a verdict that cannot be recorded is not given. Outcomes passed and
 rejected, with the same word as the output verdict, the reason, and the commit
@@ -43,11 +46,11 @@ def verdict(root, word, reason, judged, score=None):
     lib.report(word, reason, summary_room=300, verdict=word, reason=reason, commit=judged)
 
 
-def untrusted(root, task, spec_commit, judged, unit_spec):
+def untrusted(root, judged, strayed):
     """Why what is at HEAD cannot be passed as judged, or None."""
     if lib.head(root) != judged:
         return "HEAD moved while the checks ran"
-    why = lib.tampered(root, task, spec_commit, JUDGE, unit_spec)
+    why = strayed()
     if why:
         return why
     left = lib.dirty(root)
@@ -57,13 +60,23 @@ def untrusted(root, task, spec_commit, judged, unit_spec):
 def step():
     root = lib.checkout()
     task = lib.env("PLAYBOOK_INPUT_TASK_ID", lib.TASK)
-    spec_commit = lib.env("PLAYBOOK_INPUT_SPEC_COMMIT", lib.COMMIT_ID)
     given = os.environ.get("PLAYBOOK_INPUT_UNIT_SPEC", "")
     if given not in ("", "none"):
         raise lib.Refused(f"PLAYBOOK_INPUT_UNIT_SPEC is not allowed: {given[:80]!r}")
-    unit_spec = given != "none"
+    if "PLAYBOOK_INPUT_BASE_COMMIT" in os.environ:
+        if given or "PLAYBOOK_INPUT_SPEC_COMMIT" in os.environ:
+            raise lib.Refused("PLAYBOOK_INPUT_BASE_COMMIT is not given together with a tests author's commit")
+        base = lib.env("PLAYBOOK_INPUT_BASE_COMMIT", lib.COMMIT_ID)
+
+        def strayed():
+            return lib.off_route(root, base, JUDGE)
+    else:
+        spec_commit = lib.env("PLAYBOOK_INPUT_SPEC_COMMIT", lib.COMMIT_ID)
+
+        def strayed():
+            return lib.tampered(root, task, spec_commit, JUDGE, given != "none")
     judged = lib.head(root)
-    why = untrusted(root, task, spec_commit, judged, unit_spec)
+    why = untrusted(root, judged, strayed)
     if why:
         return verdict(root, "rejected", why, judged)
     mutants = metrics.MutationOutput()
@@ -77,7 +90,7 @@ def step():
                            f"make {target} BASE=origin/main did not pass (status {status}): {said}",
                            judged, mutants.score)
     # The checks ran the change's code, which may have written.
-    why = untrusted(root, task, spec_commit, judged, unit_spec)
+    why = untrusted(root, judged, strayed)
     if why:
         return verdict(root, "rejected", why, judged, mutants.score)
     verdict(root, "passed", f"{' and '.join(TARGETS)} pass at {judged[:12]}", judged, mutants.score)

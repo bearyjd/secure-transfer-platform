@@ -10,7 +10,8 @@ description: >-
   One task from tasks/tasks.toml, from brief to pull request: its tests first,
   then one function at a time, the quality checks, the gate, an adversarial
   review, a person's approval, and the pull request. It builds tasks that have
-  functions to list in a unit spec; any other ends blocked or at a loop limit.
+  functions to list in a unit spec; start "Build one task by its route" for any
+  other.
 isolation: worktree
 manager:
   prompt: >-

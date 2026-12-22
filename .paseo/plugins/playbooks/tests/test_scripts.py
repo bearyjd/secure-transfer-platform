@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 import zlib
 
@@ -147,8 +148,10 @@ class Repo(unittest.TestCase):
         given.update({f"PLAYBOOK_INPUT_{k.upper()}": v for k, v in inputs.items()})
         given.update(env)
         # Run as the plugin runs it: by its path, through its shebang.
+        # The limit only ends a script that hangs: make verify runs these tests on
+        # hosts that are busy with other work.
         return subprocess.run([f".paseo/plugins/playbooks/scripts/{name}"], cwd=self.repo, env=given,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=600)
 
     def reported(self, out):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
@@ -913,6 +916,10 @@ class Quality(Repo):
         self.spec_commit = self.author()
         self.write("internal/a/a.go", "package a // built\n")
         self.built = self.commit()
+        self.stand_in()
+
+    def stand_in(self):
+        """A make that answers as FAKE_PLAN says."""
         bin_ = self.tmp / "path"
         bin_.mkdir()
         (bin_ / "make").write_text(CHECK_MAKE)
@@ -1032,6 +1039,221 @@ class Quality(Repo):
     def test_bad_inputs_give_no_judgement(self):
         self.assert_no_judgement(self.judge(task_id="T-20"), "PLAYBOOK_INPUT_TASK_ID")
         self.assert_no_judgement(self.judge(spec_commit="HEAD"), "PLAYBOOK_INPUT_SPEC_COMMIT")
+        self.assertEqual(self.calls(), [])
+
+
+class TaskRoute(Repo):
+    """task-route: which way route_task builds a task (T-274)."""
+
+    PROTECTED = ["tasks/", "tools/", "scripts/", ".paseo/", "Makefile"]
+
+    def plan(self, paths, role="implementer", files=()):
+        """origin/main holds one task T-020 with these paths, and these files."""
+        self.write("tasks/tasks.toml", f"protected = {json.dumps(self.PROTECTED)}\n"
+                   f'[[task]]\nid = "T-020"\ntitle = "t"\nrole = "{role}"\ndepends = []\n'
+                   f'paths = {json.dumps(list(paths))}\nacceptance = []\ndone = "as this test says"\n')
+        for name in files:
+            self.write(name, "x\n")
+        base = self.commit("plan: changed")
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        return base
+
+    def route(self, task_id="T-020"):
+        return self.script("task-route", step="route", task_id=task_id)
+
+    def taken(self, outcome, paths, **plan):
+        base = self.plan(paths, **plan)
+        got = self.reported(self.route())
+        self.assertEqual((got["outcome"], got["outputs"]), (outcome, {"base": base}), (paths, got))
+        return got["summary"]
+
+    def test_a_task_of_documents_takes_the_route_without_go(self):
+        said = self.taken("without_go", ["docs/guide/", "docs/NOTE.md"], files=["docs/README.md"])
+        self.assertIn("no Go package", said)
+
+    def test_any_go_package_in_the_paths_takes_the_route_of_task(self):
+        for paths, files in ((["internal/a/"], ()), (["docs/", "internal/a/"], ()), (["internal/a/a.go"], ()),
+                             # Not written yet.
+                             (["internal/new/"], ()), (["cmd/new/"], ()), (["internal/new/new.go"], ()),
+                             (["deploy/new/"], ["deploy/hosts/hosts.go"]),
+                             # Go deeper than the folder named, and around the packages.
+                             (["deploy/"], ["deploy/hosts/hosts.go"]), (["internal/"], ()),
+                             (["docs/NOTE.md", "go.mod", "go.sum"], ()), (["vendor/"], ())):
+            with self.subTest(paths=paths):
+                self.taken("go", paths, files=files)
+
+    def test_paths_without_a_go_package_take_the_route_without_go(self):
+        for paths, files in ((["web/control/"], ["web/control/index.html"]), (["web/new/"], ["web/index.html"]),
+                             (["new/"], ()), (["config/a.example.yaml"], ()), (["internal/shared.txt"], ()),
+                             (["cargo/"], ()), (["docs/go.md"], ())):
+            with self.subTest(paths=paths):
+                self.taken("without_go", paths, files=files)
+
+    def test_the_go_tasks_of_this_repositorys_plan_keep_their_route(self):
+        routes = importlib.util.spec_from_file_location("route_lib_under_test", SCRIPTS / "route_lib.py")
+        module = importlib.util.module_from_spec(routes)
+        routes.loader.exec_module(module)
+        plan = {t["id"]: t for t in tomllib.loads((ROOT / "tasks/tasks.toml").read_text())["task"]}
+        # As before their packages were written, too.
+        for files in ([], ["README.md", "docs/NOTE.md"]):
+            for task_id in ("T-010", "T-011", "T-020", "T-030", "T-050", "T-060", "T-070", "T-080", "T-090",
+                            "T-100", "T-110", "T-152", "T-153", "T-154"):
+                self.assertTrue(module.has_go(plan[task_id]["paths"], files), task_id)
+
+    def test_a_lead_task_of_the_makefile_has_no_go_and_is_left_for_a_person(self):
+        said = self.taken("left", ["Makefile"], role="lead")
+        self.assertIn("no Go package in its paths and role lead", said)
+
+    def test_no_task_of_another_role_is_built(self):
+        for role in ("lead", "tests", "infra", "human"):
+            for paths in (["docs/"], ["internal/a/"]):
+                with self.subTest(role=role, paths=paths):
+                    self.taken("left", paths, role=role)
+
+    def test_an_implementer_that_claims_a_protected_path_is_refused(self):
+        for path in ("Makefile", "tools/x/", ".paseo/plugins/playbooks/", "scripts/gate.sh"):
+            with self.subTest(path=path):
+                self.plan(["docs/", path])
+                self.assert_no_judgement(self.route(), f"claims protected paths: {path}")
+
+    def test_the_plan_is_read_from_where_the_branch_left_main(self):
+        base = self.plan(["internal/a/"])
+        self.write("tasks/tasks.toml", (self.repo / "tasks/tasks.toml").read_text().replace("internal/a/", "docs/"))
+        self.assertEqual(self.reported(self.route())["outcome"], "go")
+        self.commit()
+        got = self.reported(self.route())
+        self.assertEqual((got["outcome"], got["outputs"]["base"]), ("go", base))
+
+    def test_what_cannot_be_read_gives_no_judgement(self):
+        self.assert_no_judgement(self.route("T-20"), "PLAYBOOK_INPUT_TASK_ID")
+        self.assert_no_judgement(self.route("T-021"), "holds no task T-021")
+        self.plan([])
+        self.assert_no_judgement(self.route(), "without paths")
+        self.write("tasks/tasks.toml", "[[task")
+        self.git("update-ref", "refs/remotes/origin/main", self.commit("plan: broken"))
+        self.assert_no_judgement(self.route(), "tasks/tasks.toml cannot be read")
+
+    def block(self, name, step):
+        """The text of one step of a playbook."""
+        text = (PLAYBOOKS / f"{name}.yaml").read_text()
+        found = re.findall(rf"(?ms)^  - id: {step}\n(.*?)(?=^  - id: |^\S|\Z)", text)
+        self.assertEqual(len(found), 1, f"{name}.{step}")
+        return found[0]
+
+    def test_each_route_leads_to_its_playbook(self):
+        for step, needs, outcome, playbook in (("task", "route", "go", "task"),
+                                               ("plain", "task", "without_go", "task_without_go")):
+            text = self.block("route_task", step)
+            self.assertIn(f"    needs: [{needs}]\n", text)
+            self.assertIn(f"    when: {{ steps.route.outcome: {outcome} }}\n", text)
+            self.assertIn(f"    playbook: {{ name: {playbook} }}\n", text)
+        self.assertIn("      left: { end: blocked }\n", self.block("route_task", "route"))
+
+    def test_the_route_without_go_is_one_implementation_step_and_then_every_check(self):
+        text = (PLAYBOOKS / "task_without_go.yaml").read_text()
+        order = ["sent_back", "build", "quality", "quality_verdict", "gate", "gate_verdict", "review",
+                 "review_verdict", "approve", "deliver"]
+        self.assertEqual(re.findall(r"(?m)^  - id: (\S+)$", text), order)
+        # Each waits for the one before it.
+        self.assertEqual(re.findall(r"(?m)^    needs: \[(\S+)\]$", text), order[:-1])
+        self.assertEqual(re.findall(r"(?m)^      name: (\S+)$", text), ["implementer"])
+        self.assertEqual(re.findall(r"(?m)^    playbook: \{ name: (\S+) \}$", text), ["gate", "review", "deliver"])
+        self.assertNotRegex(text, r"(?m)^\s*(agent|provider|model|tier|when):")
+        # From the verdict on the quality checks on, it is what task does.
+        for step in order[3:]:
+            self.assertEqual(self.block("task_without_go", step).rstrip(), self.block("task", step).rstrip(), step)
+
+
+class QualityWithoutGo(Quality):
+    """The quality step on the route without Go: handed the commit the task
+    started from, and no tests author's commit. What it does with make is
+    inherited from Quality."""
+
+    def setUp(self):
+        Repo.setUp(self)
+        self.git("checkout", "-q", "main")
+        self.write("docs/NOTE.md", "a note\n")
+        self.write("web/testdata/page.html", "a page\n")
+        self.base = self.commit("docs: a note")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("checkout", "-q", "-B", "task")
+        self.write("docs/NOTE.md", "a better note\n")
+        self.built = self.commit()
+        self.stand_in()
+
+    def judge(self, plan=None, env=(), **inputs):
+        given = {"task_id": "T-020", "base_commit": self.base, **inputs}
+        return self.script("quality", step="plain.quality",
+                           env={"FAKE_PLAN": json.dumps(plan or {}), **dict(env)}, **given)
+
+    def changed(self, name, why, text="changed\n"):
+        with self.subTest(name=name):
+            self.git("reset", "-q", "--hard", self.built)
+            self.write(name, text)
+            self.commit()
+            self.rejected(why)
+
+    def test_a_change_to_the_tests_writers_files_is_rejected(self):
+        # There is no tests writer here: what was there before the task counts.
+        for name in ("web/testdata/page.html",):
+            self.changed(name, f"changed since the task started, and not this task's to change: {name}")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_change_to_what_judges_is_rejected(self):
+        for name in ("Makefile", "scripts/unit-input.py", ".paseo/plugins/playbooks/scripts/quality.orig",
+                     "deploy/dev/x", "go.work", "tools/quality/notes.txt", "tools/mutation/notes.txt"):
+            self.changed(name, "changed since the task started")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_change_to_what_go_builds_with_is_rejected(self):
+        for name in ("go.mod", "go.sum", "vendor/modules.txt"):
+            self.changed(name, f"changed since the task started, and not this task's to change: {name}")
+        self.assertEqual(self.calls(), [])
+
+    def test_any_change_to_a_go_file_is_rejected(self):
+        for name in ("internal/a/a.go", "internal/a/old_test.go", "docs/tool/main.go", "docs/tool/main_test.go"):
+            self.changed(name, f"the change touches Go files: {name}")
+        self.git("reset", "-q", "--hard", self.built)
+        (self.repo / "internal/a/a.go").unlink()
+        self.commit()
+        self.rejected("the change touches Go files: internal/a/a.go")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_weakened_test_from_before_the_tests_writer_is_rejected(self):
+        self.changed("internal/a/old_test.go", "the change touches Go files: internal/a/old_test.go")
+
+    def test_new_tests_of_the_implementer_do_not_stop_it(self):
+        self.write("web/control/test_page.py", "import unittest\n")
+        self.commit()
+        self.assertEqual(self.reported(self.judge())["outcome"], "passed")
+
+    def test_a_check_that_changes_the_checkout_is_rejected(self):
+        for plan, why in (({"write": "docs/NOTE.md"}, "uncommitted changes"),
+                          ({"write": "go.mod"}, "uncommitted changes to files that judge the change"),
+                          ({"commit": True}, "HEAD moved")):
+            with self.subTest(plan=plan):
+                self.git("reset", "-q", "--hard", self.built)
+                self.git("clean", "-q", "-f")
+                self.rejected(why, {"verify-mutation": plan})
+
+    def test_an_edit_git_status_does_not_see_is_rejected(self):
+        self.hide_edit("scripts/unit-input.py", "import", "impart")
+        self.rejected("though git reports no change: scripts/unit-input.py")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_commit_that_is_not_behind_head_is_rejected(self):
+        other = self.git("commit-tree", "-m", "other", f"{self.base}^{{tree}}").strip()
+        got = self.reported(self.judge(base_commit=other))
+        self.assertEqual(got["outcome"], "rejected")
+        self.assertIn("is not in the history of HEAD", got["outputs"]["reason"])
+
+    def test_bad_inputs_give_no_judgement(self):
+        self.assert_no_judgement(self.judge(task_id="T-20"), "PLAYBOOK_INPUT_TASK_ID")
+        self.assert_no_judgement(self.judge(base_commit="HEAD"), "PLAYBOOK_INPUT_BASE_COMMIT")
+        self.assert_no_judgement(self.judge(base_commit=""), "PLAYBOOK_INPUT_BASE_COMMIT")
+        # Never both ways at once: neither would say what the change is held to.
+        self.assert_no_judgement(self.judge(spec_commit=self.base), "together with a tests author's commit")
+        self.assert_no_judgement(self.judge(unit_spec="none"), "together with a tests author's commit")
         self.assertEqual(self.calls(), [])
 
 

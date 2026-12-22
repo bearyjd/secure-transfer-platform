@@ -17,6 +17,7 @@ import json
 import os
 import pathlib
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -187,6 +188,32 @@ class Plan(Repo):
         said = self.report(self.plan())
         self.assertEqual(said["outputs"]["items"], [{"id": "T-021"}, {"id": "T-030"}])
 
+    def test_builds_an_implementer_task_of_documents_and_says_it_has_no_go(self):
+        self.plan_of(task("T-020"), task("T-025", paths=["docs/guide/", "docs/NOTE.md"]))
+        said = self.report(self.plan())
+        self.assertEqual(said["outcome"], "ready")
+        self.assertEqual(said["outputs"], {"items": [{"id": "T-020"}, {"id": "T-025"}], "left": "none"})
+        self.assertTrue(said["summary"].endswith("; without a Go package: T-025"), said["summary"])
+
+    def test_leaves_a_lead_task_of_the_makefile_for_a_person_and_says_it_has_no_go(self):
+        self.plan_of(task("T-020"), task("T-026", "lead", paths=["Makefile"]))
+        said = self.report(self.plan())
+        self.assertEqual(said["outputs"], {"items": [{"id": "T-020"}], "left": "T-026 (lead)"})
+        self.assertTrue(said["summary"].endswith("; without a Go package: T-026"), said["summary"])
+
+    def test_refuses_a_plan_in_which_an_implementer_claims_a_protected_path(self):
+        # Ready or not: such a plan is not one tools/plan.py check accepts.
+        for paths, depends in ((["Makefile"], []), (["docs/NOTE.md", "Makefile"], []), (["tools/x/"], []),
+                               ([".paseo/plugins/"], []), (["Makefile"], ["T-020"])):
+            with self.subTest(paths=paths, depends=depends):
+                self.setUp()
+                self.plan_of(task("T-020"), task("T-025", depends=depends, paths=paths))
+                self.refused(self.plan(), f"claim protected paths: T-025 ({paths[-1]})")
+
+    def test_the_wave_starts_the_playbook_that_takes_the_route(self):
+        text = (PLAYBOOKS / "factory.yaml").read_text()
+        self.assertEqual(re.findall(r"(?m)^      playbook: (\S+)$", text), ["route_task"])
+
     def test_says_when_only_tasks_it_does_not_build_are_ready(self):
         self.plan_of(task("T-022", "lead", paths=["docs/"]), task("T-023", "infra", paths=["deploy/"]),
                      task("T-024", "tests", paths=["tests/"]))
@@ -343,6 +370,26 @@ class Integrate(Repo):
                 self.judged(self.integrate([good, other]), "incomplete", f"T-021: ", why)
                 self.assertEqual(self.made(), [["verify"], ["verify-acceptance", "IDS=AT-01"]])
                 self.assertNotIn("internal/t021/code.go", self.calls()[0]["tracked"])
+
+    def without_go(self, task_id, commit):
+        """The result of a run that took the route without Go."""
+        return self.entry(task_id, url=False, output_without_go_commit=commit,
+                          output_without_go_pr_url=f"https://example.invalid/pr/{task_id}")
+
+    def test_takes_the_commit_of_either_route(self):
+        results = [self.entry("T-020", self.pull_request("T-020")),
+                   self.without_go("T-021", self.pull_request("T-021"))]
+        self.judged(self.integrate(results), "integrated", "https://example.invalid/pr/T-021")
+        self.assertLessEqual({"internal/t020/code.go", "internal/t021/code.go"}, set(self.calls()[0]["tracked"]))
+
+    def test_takes_no_commit_from_a_run_that_does_not_say_which_one_is_its_pull_requests(self):
+        commit = self.pull_request("T-021")
+        both = {**self.entry("T-021", commit), **self.without_go("T-021", commit)}
+        crossed = self.entry("T-021", commit, url=False, output_without_go_pr_url="https://example.invalid/pr/1")
+        for entry, why in ((both, "on both routes"), (crossed, "gave no commit")):
+            with self.subTest(why=why):
+                self.judged(self.integrate([entry]), "incomplete", "T-021: ", why)
+        self.assertEqual(self.calls(), [])
 
     def test_checks_nothing_and_says_so_when_there_is_no_pull_request(self):
         results = [self.entry(t, url=False) for t in ("T-020", "T-021")]

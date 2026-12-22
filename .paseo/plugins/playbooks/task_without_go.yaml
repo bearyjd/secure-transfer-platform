@@ -1,0 +1,151 @@
+# T-274: a task whose paths have no Go package, as one block of route_task. It has
+# no unit spec, no tests writer and no unit loop: one step implements it, and
+# runs again with the feedback when something below sends the task back. From
+# quality_verdict on, the steps, routes and limits are those of task.
+title: Build one task without a Go package
+description: >-
+  One implementation step, then the quality checks that need no unit spec, the
+  gate, an adversarial review, a person's approval, and the pull request. Any
+  change to a Go file is rejected.
+hidden: true
+outcomes: [success, blocked]
+
+inputs:
+  task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+  base_commit: { type: string, required: true, description: "Full id of the commit the task started from, as the route step reports it" }
+
+outputs:
+  pr_url: { type: string, value: "{{ steps.deliver.outputs.pr_url }}" }
+  commit: { type: string, value: "{{ steps.gate.outputs.commit }}" }
+
+steps:
+  # Every goto from below leads here. It hands build the feedback and records each
+  # pass and each one sent back.
+  - id: sent_back
+    script: { run: sent-back }
+    outputs:
+      feedback: { type: string }
+    outcomes: [no_verdict, first, again]
+    on:
+      no_verdict: fail
+      first: complete
+      again: complete
+    timeout: 5m
+
+  - id: build
+    needs: [sent_back]
+    role:
+      name: implementer
+      prompt: >-
+        Your task is {{ inputs.task_id }}. Read AGENTS.md, then get the brief
+        with `python3 tools/plan.py prompt {{ inputs.task_id }}`, and implement
+        all of it within the paths it lists. The plan gives this task no Go
+        package: add, change and delete no .go file, and change no testdata file
+        that is there at commit {{ inputs.base_commit }}, nothing under .paseo/,
+        scripts/, tools/ or deploy/dev/, nor the Makefile, go.work, go.mod,
+        go.sum or vendor/. Check with
+        `scripts/gate.sh {{ inputs.task_id }} origin/main`. Commit everything;
+        every commit message must start with "{{ inputs.task_id }}: ". After
+        five failed gate runs, or when finishing would need a Go file or break a
+        rule of AGENTS.md, write docs/requests/{{ inputs.task_id }}.md, commit
+        it and report blocked. This is attempt {{ attempt }}, loop {{ loop }}:
+        if you were sent back, fix what the feedback names; on the first pass it
+        is "none". Feedback: {{ inputs.feedback }}
+        (end of the feedback).
+    inputs:
+      task_id: ~
+      base_commit: ~
+      feedback: "{{ steps.sent_back.outputs.feedback }}"
+    outcomes: [success, blocked]
+    on:
+      blocked: { end: blocked }
+    timeout: 2h
+
+  # The script of the quality block, handed the commit the task started from in
+  # place of a tests author's commit.
+  - id: quality
+    needs: [build]
+    script: { run: quality }
+    inputs: [task_id, base_commit]
+    outputs:
+      verdict: { type: enum, values: [passed, rejected] }
+      reason: { type: string }
+      commit: { type: string }
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: complete
+    timeout: 3h
+
+  - id: quality_verdict
+    needs: [quality]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.quality.outputs.verdict }}"
+      reason: "{{ steps.quality.outputs.reason }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: sent_back, max_loops: 4 }
+    timeout: 5m
+
+  # The gate decides, not an agent.
+  - id: gate
+    needs: [quality_verdict]
+    playbook: { name: gate }
+    inputs:
+      task_id: ~
+      checked_commit: "{{ steps.quality.outputs.commit }}"
+
+  # max_loops 4: the fifth rejection by the gate asks a person.
+  - id: gate_verdict
+    needs: [gate]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.gate.outputs.verdict }}"
+      reason: "{{ steps.gate.outputs.reason }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: sent_back, max_loops: 4 }
+    timeout: 5m
+
+  - id: review
+    needs: [gate_verdict]
+    playbook: { name: review }
+    inputs:
+      task_id: ~
+      commit: "{{ steps.gate.outputs.commit }}"
+
+  - id: review_verdict
+    needs: [review]
+    script: { run: route }
+    inputs:
+      verdict: "{{ steps.review.outputs.verdict }}"
+      reason: "{{ steps.review.outputs.findings }}"
+    outcomes: [no_verdict, passed, rejected]
+    on:
+      no_verdict: fail
+      passed: complete
+      rejected: { goto: sent_back, max_loops: 3 }
+    timeout: 5m
+
+  - id: approve
+    needs: [review_verdict]
+    gate:
+      question: "Task {{ playbook.inputs.task_id }} passed the quality checks, the gate and the review at commit {{ steps.gate.outputs.commit }}. Approve to open the pull request, or reject with a comment to send it back."
+      choices:
+        approved: { label: Approve }
+        rejected: { label: Reject, comment: required, color: danger }
+    on:
+      rejected: { goto: sent_back }
+
+  - id: deliver
+    needs: [approve]
+    playbook: { name: deliver }
+    inputs:
+      task_id: ~
+      commit: "{{ steps.gate.outputs.commit }}"
