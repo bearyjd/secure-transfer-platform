@@ -226,6 +226,7 @@ func (p *program) appliance() bool {
 	if len(seed) != 32 {
 		return false
 	}
+	kit.Tell("seed", seed)
 	p.signer = records.KeyFromSeed(seed)
 	own := slices.ContainsFunc(config.Keys, func(k contract.Key) bool {
 		return k.Purpose == records.ManifestSigning && bytes.Equal(k.Public, p.signer.Public)
@@ -328,6 +329,7 @@ func (p *program) verified() (contract.Authorization, []byte, string) {
 		}
 	}
 	a, err := contract.VerifyAuthorization(data, trust)
+	kit.Tell("provenance", []byte(a.Provenance.Who))
 	if err != nil {
 		code := contract.Code(err)
 		if code == "BAD_SIGNATURE" && kit.Faulty("bad-signature-as-malformed") {
@@ -509,6 +511,7 @@ func (p *program) content() ([]byte, string) {
 	if err != nil {
 		return nil, "FAULT"
 	}
+	kit.Tell("content", data)
 	return data, ""
 }
 

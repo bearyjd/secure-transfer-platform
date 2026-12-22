@@ -92,7 +92,7 @@ func cached(t testing.TB, pkg string, flags ...string) Program {
 		t.Fatalf("build %s: %v", pkg, b.err)
 		return Program{}
 	}
-	return Program{Path: b.path}
+	return Program{Path: b.path, Secrets: NewSecrets()}
 }
 
 // goBuild builds one package into a new file. The context's values are kept

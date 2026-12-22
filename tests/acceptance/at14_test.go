@@ -53,6 +53,7 @@ func conflicts(b *dropBench) {
 	// The same ciphertext under another signed manifest is other bytes too.
 	third := signedPack(b.sourceKey, b.name()+" the first under its id", b.route, 300,
 		func(m *records.Manifest) { m.ProcessedAt++ })
+	b.register(&third)
 	b.quarantines(n+": the first's ciphertext under another manifest", third, "CONFLICT")
 	b.restart(n + ": a restart after the conflicts")
 	b.quarantines(n+": the second after a restart", second, "CONFLICT")
@@ -117,6 +118,7 @@ func manifestsRefused(b *dropBench) {
 	}
 	for _, c := range cases {
 		label := n + ": " + c.label
+		b.register(&c.p)
 		b.refusesBody(label, c.p.bytes, 422, c.code)
 		b.refusesBody(label+", again", c.p.bytes, 422, c.code)
 		b.goodUnder(label, c.p, 300)

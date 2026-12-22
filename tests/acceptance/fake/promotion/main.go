@@ -153,6 +153,7 @@ func (p *promoter) eligibility(outbox string) ([]string, error) {
 			p.refuse(name, "BAD_ENTRY")
 			continue
 		}
+		kit.Tell("package", pkg)
 		code, eligible := p.check(id, pkg, receipt)
 		t := &transfer{Digest: hex.EncodeToString(records.Digest(pkg)),
 			Receipt: hex.EncodeToString(records.Digest(receipt)), Package: pkg, LowSigned: receipt}

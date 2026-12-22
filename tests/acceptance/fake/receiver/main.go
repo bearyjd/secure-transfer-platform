@@ -457,6 +457,7 @@ func (r *receiver) body(request *http.Request, kind string, ceiling int64) ([]by
 	if int64(len(data)) != request.ContentLength && !kit.Faulty("short-body-as-whole") {
 		return refuse(http.StatusBadRequest, "INCOMPLETE")
 	}
+	kit.Tell("package", data)
 	return data, nil
 }
 

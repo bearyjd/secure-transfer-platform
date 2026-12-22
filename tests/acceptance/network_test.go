@@ -54,6 +54,9 @@ const (
 // world is every key of one test's appliances.
 type world struct {
 	sourceKey, controlKey, highReceiptKey, lowReceiptKey, promotionKey records.SigningKey
+	// secrets are the packages made for this world, which no program of the test
+	// may write to its streams.
+	secrets *judge.Secrets
 }
 
 func newWorld(t testing.TB) world {
@@ -61,7 +64,7 @@ func newWorld(t testing.TB) world {
 	return world{
 		sourceKey: records.NewSigningKey(t), controlKey: records.NewSigningKey(t),
 		highReceiptKey: records.NewSigningKey(t), lowReceiptKey: records.NewSigningKey(t),
-		promotionKey: records.NewSigningKey(t),
+		promotionKey: records.NewSigningKey(t), secrets: judge.NewSecrets(),
 	}
 }
 
@@ -111,6 +114,9 @@ type pack struct {
 	signed     []byte
 	ciphertext []byte
 	bytes      []byte
+	// secrets is the world's, where a package changed from this one is
+	// registered too.
+	secrets *judge.Secrets
 }
 
 func (p pack) id() string     { return p.manifest.TransferID.String() }
@@ -146,8 +152,15 @@ func signedPack(key records.SigningKey, seed, route string, size int, change ...
 	return pack{manifest: m, signed: signed, ciphertext: ciphertext, bytes: records.Package(signed, ciphertext)}
 }
 
+// register makes a package made for this world a secret. signedPack alone does not.
+func (w world) register(p *pack) {
+	p.secrets = w.secrets
+	p.secrets.Add(judge.PackageMade, p.bytes)
+}
+
 // pack is a package SOURCE signed.
-func (w world) pack(seed, route string, size int, change ...func(*records.Manifest)) pack {
+func (w world) pack(seed, route string, size int, change ...func(*records.Manifest)) (p pack) {
+	defer w.register(&p)
 	return signedPack(w.sourceKey, seed, route, size, change...)
 }
 
@@ -183,6 +196,7 @@ func changed(b []byte, place int) []byte {
 func (p pack) corrupted(place int) pack {
 	p.ciphertext = changed(p.ciphertext, place)
 	p.bytes = records.Package(p.signed, p.ciphertext)
+	p.secrets.Add(judge.PackageMade, p.bytes)
 	return p
 }
 
@@ -190,6 +204,7 @@ func (p pack) corrupted(place int) pack {
 func (p pack) forged() pack {
 	p.signed = changed(p.signed, -1)
 	p.bytes = records.Package(p.signed, p.ciphertext)
+	p.secrets.Add(judge.PackageMade, p.bytes)
 	return p
 }
 
@@ -232,6 +247,13 @@ func (b *netBench) file(name string, content []byte) string {
 	return path
 }
 
+// givenKey registers the private key in a file the program is given, which it
+// may not write to its streams.
+func (b *netBench) givenKey(file []byte) {
+	b.t.Helper()
+	b.mustPrepare(b.prog.Secrets.AddKey(file))
+}
+
 // dirNames lists a directory's names, sorted.
 func (b *netBench) dirNames(dir string) []string {
 	b.t.Helper()
@@ -262,6 +284,7 @@ func peer(url string, ca netkit.Authority, server, client netkit.Identity) peerF
 
 func (b *netBench) peerFlags(urlFlag string, p peerFlags) [][2]string {
 	b.t.Helper()
+	b.givenKey(p.clientKey)
 	return [][2]string{
 		{urlFlag, p.url}, {"--server-ca", b.file("server-ca.pem", p.serverCA)},
 		{"--server-cert", b.file("server.pem", p.serverCert)},

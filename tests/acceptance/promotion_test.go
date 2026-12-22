@@ -57,6 +57,8 @@ func newPromotionBench(t testing.TB, prog judge.Program) *promotionBench {
 	b := &promotionBench{netBench: newNetBench(t, prog), world: newWorld(t), now: testTime,
 		records: map[string][]byte{}}
 	b.appliance = b.file("appliance", b.world.appliance(records.LowDrop, promotionLimit).Bytes())
+	b.prog.Secrets.Include(b.secrets)
+	b.givenKey(b.promotionKey.Seed())
 	b.signingKey = b.file("promotion.key", b.promotionKey.Seed())
 	b.outbox, b.state = b.directory("outbox"), b.directory("state")
 	b.ca = netkit.NewAuthority(t, "promotion test CA")

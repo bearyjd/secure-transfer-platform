@@ -335,6 +335,7 @@ func (g *gateway) check(path, name string) (id, digest, code string, err error) 
 	if err != nil {
 		return "", "", "", err
 	}
+	kit.Tell("package", content)
 	digest = hex.EncodeToString(records.Digest(content))
 	if kit.Faulty("conflict-first") && g.known(id) != nil && g.known(id).Digest != digest {
 		return "", "", "CONFLICT", nil

@@ -49,6 +49,10 @@ func corruptedAtIntake(t testing.TB, prog judge.Program, role string) {
 	} {
 		label := role + ": " + c.label
 		p := b.own(c.label)
+		if c.code != "MALFORMED" {
+			// It is a package all the same.
+			b.secrets.Add(judge.PackageMade, c.corrupt(p))
+		}
 		b.quarantines(label, p.name(), c.corrupt(p), c.code)
 		// The unchanged package, through a device started again, is then queued
 		// and sent.

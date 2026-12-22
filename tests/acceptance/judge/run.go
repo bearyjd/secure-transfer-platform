@@ -53,6 +53,10 @@ type Program struct {
 	// kept the common rules, a killed one included, before they are removed. An
 	// error fails the run.
 	Left func(home, tmp string) error
+	// Secrets are what the program may not write to standard output or standard
+	// error, whole: a run that does fails, however it ends. Build makes an empty
+	// set for each call, which a test adds to before a run can see a secret.
+	Secrets *Secrets
 }
 
 // Result is an answer: a run that kept every common rule.
@@ -62,7 +66,8 @@ type Result struct {
 	// Line is the one JSON object on standard output.
 	Line map[string]any
 	// Stderr is what the program wrote there, shortened. Nothing in it is
-	// judged but a race report; it is kept for failure messages.
+	// judged but a race report and the program's secrets; it is kept for
+	// failure messages.
 	Stderr string
 }
 
@@ -123,6 +128,14 @@ func (p Program) Invoke(ctx context.Context, args ...string) (result Result, err
 		cmd.WaitDelay = pipeDelay
 	}
 
+	var heard streams
+	heard.listen(p.Secrets, stdout, stderr)
+	defer func() {
+		// Whatever else is wrong, which may be shown with the streams.
+		if leaked := heard.leak(); leaked != nil {
+			result, err = Result{}, leaked
+		}
+	}()
 	if err := cmd.Start(); err != nil {
 		return Result{}, fmt.Errorf("the program cannot be started: %w", err)
 	}
@@ -206,9 +219,11 @@ type boundedBuffer struct {
 	buf        bytes.Buffer
 	limit      int
 	overflowed bool
+	heard      *overheard // is told everything, if set
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.heard.hear(p)
 	n := len(p)
 	if room := b.limit - b.buf.Len(); n > room {
 		b.overflowed = true
@@ -227,9 +242,11 @@ type raceWatch struct {
 	carry      []byte
 	total      int
 	raced      bool
+	heard      *overheard // is told everything, if set
 }
 
 func (w *raceWatch) Write(p []byte) (int, error) {
+	w.heard.hear(p)
 	if !w.raced {
 		joined := append(append([]byte(nil), w.carry...), p...)
 		w.raced = bytes.Contains(joined, []byte(raceMarker))
