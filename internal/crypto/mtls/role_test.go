@@ -111,6 +111,18 @@ func TestRoleDrop(t *testing.T) {
 	}
 }
 
+// A drop that is neither of the two is named by no role certificate, whichever
+// drop's name the certificate has.
+func TestNoRoleNamesAnUnknownDrop(t *testing.T) {
+	for _, drop := range []DropName{"", "high", "HIGH-DROP.synthetic.invalid", "urn:stp:synthetic:drop:high"} {
+		for _, name := range []string{"", "urn:stp:synthetic:drop:", "urn:stp:synthetic:drop:high", "urn:stp:synthetic:drop:low"} {
+			if drop.roleSANMatches(roleSAN(t, name)) {
+				t.Errorf("the name %q is taken for the drop %q", name, drop)
+			}
+		}
+	}
+}
+
 func TestRoleKeyBelongsToOneDrop(t *testing.T) {
 	for _, first := range []DropName{HighDropName, LowDropName} {
 		second, _ := first.other()
