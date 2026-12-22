@@ -163,7 +163,10 @@ func pinsOf(host, topologyDigest string, directories []string,
 
 // pinsAndLoads is pinsOf, except that a directory mtls refuses to load does not
 // stop the list: its refusal is returned apart, in refused, so that a check can
-// also judge pins.json. held has only the directories that loaded.
+// also judge pins.json. After the first refusal no later directory is loaded,
+// as pinsOf did, so mtls takes no more keys in a run that is refused; their
+// files are still read and their pins listed. held has only the directories
+// that loaded.
 func pinsAndLoads(host, topologyDigest string, directories []string,
 	read func(directory string, f file) ([]byte, error),
 ) (data []byte, held map[string]map[string][]byte, refused, err error) {
@@ -190,8 +193,11 @@ func pinsAndLoads(host, topologyDigest string, directories []string,
 			}
 			list.Pins = append(list.Pins, pin{directory, f.name, digest})
 		}
+		if refused != nil {
+			continue
+		}
 		if err := load(l, files); err != nil {
-			refused = errors.Join(refused, fmt.Errorf("%s: %w", directory, err))
+			refused = fmt.Errorf("%s: %w", directory, err)
 			continue
 		}
 		held[directory] = files
