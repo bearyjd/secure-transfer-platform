@@ -10,7 +10,8 @@
                                     (non-lead) changes more of go.mod than its require lines. Besides its
                                     paths a task may touch docs/requests/TASK.md and its unit spec,
                                     docs/units/TASK.toml. Standalone T-008 plan changes are limited
-                                    to the roadmap append or the T-272 bundle checker amendment.
+                                    to the two reviewed appends (T-272, T-274, T-275 and T-277; T-273 and
+                                    T-276) or the T-272 bundle checker amendment.
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py cloud                     print the L4 ids, which the offline gate does not prove
@@ -293,7 +294,7 @@ def not_regular(path):
     return bool(entry) and entry.split()[0] not in ("100644", "100755")
 
 
-# Owner review remains mandatory under /tasks/ in CODEOWNERS. This batch
+# Owner review remains mandatory under /tasks/ in CODEOWNERS. A batch
 # grants no standing plan-writing permission to T-008. A later batch needs
 # a new review of its roles, dependencies and writable paths.
 PLAN_PATH = "tasks/tasks.toml"
@@ -307,6 +308,14 @@ ROADMAP = {
     "T-274": ("lead", ["T-231"], [".paseo/plugins/playbooks/", "docs/PROCESS.md", "Makefile"]),
     "T-275": ("tests", ["T-202", "T-220", "T-271"], ["tests/gate-selftest/"]),
     "T-277": ("infra", ["T-120", "T-155", "T-263"], ["deploy/release/"]),
+}
+# The next batch, approved by the owner on 2026-12-22.
+ROADMAP_2 = {
+    "T-273": ("tests", ["T-040", "T-041", "T-042"], ["tests/acceptance/"]),
+    "T-276": ("infra", ["T-120", "T-269"], [
+        "THIRD-PARTY-NOTICES.md", "deploy/podman/Containerfile",
+        "deploy/podman/Containerfile.containerignore", "deploy/podman/README.md",
+        "deploy/podman/tests/test_notices.py", "CHANGELOG.md", "docs/ROADMAP.md"]),
 }
 
 
@@ -364,12 +373,15 @@ def roadmap_changes(task_id, base, files):
     added = new["task"][count:]
     if dict(new, task=new["task"][:count]) != old:
         return reject("existing task definitions and protections must stay unchanged")
-    if [t.get("id") for t in added] != list(ROADMAP):
-        return reject("expected exactly T-272, T-274, T-275 and T-277 in order")
+    # One whole batch at a time: never a part of one, nor two together.
+    ids = [t.get("id") for t in added]
+    batch = next((b for b in (ROADMAP, ROADMAP_2) if ids == list(b)), None)
+    if batch is None:
+        return reject("expected exactly T-272, T-274, T-275 and T-277, or T-273 and T-276, in order")
     for t in added:
         tid = t["id"]
         if (set(t) != {"id", "title", "role", "depends", "paths", "acceptance", "done"}
-                or (t["role"], t["depends"], t["paths"]) != ROADMAP[tid]
+                or (t["role"], t["depends"], t["paths"]) != batch[tid]
                 or t["acceptance"] != []
                 or any(not isinstance(t[k], str) or not t[k].strip() for k in ("title", "done"))):
             return reject(f"{tid} does not match the reviewed scope")

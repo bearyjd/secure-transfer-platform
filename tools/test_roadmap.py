@@ -32,6 +32,8 @@ APPEND = (
 
 
 class Roadmap(unittest.TestCase):
+    base_text = BASE
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -45,7 +47,7 @@ class Roadmap(unittest.TestCase):
         shutil.copy(Path(__file__).with_name("plan.py"), self.repo / "tools")
         (self.repo / "acceptance/matrix.toml").write_text("")
         self.plan = self.repo / "tasks/tasks.toml"
-        self.plan.write_text(BASE)
+        self.plan.write_text(self.base_text)
         self.git("init", "-q")
         self.commit()
         self.git("tag", "base")
@@ -125,6 +127,68 @@ class Roadmap(unittest.TestCase):
         self.plan.unlink()
         self.plan.symlink_to("../README.md")
         self.commit()
+        self.scope(False)
+
+
+BASE_2 = BASE + "".join(task(tid, "lead", ["doc/"]) for tid in ("T-040", "T-042", "T-269"))
+T273 = task("T-273", "tests", ["tests/acceptance/"], ["T-040", "T-041", "T-042"])
+T276 = task("T-276", "infra", ["THIRD-PARTY-NOTICES.md", "deploy/podman/Containerfile",
+                               "deploy/podman/Containerfile.containerignore", "deploy/podman/README.md",
+                               "deploy/podman/tests/test_notices.py", "CHANGELOG.md", "docs/ROADMAP.md"],
+            ["T-120", "T-269"])
+
+
+class SecondBatch(unittest.TestCase):
+    base_text = BASE_2
+    setUp = Roadmap.setUp
+    git = Roadmap.git
+    commit = Roadmap.commit
+    scope = Roadmap.scope
+
+    def write(self, text):
+        self.plan.write_text(text)
+        self.commit()
+
+    def test_accepted_as_a_standalone_t008_change(self):
+        self.write(BASE_2 + T273 + T276)
+        self.scope(True)
+        for tid in ("T-003", "T-273", "T-276"):
+            self.scope(False, tid)
+
+    def test_refused(self):
+        batch = T273 + T276
+        for name, text in {
+            "another id": BASE_2 + batch.replace('"T-276"', '"T-278"'),
+            "tests role": BASE_2 + T273.replace('"tests"', '"lead"') + T276,
+            "infra role": BASE_2 + T273 + T276.replace('"infra"', '"lead"'),
+            "tests depends": BASE_2 + T273.replace("'T-042'", "'T-269'") + T276,
+            "infra depends": BASE_2 + T273 + T276.replace("'T-269'", "'T-040'"),
+            "tests path": BASE_2 + T273.replace("tests/acceptance/", "tests/") + T276,
+            "infra path": BASE_2 + T273 + T276.replace("docs/ROADMAP.md", "tools/"),
+            "added path": BASE_2 + T273 + T276.replace("'docs/ROADMAP.md'", "'docs/ROADMAP.md', 'Makefile'"),
+            "first missing": BASE_2 + T276,
+            "second missing": BASE_2 + T273,
+            "order": BASE_2 + T276 + T273,
+            "extra entry": BASE_2 + batch + task("T-278", "lead", ["tools/"]),
+            "two batches": BASE_2 + APPEND + batch,
+            "acceptance": BASE_2 + batch.replace("acceptance = []", 'acceptance = ["AT-01"]'),
+            "unknown field": BASE_2 + batch + "extra = true\n",
+            "existing task": BASE_2.replace("README.md", "tools/") + batch,
+            "protections": BASE_2.replace('"tools/"', '"other/"') + batch,
+        }.items():
+            with self.subTest(name=name):
+                self.write(text)
+                self.scope(False)
+
+    def test_no_other_file(self):
+        (self.repo / "README.md").write_text("otherwise allowed")
+        self.write(BASE_2 + T273 + T276)
+        self.scope(False)
+
+    def test_no_replay(self):
+        self.write(BASE_2 + T273 + T276)
+        self.git("tag", "-f", "base")
+        self.write(BASE_2 + T273 + T276 + T273 + T276)
         self.scope(False)
 
 
