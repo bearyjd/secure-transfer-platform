@@ -59,6 +59,9 @@ SAFE_PATH = re.compile(r"/[A-Za-z0-9_./@+-]*")
 # needs it, the build fails.
 KEEP_SUFFIXES = (".go", ".s", ".S", ".h", ".c", ".py", ".toml")
 KEEP_NAMES = ("Makefile", "go.mod", "go.sum")
+# And these two files of the repository root, which images ship: whole paths,
+# not names, and not looked for in the modules.
+ROOT_FILES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
 SKIP_DIRECTORIES = ("testdata", ".git", "__pycache__")
 SKIP_PATHS = ("clapet/build",)
 # Key or certificate material inside a file that would be kept. The bare
@@ -126,7 +129,7 @@ def stages(text):
 
 
 def final_targets(text):
-    """The stages that hold one program and nothing else."""
+    """The stages that each make one image."""
     names = [name for base, name in stages(text) if base == "scratch"]
     if not names or len(set(names)) != len(names):
         raise Refused("the Containerfile has no final stage, or two of one name")
@@ -235,7 +238,7 @@ def make_context(layout, text):
         if top.is_symlink() or not top.exists():
             raise Refused(f"missing input: {top}")
         names = [source] if top.is_file() else [f"{source}/{name}" for name in files_below(top)]
-        kept = [name for name in names if wanted(name)]
+        kept = [name for name in names if name in ROOT_FILES or wanted(name)]
         if not kept:
             raise Refused(f"missing input: {top} has nothing to build")
         for name in kept:
