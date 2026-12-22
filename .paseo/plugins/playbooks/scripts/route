@@ -1,7 +1,8 @@
 #!/usr/bin/env -S python3 -I
-"""Steps quality_verdict, gate_verdict and review_verdict of the task playbook:
-turn the verdict a block gave into the route to take. A playbook step cannot
-send the run back, so one of these follows each block that can send work back.
+"""Steps quality_verdict, gate_verdict and review_verdict of the task,
+escape_fix and task_without_go playbooks: turn the verdict a block gave into the
+route to take. A playbook step cannot send the run back, so one of these follows
+each block that can send work back.
 
 Inputs: verdict, reason. Outcome passed for exactly passed or approved, rejected
 for exactly rejected or changes_requested, with the reason as the summary, which
@@ -32,7 +33,8 @@ def step():
     word = lib.env("PLAYBOOK_INPUT_VERDICT", VERDICT)
     reason = os.environ.get("PLAYBOOK_INPUT_REASON", "")
     # The review is a role, so no script of its own sees it run: this step does.
-    if os.environ.get("PLAYBOOK_STEP_ID") == "review_verdict":
+    # Inside route_task its id has the block's before it.
+    if os.environ.get("PLAYBOOK_STEP_ID", "").rpartition(".")[2] == "review_verdict":
         metrics.event(lib, lib.checkout(), "review", outcome=ROUTES[word])
     # Longer than other summaries: a reviewer's findings travel in it.
     lib.report(ROUTES[word], f"{word}: {reason}", summary_room=lib.ROUTE_ROOM)

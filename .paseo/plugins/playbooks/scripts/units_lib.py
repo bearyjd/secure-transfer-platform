@@ -477,3 +477,42 @@ def tampered(root, task, spec_commit, judge=JUDGE, unit_spec=True):
         return ("differs on disk from the tests author's commit, though git reports no change: "
                 f"{', '.join(hidden)}")
     return None
+
+
+def off_route(root, base, judge=JUDGE):
+    """Why the change since base, the commit a task without a Go package started
+    from, cannot be judged as one, or None (T-274). There is no tests author's
+    commit here: what judges the change and the testdata files of base must be as
+    they are at base, and no .go file, test or not, may be added, changed or
+    deleted, because nothing on this route had its tests written first.
+    A test in another language is not guarded: the task may have to change it, and
+    whether that weakens it is for the review and the person to judge."""
+    now = head(root)
+    if run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", base, now], root).returncode != 0:
+        return f"the commit the task started from, {base}, is not in the history of HEAD"
+    shadow = shadowing(root)
+    if shadow:
+        return shadow
+    caches = compiled(root, judge)
+    if caches:
+        return f"compiled Python files among what judges the change, to be deleted: {', '.join(caches)}"
+    try:
+        # As in tampered: from the ids of the two commits alone.
+        then, current = tree_files(root, base), tree_files(root, now)
+        moved = {p for p in then.keys() | current.keys() if then.get(p) != current.get(p)}
+        go = sorted(p for p in moved if p.endswith(".go"))
+        if go:
+            return f"this task has no Go package in its paths, and the change touches Go files: {' '.join(go)}"
+        guarded = guarded_files(then, None, judge)
+        different = sorted(p for p in moved if p in guarded or judges(p, judge))
+        if different:
+            return f"changed since the task started, and not this task's to change: {' '.join(different)}"
+        left = uncommitted(root, [*guarded, *judge])
+        if left:
+            return f"uncommitted changes to files that judge the change: {', '.join(left)}"
+        hidden = differing(root, guarded)
+    except Refused as e:
+        return str(e)
+    if hidden:
+        return f"differs on disk from the commit the task started from, though git reports no change: {', '.join(hidden)}"
+    return None

@@ -231,13 +231,17 @@ in building them are **provisional**: they are listed in
 [requests/T-212.md](requests/T-212.md), [requests/T-204.md](requests/T-204.md),
 [requests/T-230.md](requests/T-230.md),
 [requests/T-231.md](requests/T-231.md) and
-[requests/T-241.md](requests/T-241.md).
+[requests/T-241.md](requests/T-241.md). Where the notes of T-230 (choice 4) and
+T-231 (choice 1) say that a task without Go is not built, this section is the
+later word.
 
 | File | What it does |
 | --- | --- |
 | `factory.yaml` | One wave: `harness`, `plan`, `build`, `integrate` |
 | `harness.yaml` | Validates the playbooks with the plugin's loader at a pinned commit, then runs `make gate-selftest`; ends `pass` or `fail` |
-| `task.yaml` | One task: `spec_tests`, `units`, `quality`, `gate`, `review`, a person's approval, `deliver` |
+| `route_task.yaml` | One task: a script reads from the plan which way it is built, then `task` or `task_without_go` runs |
+| `task.yaml` | One task with Go: `spec_tests`, `units`, `quality`, `gate`, `review`, a person's approval, `deliver` |
+| `task_without_go.yaml` | One task without Go: one implementation step, the quality checks, `gate`, `review`, a person's approval, `deliver` |
 | `spec_tests.yaml` | A tests writer commits the unit spec and the failing tests; a script checks the commit |
 | `units.yaml` | An implementer builds one function at a time until a script finds all finished |
 | `quality.yaml` | A script runs `make verify-quality` and `make verify-mutation` (D-28 and D-29, provisional) |
@@ -245,12 +249,12 @@ in building them are **provisional**: they are listed in
 | `review.yaml` | A read-only reviewer on another provider than the implementer |
 | `deliver.yaml` | A script checks that HEAD is the commit the gate passed; the integrator pushes it and opens the pull request |
 | `escape_fix.yaml` | One escaped defect: record it, the lower-level test, seen to fail, then the fix, seen to turn it green, then as `task` from the quality checks on |
-| `metrics.yaml` | The after-task of `task` and `escape_fix`: one record of what the run saw (section 13) |
+| `metrics.yaml` | The after-task of `route_task`, `task` and `escape_fix`: one record of what the run saw (section 13) |
 | `milestone.yaml` | Hidden. The earlier name; it runs `factory` and nothing else |
 | `roles/tests-writer/` | Writes a task's unit spec and tests, not its code |
 | `roles/unit-implementer/` | Builds one function |
 | `roles/regression-tests-writer/` | Writes the test an escaped defect slipped past, not its fix |
-| `roles/implementer/` | Fixes a task that was sent back, under `AGENTS.md` |
+| `roles/implementer/` | Builds a task without Go, and fixes any task that was sent back, under `AGENTS.md` |
 | `roles/reviewer/` | Read-only, looks for ways to pass the gate and still be wrong |
 | `roles/integrator/` | Pushes the branch and opens the pull request; never merges |
 | `scripts/` | The script steps. Every verdict but the review's and the person's is theirs |
@@ -265,12 +269,12 @@ Each step needs the one before it.
 1. **harness.** If it does not end `pass`, the run fails and no task starts.
 2. **plan.** A script fetches `origin/main` and lists the ready tasks
    (`tools/plan.py ready --git`). The factory builds those of role
-   `implementer`; it names the other ready tasks and does not start them,
-   because `task` begins with a unit spec of Go functions. The step fails the
-   run if `origin/main` has moved since the run started in the playbooks, the
-   gate, its self-test or the plan.
-3. **build.** `task` for each listed task, three at a time. A task that ends
-   blocked or fails does not stop the others.
+   `implementer`, with or without Go; it names the other ready tasks and does
+   not start them. The step fails the run if `origin/main` has moved since the
+   run started in the playbooks, the gate, its self-test or the plan, or if an
+   `implementer` task of the plan claims a protected path.
+3. **build.** `route_task` for each listed task, three at a time. A task that
+   ends blocked or fails does not stop the others.
 4. **integrate.** For each task that reported a pull request, a script takes
    the commit that passed that task's gate, requires it to be the head of a
    branch on `origin` and to change only what its task may, merges them all
@@ -293,8 +297,42 @@ One run is one wave. The factory does not look at open pull requests, so start
 it again only after the last wave's pull requests are merged or closed;
 otherwise it builds those tasks a second time.
 
-Ready tasks of the other roles are built by hand or with
-`scripts/run-task.sh`.
+### Which tasks are built, and how
+
+| Task | How it is built |
+| --- | --- |
+| Role `implementer`, a Go package in its paths | `task`: a unit spec and failing tests first, then one function at a time |
+| Role `implementer`, no Go package in its paths | `task_without_go`: one implementation step, with no unit spec, tests writer or unit loop |
+| Any other role, with or without Go | Not by the factory: by hand or with `scripts/run-task.sh` |
+
+One path is enough to make it a task with Go. A path counts when it is
+
+- a `.go` file, or `go.mod`, `go.sum`, `go.work` or `vendor/`;
+- a folder that holds a `.go` file at any depth;
+- a folder in or around `cmd/`, `integration/`, `internal/` or `pkg/`;
+- a folder that does not exist yet, if the nearest folder around it that does,
+  short of the root, holds a `.go` file.
+
+The last two are there for packages still to be written. They also take a new
+folder without Go beside Go code for one with Go.
+
+What is different without Go:
+
+- The one implementation step runs again, with the feedback, each time the task
+  is sent back.
+- The quality step has no tests author's commit to compare with. It compares
+  with the commit the task started from and rejects any change to a `.go` file,
+  to test data that was there, to `go.mod`, `go.sum` or `vendor/`, or to what
+  judges the change. `make verify-quality` and `make verify-mutation` still run;
+  they judge Go, so here they find nothing to judge.
+- A test in another language that the task's paths cover may be changed or
+  deleted without the quality step rejecting it. Whether that weakens the test
+  is for the review and the person to judge.
+- **Nobody else writes a test first.** What shows that the change is right is
+  for the review and the person to judge.
+
+The gate, with its check of the task's paths, the review, the person's approval,
+the delivery and the loop limits are the same on both routes.
 
 ### One task
 
@@ -306,10 +344,12 @@ Ready tasks of the other roles are built by hand or with
   each send a task back at most four times and the review three times; past a
   limit the plugin asks a person. A person's own rejection has no limit.
 - **Honest stops.** A task that cannot finish ends `blocked`.
-- **Own worktree.** `task` runs in its own git worktree off `origin/main`.
+- **Own worktree.** `route_task` and `task` run in their own git worktree off
+  `origin/main`.
 - **A person approves** before any pull request is opened.
-- **Not run:** no step of `task` runs the red-first check (`make verify-red`);
-  `escape_fix` does.
+- **Not run:** no step of `factory`, `route_task`, `task` or `task_without_go`
+  runs the red-first check (`make verify-red`) on a task's change, and neither
+  does the gate. Only `escape_fix`, which the factory does not start, runs it.
 - **Done is read from git.** A task counts as done, so that the tasks
   depending on it are ready, when a commit subject on `origin/main` starts
   `T-NNN: ` (id, colon, space). Merge pull requests by squash with such a
@@ -343,13 +383,15 @@ blocked.
 ### Starting it
 
 Install and pin the plugin, commit the folder, ask any agent to call
-`validate_playbooks`, then start `task` with a task id from the Playbooks
+`validate_playbooks`, then start `route_task` with a task id from the Playbooks
 panel. Start `factory` once single tasks work.
 
 These playbooks have been loaded and run by the plugin's own loader and runtime
 inside a test process, with a fake daemon and with stand-ins for the agents and
-for slow tools. **None has been run on a Paseo daemon.** The plugin's format is
-pre-1.0 and may change between minor releases, so validate before the first run
+for slow tools. That test (`tests/harness.test.ts`) is run by hand;
+`make verify` runs the Python tests of the scripts (`tests/test_*.py`) offline
+in the pinned image. **None has been run on a Paseo daemon.** The plugin's
+format is pre-1.0 and may change between minor releases, so validate before the first run
 and after every plugin upgrade, and change the pin in `validate/pin.json` in
 the same change.
 
@@ -358,7 +400,7 @@ plugin.
 
 ## 13. What to measure
 
-Each run of `task` and of `escape_fix` that ends, completed or failed, leaves
+Each run of `route_task`, `task` or `escape_fix` that ends, completed or failed, leaves
 one record: the attempts (units, the fix passes of `escape_fix`, rework,
 quality, gate and review runs), the tests seen to pass only sometimes, the mutation score of the last quality run
 that reached one, and the escapes. It is a line of `records.jsonl` in a private

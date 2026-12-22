@@ -1,0 +1,74 @@
+# T-274: what factory starts for each ready task, and a person may start for one.
+# A script reads from the plan which way the task is built: task, unchanged, when
+# its paths have a Go package, task_without_go when they have none. A task whose
+# role is not implementer is built by neither and ends blocked.
+# What counts as a Go package is at the top of scripts/route_lib.py.
+title: Build one task by its route
+description: >-
+  One implementer task from tasks/tasks.toml, from brief to pull request. A task
+  with a Go package in its paths is built as "Build one task" does, tests first
+  and one function at a time; any other in one implementation step. Both go
+  through the quality checks, the gate, an adversarial review and a person's
+  approval. A task of another role is left for a person.
+isolation: worktree
+manager:
+  prompt: >-
+    You only brief steps and choose outcomes. Never edit files yourself and
+    never mark a step successful that a script step failed. Pass on the
+    reviewer's verdict and findings exactly as reported.
+outcomes: [success, blocked]
+
+inputs:
+  task_id: { type: string, required: true, description: "Task id from tasks/tasks.toml, for example T-020" }
+
+# One pair for each route: the plugin has no way to say "whichever is set", and
+# factory-integrate takes the one that is.
+outputs:
+  pr_url: { type: string, value: "{{ steps.task.outputs.pr_url }}" }
+  commit: { type: string, value: "{{ steps.task.outputs.commit }}" }
+  without_go_pr_url: { type: string, value: "{{ steps.plain.outputs.pr_url }}" }
+  without_go_commit: { type: string, value: "{{ steps.plain.outputs.commit }}" }
+
+steps:
+  - id: route
+    script: { run: task-route }
+    inputs: [task_id]
+    outputs:
+      base: { type: string }
+    outcomes: [no_verdict, go, without_go, left]
+    on:
+      no_verdict: fail
+      go: complete
+      without_go: complete
+      left: { end: blocked }
+    timeout: 5m
+
+  - id: task
+    needs: [route]
+    when: { steps.route.outcome: go }
+    playbook: { name: task }
+    inputs: [task_id]
+    on:
+      blocked: { end: blocked }
+
+  # At most one of the two runs. This one waits for the other, skipped, because
+  # the loader refuses two steps that may edit files and have no order.
+  - id: plain
+    needs: [task]
+    when: { steps.route.outcome: without_go }
+    playbook: { name: task_without_go }
+    inputs:
+      task_id: ~
+      base_commit: "{{ steps.route.outputs.base }}"
+    on:
+      blocked: { end: blocked }
+
+# The after-task of a playbook run as a block is not run, so task's is here.
+after:
+  - id: metrics
+    playbook: { name: metrics }
+    inputs:
+      task_id: "{{ playbook.inputs.task_id }}"
+      workflow: task
+      run_status: "{{ run.status }}"
+      pr_url: "{{ run.outputs.pr_url }}{{ run.outputs.without_go_pr_url }}"

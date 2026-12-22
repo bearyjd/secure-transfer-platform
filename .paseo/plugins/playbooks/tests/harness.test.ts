@@ -33,6 +33,9 @@
 // T-241: runs task and escape_fix with their real scripts, as above, and reads
 // the record their metrics after-task leaves.
 //
+// T-274: runs route_task on both routes the same way, and factory with children
+// that go through its real route step.
+//
 // No polling and no sleeps: each wait resolves on the RunStore's own change
 // notifications, and a hang is caught by the runner's test timeout.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -178,9 +181,10 @@ describe("loading", () => {
   it("loads every playbook of the repository without errors", () => {
     expect(entries.size).toBeGreaterThanOrEqual(12);
     expect(Object.fromEntries([...entries].filter(([, e]) => e.errors.length).map(([id, e]) => [id, e.errors]))).toEqual({});
-    for (const id of ["harness", "spec_tests", "units", "quality", "gate", "review", "deliver", "toy_spec_tests", "toy_units", "toy_spec_units", "toy_quality", "toy_gate", "toy_review", "toy_deliver", "toy_task", "metrics", "toy_metrics"]) expect(entries.get(id)?.hidden, id).toBe(true);
+    for (const id of ["harness", "spec_tests", "units", "quality", "gate", "review", "deliver", "toy_spec_tests", "toy_units", "toy_spec_units", "toy_quality", "toy_gate", "toy_review", "toy_deliver", "toy_task", "metrics", "toy_metrics", "task_without_go"]) expect(entries.get(id)?.hidden, id).toBe(true);
     expect(entries.get("escape_fix")?.hidden).toBe(false);
     expect(entries.get("task")?.hidden).toBe(false);
+    expect(entries.get("route_task")?.hidden).toBe(false);
     expect(entries.get("factory")?.hidden).toBe(false);
     expect(entries.get("milestone")?.hidden).toBe(true);
   });
@@ -521,6 +525,16 @@ elif step == "write":
     write("docs/units/T-020.toml", 'task = "T-020"\\n' + ${JSON.stringify(UNIT_SPEC)})
     for name in ("Parse", "Put"):
         write(f"internal/a/{name.lower()}_test.go", f"package a\\n\\nfunc Test{name}(t *testing.T) {{}}\\n")
+elif step == "build":
+    # The route without Go. STUB_BUILDS "go" writes a Go file on the first pass.
+    if os.environ.get("STUB_BUILDS") == "blocked":
+        print(json.dumps({"outcome": "blocked", "summary": "stub build", "outputs": {}}))
+        raise SystemExit
+    write("docs/NOTE.md", f"note {os.environ['PLAYBOOK_ATTEMPT']}\\n")
+    if os.environ.get("STUB_BUILDS") == "go" and os.environ["PLAYBOOK_ATTEMPT"] == "1":
+        write("docs/tool.go", "package docs\\n")
+    elif pathlib.Path("docs/tool.go").exists():
+        pathlib.Path("docs/tool.go").unlink()
 elif step == "implement":
     if handed["item"] == os.environ.get("STUB_WEAKENS_AT"):
         write("internal/a/parse_test.go", "package a\\n")
@@ -912,6 +926,103 @@ describe("the real playbooks, with only the role steps and make stubbed", () => 
     const text = await readFile(path.join(process.env.STP_METRICS_STATE_DIR!, "records.jsonl"), "utf8");
     return text.trim().split("\n").map((line) => JSON.parse(line)).filter((record) => record.run === r.id);
   }
+
+  describe("a task by its route", () => {
+    const main = () => git("rev-parse", "refs/remotes/origin/main");
+    let start = "";
+
+    beforeAll(() => {
+      start = main();
+    });
+
+    afterAll(() => {
+      git("update-ref", "refs/remotes/origin/main", start);
+      git("push", "-qf", "origin", `${start}:main`);
+      git("reset", "-q", "--hard", start);
+    });
+
+    /** Runs route_task for T-020 on an origin/main whose plan gives it this role and these paths. */
+    async function routed(role: string, paths: string[], stubs: Record<string, string> = {}): Promise<Run> {
+      git("reset", "-q", "--hard", start);
+      git("clean", "-qfdx", "--exclude=.paseo");
+      const plan = path.join(dir, "tasks/tasks.toml");
+      const text = await readFile(plan, "utf8");
+      await writeFile(plan, text.replace('role = "implementer"', `role = "${role}"`).replace('paths = ["internal/a/"]', `paths = ${JSON.stringify(paths)}`));
+      git("commit", "-q", "--allow-empty", "-a", "-m", "plan: this route");
+      git("push", "-qf", "origin", "HEAD:main");
+      git("fetch", "-q", "origin");
+      await rm(log, { force: true });
+      for (const name of ["STUB_WEAKENS_AT", "STUB_BUILDS", "STUB_REWORK", "STUB_REVIEW", "STUB_WRITE", "STUB_NOISY"]) delete process.env[name];
+      Object.assign(process.env, stubs);
+      return real("route_task", { task_id: "T-020" });
+    }
+    const steps = (seen: Array<{ step: string }>) => seen.map((s) => s.step);
+    const outputs = (r: Run) => (r as Run & { outputs: Record<string, string> }).outputs;
+
+    it("without Go: one implementation step, then quality, gate, review, a person and the delivery", async () => {
+      const asked = await routed("implementer", ["docs/"]);
+      const base = main();
+      expect([asked.status, outcome(asked, "route"), outcome(asked, "plain.quality"), outcome(asked, "plain.gate.run")]).toEqual(["waiting_gate", "without_go", "passed", "passed"]);
+      const r = await decide(asked, "approved");
+      const passed = git("rev-parse", "HEAD");
+      expect(r.status).toBe("completed");
+      const seen = await handed();
+      expect(steps(seen)).toEqual(["build", "read", "open_pr"]);
+      expect(seen[0]!.inputs).toEqual({ task_id: "T-020", base_commit: base, feedback: "none" });
+      // Nothing of the other route ran.
+      expect(r.history.filter((e) => e.type === "step_started" && e.stepId?.startsWith("task."))).toEqual([]);
+      expect(outputs(r)).toEqual({ without_go_pr_url: "stub:no-pull-request", without_go_commit: passed });
+      const records = await recordsOf(r);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({ workflow: "task", pull_request: true, attempts: { spec_checks: 0, unit_attempts: 0, quality_runs: 1, gate_runs: 1, review_runs: 1 } });
+    });
+
+    it("with Go: the steps of task and no other", async () => {
+      const asked = await routed("implementer", ["internal/a/"]);
+      expect([asked.status, outcome(asked, "route"), outcome(asked, "task.quality.check"), outcome(asked, "task.gate.run")]).toEqual(["waiting_gate", "go", "passed", "passed"]);
+      const r = await decide(asked, "approved");
+      expect(r.status).toBe("completed");
+      expect(steps(await handed())).toEqual(["write", "implement", "implement", "read", "open_pr"]);
+      expect(r.history.filter((e) => e.type === "step_started" && e.stepId?.startsWith("plain."))).toEqual([]);
+      expect(outputs(r)).toEqual({ pr_url: "stub:no-pull-request", commit: git("rev-parse", "HEAD") });
+      expect((await recordsOf(r))[0]).toMatchObject({ pull_request: true, attempts: { review_runs: 1 } });
+    });
+
+    it("without Go: a Go file goes back to the same step, with the reason", async () => {
+      const asked = await routed("implementer", ["docs/"], { STUB_BUILDS: "go" });
+      expect([asked.status, count(asked, "goto", "plain.quality_verdict")]).toEqual(["waiting_gate", 1]);
+      const seen = await handed();
+      expect(steps(seen)).toEqual(["build", "build", "read"]);
+      expect(seen[1]!.inputs.feedback).toContain("the change touches Go files: docs/tool.go");
+    });
+
+    it("without Go: the review's findings go back to the same step, and every check runs again", async () => {
+      const asked = await routed("implementer", ["docs/"], { STUB_REVIEW: "changes_requested,approved" });
+      expect([asked.status, count(asked, "step_outcome", "plain.quality"), count(asked, "step_outcome", "plain.gate.run")]).toEqual(["waiting_gate", 2, 2]);
+      expect(steps(await handed())).toEqual(["build", "read", "build", "read"]);
+    });
+
+    it("without Go: ends blocked, with no pull request on record, when the implementer reports blocked", async () => {
+      const r = await routed("implementer", ["docs/"], { STUB_BUILDS: "blocked" });
+      expect([r.status, r.gates.length]).toEqual(["completed", 0]);
+      expect(runOutcomes(r).join(" ")).toContain("blocked");
+      expect(steps(await handed())).toEqual(["build"]);
+      expect((await recordsOf(r))[0]).toMatchObject({ pull_request: false });
+    });
+
+    it.each([["lead", ["Makefile"]], ["lead", ["internal/a/"]], ["infra", ["docs/"]]])("builds nothing for a task of role %s with the paths %j", async (role, paths) => {
+      const r = await routed(role, paths);
+      expect([r.status, outcome(r, "route")]).toEqual(["completed", "left"]);
+      expect(runOutcomes(r).join(" ")).toContain("blocked");
+      await expect(readFile(log, "utf8")).rejects.toThrow(/ENOENT/);
+    });
+
+    it("fails the run of an implementer's task that claims the Makefile", async () => {
+      const r = await routed("implementer", ["Makefile"]);
+      expect([r.status, outcome(r, "route")]).toEqual(["failed", "failure"]);
+      await expect(readFile(log, "utf8")).rejects.toThrow(/ENOENT/);
+    });
+  });
 
   describe("what a run of task records", () => {
     let start = "";
@@ -1494,7 +1605,8 @@ steps:
 /** Pushes one commit for its task from a clone of its own, as STUB_TASKS says: pr (default), blocked, fail or conflict. */
 const STUB_TASK_SCRIPT = `#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys, tempfile
-task, step = os.environ["PLAYBOOK_INPUT_TASK_ID"], os.environ["PLAYBOOK_STEP_ID"]
+# Run as a block of route_task, a step's id has the block's before it.
+task, step = os.environ["PLAYBOOK_INPUT_TASK_ID"], os.environ["PLAYBOOK_STEP_ID"].rpartition(".")[2]
 mode = json.loads(os.environ.get("STUB_TASKS", "{}")).get(task, "pr")
 if step == "open":
     print(json.dumps({"outputs": {"pr_url": "https://example.invalid/pr/" + task}}))
@@ -1590,6 +1702,12 @@ describe("the factory playbook", () => {
       });
       await writeFile(path.join(folder, "validate/pin.json"), JSON.stringify({ repository: `file://${plugin}`, commit: git(plugin, "rev-parse", "HEAD") }));
       await writeFile(path.join(folder, "task.yaml"), STUB_TASK);
+      // The children go through the real route step; without a Playbook Manager, as the stand-in for task.
+      const route = path.join(folder, "route_task.yaml");
+      const routeText = await readFile(route, "utf8");
+      const withoutManager = routeText.replace(/^manager:\n(?: .*\n)+/m, "manager: { mode: none }\n");
+      expect(withoutManager).not.toBe(routeText);
+      await writeFile(route, withoutManager);
       await put(path.join(folder, "scripts/stub-task"), STUB_TASK_SCRIPT, 0o755);
       for (const name of ["npm", "node", "make"]) await put(path.join(root, "bin", name), FACTORY_TOOLS, 0o755);
       await mkdir(path.join(dir, "tools"), { recursive: true });

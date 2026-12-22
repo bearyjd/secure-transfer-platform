@@ -8,9 +8,10 @@ Everything happens in a new clone of origin in a temporary directory, which is
 removed: nothing is pushed and no ref or file of this checkout changes.
 
 A task has a commit to check when its run completed and gave both a pr_url and
-a commit. Such a commit must be the head of a branch on origin, and must change
-only what tools/plan.py of origin/main lets its task change, so that what then
-judges the merged tree is origin/main's. The commits are merged onto
+a commit, or the two by the names route_task has for the route without Go. Such
+a commit must be the head of a branch on origin, and must change only what
+tools/plan.py of origin/main lets its task change, so that what then judges the
+merged tree is origin/main's. The commits are merged onto
 origin/main one after another, and on the result make verify and make
 verify-acceptance run, the latter with the ids plan.py requires for each of the
 tasks (both use the network where their own image and module steps do). A task
@@ -46,6 +47,8 @@ _found.loader.exec_module(lib)
 
 MAIN = "refs/remotes/origin/main"
 ENDS = ("completed", "failed", "canceled", "not_started")
+# What the names of route_task's outputs start with, for each of its routes.
+ROUTES = ("", "without_go_")
 ACCEPTANCE_ID = re.compile(r"AT-[0-9]{2,4}")
 # Who the throwaway merge commits are by. They are never pushed.
 WHO = {f"GIT_{role}_{part}": value for role in ("AUTHOR", "COMMITTER")
@@ -87,7 +90,13 @@ def published(entry):
     """(commit, pr_url, None), or (None, None, why there is none to check)."""
     if entry["outcome"] != "completed":
         return None, None, f"its run was {entry['outcome']}: {str(entry.get('error') or 'no reason given')[:200]}"
-    url, commit = entry.get("output_pr_url"), entry.get("output_commit")
+    # One route's outputs: a run that names a pull request on both is not
+    # understood.
+    given = [(entry.get(f"output_{route}pr_url"), entry.get(f"output_{route}commit")) for route in ROUTES]
+    opened = [(url, commit) for url, commit in given if isinstance(url, str) and url.strip()]
+    if len(opened) > 1:
+        return None, None, "its run reported a pull request on both routes"
+    url, commit = opened[0] if opened else (None, None)
     if not isinstance(url, str) or not url.strip():
         # Blocked, or the plugin kept no outputs because the list was too long.
         return None, None, "its run reported no pull request"

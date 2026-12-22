@@ -1,11 +1,11 @@
 #!/usr/bin/env -S python3 -I
-"""Step record of the metrics playbook, the after-task of task and escape_fix:
-write the record of the run that just ended (metrics_lib), with attempts, tests
-seen to pass only sometimes, the mutation score and escapes.
+"""Step record of the metrics playbook, the after-task of task, route_task and
+escape_fix: write the record of the run that just ended (metrics_lib), with
+attempts, tests seen to pass only sometimes, the mutation score and escapes.
 
-Inputs: task_id, workflow (task or escape_fix), run_status (completed or
-failed, as the plugin says it), pr_url (empty when the run opened no pull
-request). Outcome recorded. Anything that cannot be read or written fails the
+Inputs: task_id, workflow (task, for route_task too, or escape_fix), run_status
+(completed or failed, as the plugin says it), pr_url (empty when the run opened
+no pull request). Outcome recorded. Anything that cannot be read or written fails the
 step: the plugin shows it on the after-task, and the run's result stands.
 """
 import importlib.util
@@ -30,7 +30,9 @@ def step():
     task = lib.env("PLAYBOOK_INPUT_TASK_ID", lib.TASK)
     workflow = lib.env("PLAYBOOK_INPUT_WORKFLOW", re.compile("|".join(metrics.WORKFLOWS)))
     status = lib.env("PLAYBOOK_INPUT_RUN_STATUS", re.compile("completed|failed"))
-    opened = os.environ.get("PLAYBOOK_INPUT_PR_URL", "") not in ("", "(none)")
+    # The plugin writes "(none)" for an output that is not set; route_task hands
+    # over one for each of its two routes.
+    opened = os.environ.get("PLAYBOOK_INPUT_PR_URL", "").replace("(none)", "").strip() != ""
     made = metrics.record(lib, root, task, workflow, status, opened)
     flakes, mutation = made["flakes"]["count"], made["mutation"]
     said = (f"recorded {workflow} run of {task}: {made['attempts']['gate_runs']} gate run(s), "

@@ -10,7 +10,8 @@
 # there already.
 #
 #   make verify                       format, vet, lint, vulnerability scan, tests,
-#                                     golden vector cross-check
+#                                     golden vector cross-check, the Python tests
+#                                     of the playbooks' scripts
 #   make verify-acceptance IDS="AT-01 AT-02"
 #   make verify-repeat BASE=origin/main
 #   make verify-judged BASE=origin/main IDS="AT-01 AT-02"
@@ -344,6 +345,12 @@ in-image:
 vulndb-fresh:
 	@python3 -I scripts/check-vulndb-snapshot.py /opt/vulndb/SNAPSHOT '$(VULNDB_MAX_AGE_DAYS)'
 
+# The Python tests of the playbooks' scripts (docs/PROCESS.md section 12). Each
+# makes its own repositories in a temporary directory and has stand-ins for make,
+# npm and node. harness.test.ts, beside them, needs node and the plugin's code,
+# which the image does not hold: it is not run here.
+PLAYBOOK_TESTS := .paseo/plugins/playbooks/tests
+
 # `go list` failing fails the gate. An empty module is reported, not hidden.
 verify: in-image vulndb-fresh
 	$(MAKE) -C clapet test BUILD=/tmp/clapet-build
@@ -375,6 +382,11 @@ verify: in-image vulndb-fresh
 	python3 -I tools/test_unit_input.py
 	python3 -I tools/test_quality_input.py
 	python3 -I tools/test_mutation_make.py
+	@for t in $(PLAYBOOK_TESTS)/test_*.py; do \
+		if [ ! -f "$$t" ]; then echo "verify: no Python tests in $(PLAYBOOK_TESTS)"; exit 1; fi; \
+		echo "python3 -I $$t"; \
+		python3 -I "$$t" || exit 1; \
+	done
 
 # Run the named acceptance tests (space-separated ids such as "AT-01 AT-02").
 # Test functions are named Test_AT_NN. Every named id must run and pass: the
