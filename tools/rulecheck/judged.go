@@ -9,7 +9,8 @@ package main
 // type) in its package, a directory's external test package being another
 // package, and carries the conditions it runs under and the ways out that can
 // keep it from running, each with its own conditions.
-// Names are not resolved by type, so hidden.go also reports a change that can
+// One added argument, netkit.ForDrop, is left out of the comparison (fordrop.go).
+// Names are otherwise not resolved by type, so hidden.go also reports a change that can
 // make a call mean something else.
 
 import (
@@ -18,7 +19,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
-	"go/printer"
 	"go/token"
 	"io/fs"
 	"os"
@@ -62,6 +62,9 @@ type testTree struct {
 	// names holds, by directory, what is declared at package level or
 	// imported: the names a check can call.
 	names map[string]map[string]bool
+	// dropped holds the calls compared without their last argument
+	// (fordrop.go).
+	dropped map[*ast.CallExpr]bool
 }
 
 // source is one parsed file under tests/acceptance/.
@@ -90,6 +93,13 @@ func judged(root, base string, ids []string) ([]finding, error) {
 	}
 	old, err := readTree(base)
 	if err != nil {
+		return nil, err
+	}
+	module, err := modulePath(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := allowForDrop(old, head, module); err != nil {
 		return nil, err
 	}
 	var found []finding
@@ -202,10 +212,8 @@ func (t *testTree) add(rel string, f *ast.File) error {
 		imports[name] = p
 	}
 	dir := path.Dir(rel)
-	key := dir
-	if strings.HasSuffix(rel, "_test.go") && strings.HasSuffix(f.Name.Name, "_test") {
-		key += externalTest
-	} else {
+	key := packageKey(rel, dir, f)
+	if key == dir {
 		t.packages[dir] = f.Name.Name
 	}
 	t.files = append(t.files, source{dir: dir, rel: rel, file: f})
@@ -260,6 +268,14 @@ func (t *testTree) add(rel string, f *ast.File) error {
 		}
 	}
 	return nil
+}
+
+// packageKey is the key of the package a file of the directory belongs to.
+func packageKey(rel, dir string, f *ast.File) string {
+	if strings.HasSuffix(rel, "_test.go") && strings.HasSuffix(f.Name.Name, "_test") {
+		return dir + externalTest
+	}
+	return dir
 }
 
 // receiverType names the type a method is declared on, without * or type
@@ -516,7 +532,7 @@ func (t *testTree) calls(decls []decl, held *holding) ([]check, error) {
 			return ""
 		}
 		var buf bytes.Buffer
-		if err := printer.Fprint(&buf, t.fset, n); err != nil {
+		if err := printWithout(&buf, t.fset, n, t.dropped); err != nil {
 			perr = err
 		}
 		return strings.Join(strings.Fields(buf.String()), " ")
@@ -535,7 +551,7 @@ func (t *testTree) calls(decls []decl, held *holding) ([]check, error) {
 			}
 			c := check{owner: d.owner, file: d.file, line: t.fset.Position(call.Pos()).Line}
 			var args []string
-			for _, a := range call.Args {
+			for _, a := range t.args(call) {
 				args = append(args, show(a))
 			}
 			list := "(" + strings.Join(args, ", ") + ")"
