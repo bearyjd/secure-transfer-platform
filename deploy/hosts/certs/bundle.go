@@ -151,8 +151,24 @@ func digestOf(data []byte) (string, error) {
 func pinsOf(host, topologyDigest string, directories []string,
 	read func(directory string, f file) ([]byte, error),
 ) ([]byte, map[string]map[string][]byte, error) {
+	data, held, refused, err := pinsAndLoads(host, topologyDigest, directories, read)
+	if err != nil {
+		return nil, nil, err
+	}
+	if refused != nil {
+		return nil, nil, refused
+	}
+	return data, held, nil
+}
+
+// pinsAndLoads is pinsOf, except that a directory mtls refuses to load does not
+// stop the list: its refusal is returned apart, in refused, so that a check can
+// also judge pins.json. held has only the directories that loaded.
+func pinsAndLoads(host, topologyDigest string, directories []string,
+	read func(directory string, f file) ([]byte, error),
+) (data []byte, held map[string]map[string][]byte, refused, err error) {
 	list := pinList{Version: 1, Host: host, Digest: topologyDigest, Pins: []pin{}}
-	held := map[string]map[string][]byte{}
+	held = map[string]map[string][]byte{}
 	for _, directory := range slices.Sorted(slices.Values(directories)) {
 		l, ok := layouts[directory]
 		if !ok {
@@ -160,35 +176,37 @@ func pinsOf(host, topologyDigest string, directories []string,
 		}
 		files := map[string][]byte{}
 		for _, f := range l.files {
-			data, err := read(directory, f)
+			content, err := read(directory, f)
 			if err != nil {
-				return nil, nil, fmt.Errorf("%s/%s: %w", directory, f.name, err)
+				return nil, nil, nil, fmt.Errorf("%s/%s: %w", directory, f.name, err)
 			}
-			files[f.name] = data
+			files[f.name] = content
 			if !f.pin {
 				continue
 			}
-			digest, err := digestOf(data)
+			digest, err := digestOf(content)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			list.Pins = append(list.Pins, pin{directory, f.name, digest})
 		}
 		if err := load(l, files); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", directory, err)
+			refused = errors.Join(refused, fmt.Errorf("%s: %w", directory, err))
+			continue
 		}
 		held[directory] = files
 	}
-	data, err := json.Marshal(list)
+	data, err = json.Marshal(list)
 	if err != nil {
-		return nil, nil, fmt.Errorf("pins: %w", err)
+		return nil, nil, nil, fmt.Errorf("pins: %w", err)
 	}
-	return append(data, '\n'), held, nil
+	return append(data, '\n'), held, refused, nil
 }
 
 // checkBundle refuses a bundle unless its pins.json is, byte for byte, the list
 // of this host's pins under this topology, its directories load, and it holds no
-// directory and no certificate or key that is not this host's.
+// directory and no certificate or key that is not this host's. A changed pin and
+// a directory that does not load are both reported when both hold.
 func checkBundle(ctx context.Context, runProgram runner, o options, p plan, stdout io.Writer) error {
 	var directories []string
 	found := false
@@ -213,7 +231,7 @@ func checkBundle(ctx context.Context, runProgram runner, o options, p plan, stdo
 			return err
 		}
 	}
-	expected, held, err := pinsOf(o.host, p.Digest, directories, func(directory string, f file) ([]byte, error) {
+	expected, held, refused, err := pinsAndLoads(o.host, p.Digest, directories, func(directory string, f file) ([]byte, error) {
 		return readFile(filepath.Join(config, directory, f.name))
 	})
 	if err != nil {
@@ -221,11 +239,14 @@ func checkBundle(ctx context.Context, runProgram runner, o options, p plan, stdo
 	}
 	listed, err := readFile(filepath.Join(o.dir, "pins.json"))
 	if err != nil {
-		return fmt.Errorf("pins: %w", err)
+		return errors.Join(fmt.Errorf("pins: %w", err), refused)
 	}
 	if string(listed) != string(expected) {
-		return errors.New("pins.json is not the list of this host's pins under this topology: " +
-			"a pin is missing, unlisted or changed, or the list is of another host or file")
+		return errors.Join(errors.New("pins.json is not the list of this host's pins under this topology: "+
+			"a pin is missing, unlisted or changed, or the list is of another host or file"), refused)
+	}
+	if refused != nil {
+		return refused
 	}
 	for _, directory := range slices.Sorted(maps.Keys(held)) {
 		if l := layouts[directory]; !l.server {
