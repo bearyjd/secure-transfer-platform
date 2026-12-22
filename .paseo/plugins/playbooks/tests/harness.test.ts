@@ -1605,7 +1605,8 @@ steps:
 /** Pushes one commit for its task from a clone of its own, as STUB_TASKS says: pr (default), blocked, fail or conflict. */
 const STUB_TASK_SCRIPT = `#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys, tempfile
-task, step = os.environ["PLAYBOOK_INPUT_TASK_ID"], os.environ["PLAYBOOK_STEP_ID"]
+# Run as a block of route_task, a step's id has the block's before it.
+task, step = os.environ["PLAYBOOK_INPUT_TASK_ID"], os.environ["PLAYBOOK_STEP_ID"].rpartition(".")[2]
 mode = json.loads(os.environ.get("STUB_TASKS", "{}")).get(task, "pr")
 if step == "open":
     print(json.dumps({"outputs": {"pr_url": "https://example.invalid/pr/" + task}}))
