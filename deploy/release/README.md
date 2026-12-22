@@ -52,7 +52,9 @@ Copies made for one build under `~/.cache/stp-release/<engine>` (or
 `$XDG_CACHE_HOME`), and removed after it:
 
 - the **context**: what the Containerfile copies, only the kinds of file that a
-  build reads, without tests and `testdata`;
+  build reads, without tests and `testdata`, and `LICENSE` and
+  `THIRD-PARTY-NOTICES.md` of the repository root when the Containerfile copies
+  them;
 - the **modules**: the packages those sources import and no others, from the
   cache that `make dev-deps` fills (`--module-cache` names another), mounted
   read-only. Docker gets them as the named BuildKit context `stp-modules`,
@@ -89,9 +91,10 @@ are not that approval. Still outstanding before then:
 
 - **Rotation.** There is no rotation or revocation of keys and certificates
   (D-19, [KEYS-AND-CONFIG.md](../podman/KEYS-AND-CONFIG.md)).
-- **Notices.** The images hold neither this project's license nor the notices of
-  the third-party code compiled into them (`docs/ROADMAP.md`). They are needed
-  with anything that is distributed.
+- **Notices.** Anything distributed needs this project's license and the notices
+  of the third-party code compiled into it. An image has them only if its final
+  stage in the Containerfile copies `LICENSE` and `THIRD-PARTY-NOTICES.md`, and
+  no person has reviewed them for distribution (`docs/ROADMAP.md`).
 
 ## Tests
 
