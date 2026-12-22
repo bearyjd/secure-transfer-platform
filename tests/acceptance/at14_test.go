@@ -213,7 +213,7 @@ func whoMayConnect(b *dropBench) {
 	b.collects(n+": the accepted case", x)
 	second := b.under("a stranger's second package", x)
 	fresh := b.routePackage("a stranger's new package")
-	stranger := b.ca.Client(t, "gateway")
+	stranger := b.ca.Client(t, "gateway", netkit.ForDrop(t, b.dropName()))
 	for _, request := range []struct {
 		label, method, path, kind string
 		body                      []byte
@@ -256,14 +256,14 @@ func roleCertificates(t testing.TB, prog judge.Program) {
 		b.good(n + ": the accepted case")
 		b.stop(n)
 		elsewhere := netkit.NewAuthority(t, "another CA")
-		expired := b.ca.Client(t, "gateway", netkit.Expired())
+		expired := b.ca.Client(t, "gateway", netkit.Expired(), netkit.ForDrop(t, b.dropName()))
 		inside := wallClock() - 24*3600
 		for _, c := range []struct {
 			label    string
 			identity netkit.Identity
 			now      uint64
 		}{
-			{"a gateway certificate --client-ca did not issue", elsewhere.Client(t, "gateway"), testTime},
+			{"a gateway certificate --client-ca did not issue", elsewhere.Client(t, "gateway", netkit.ForDrop(t, b.dropName())), testTime},
 			{"an expired gateway certificate", expired, testTime},
 			{"an expired gateway certificate, with --now inside its validity", expired, inside},
 		} {

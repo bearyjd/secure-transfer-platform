@@ -183,7 +183,11 @@ func (w *world) certificates() {
 	for _, name := range []string{
 		"high-gateway", "low-gateway", "promotion", "high-management", "low-management",
 	} {
-		w.clients[name] = w.authority.Client(w.t, name)
+		drop := netkit.HighDropName
+		if strings.HasPrefix(name, "low-") {
+			drop = netkit.LowDropName
+		}
+		w.clients[name] = w.authority.Client(w.t, name, netkit.ForDrop(w.t, drop))
 		w.keep(name, w.clients[name])
 	}
 }

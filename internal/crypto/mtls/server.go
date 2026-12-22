@@ -57,7 +57,8 @@ type Server struct {
 // drop is HighDropName or LowDropName: the drop that the program is, by a role
 // it has established on its own, never one read from these files. The server's
 // certificate names that drop alone (see DropName), so a program that was given
-// the other drop's identity does not start.
+// the other drop's identity does not start. Every role certificate must have
+// exactly one URI subject alternative name, the synthetic role URI for drop.
 //
 // Any other drop value, a certificate that does not name the drop alone, a file
 // that is not in its form, a client authority that is not a certificate
@@ -65,14 +66,9 @@ type Server struct {
 // the server's key, and two roles with one key are ErrConfig. Whether a
 // certificate is trusted is judged at each connection, not here.
 //
-// A key is not under both drops, also across calls: a server's key that an
-// earlier call of this process took for a server of the other drop, or for a
-// role there, is ErrConfig, and so is a role's key that an earlier call took
-// for a server of the other drop. Only a call that returns a server counts.
-// This tells nothing of another process or host: there the keys are kept apart
-// by provisioning. One key as a role at both drops is still taken, because a
-// role certificate says nothing of a route (docs/requests/T-011.md, "One key
-// under both drops").
+// A server or role key already configured for the other drop in this
+// process is ErrConfig. Only successful NewServer calls count. Provisioning
+// must keep keys apart across processes and hosts.
 func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 	other, ok := drop.other()
 	if !ok {
@@ -101,6 +97,9 @@ func NewServer(drop DropName, files ServerFiles) (*Server, error) {
 		certificate, err := loadCertificate(files.Roles[name])
 		if err != nil {
 			return nil, fmt.Errorf("mtls: certificate of role %q: %w", name, err)
+		}
+		if !drop.roleNamedBy(certificate) {
+			return nil, fmt.Errorf("mtls: certificate of role %q does not name the drop %s: %w", name, drop, ErrConfig)
 		}
 		// The holder of the server's key could be this role.
 		if sameKey(certificate, identity.Leaf) {

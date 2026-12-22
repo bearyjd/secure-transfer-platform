@@ -193,7 +193,10 @@ func TestServerRefusesOtherClients(t *testing.T) {
 // it signed itself.
 func TestServerTrustsAnAuthorityAloneOnlyIfSelfSigned(t *testing.T) {
 	p := newPKI(t)
-	for name, tc := range authoritiesAlone(t, usage(x509.ExtKeyUsageClientAuth)) {
+	for name, tc := range authoritiesAlone(t, func(c *x509.Certificate) {
+		usage(x509.ExtKeyUsageClientAuth)(c)
+		roleAt(HighDropName)(c)
+	}) {
 		t.Run(name, func(t *testing.T) {
 			files := p.serverFiles()
 			files.ClientCA = tc.cert
@@ -385,11 +388,11 @@ func TestRoleOnlyFromAServer(t *testing.T) {
 // given a HIGH identity serves nobody.
 func TestServerIsItsOwnDrop(t *testing.T) {
 	a := newCA(t)
-	gateway := a.client(t)
 	for _, tc := range []struct{ drop, other DropName }{
 		{HighDropName, LowDropName},
 		{LowDropName, HighDropName},
 	} {
+		gateway := a.client(t, roleAt(tc.drop))
 		own, other := string(tc.drop), string(tc.other)
 		type startCase struct {
 			name  string

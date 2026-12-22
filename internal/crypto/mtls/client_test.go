@@ -689,11 +689,11 @@ func TestClientNeedsToBeAskedForItsCertificate(t *testing.T) {
 // URL and certificate files are all another drop's sends it nothing.
 func TestClientReachesItsOwnDropAlone(t *testing.T) {
 	a := newCA(t)
-	gateway := a.client(t)
 	for _, tc := range []struct{ drop, other DropName }{
 		{HighDropName, LowDropName},
 		{LowDropName, HighDropName},
 	} {
+		gateway := a.client(t, roleAt(tc.drop))
 		own, other := string(tc.drop), string(tc.other)
 		cases := []struct {
 			name    string

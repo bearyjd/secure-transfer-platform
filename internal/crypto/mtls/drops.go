@@ -60,15 +60,8 @@ func encodings(certificate *x509.Certificate) []string {
 	return found
 }
 
-// claim records the keys of a server of drop, its own and its roles', unless
-// one of them is under the other drop in a way that is refused:
-//
-//   - the server's key is the key of a server of the other drop, or of a role
-//     there;
-//   - a role's key is the key of a server of the other drop.
-//
-// It records nothing when it refuses. One key as a role at both drops is not
-// refused: see NewServer. drop and other are the two drops' names.
+// claim records the server and role keys together. If any key was already
+// configured for the other drop in either capacity, it records nothing.
 func (r *keyRecord) claim(drop, other DropName, own *x509.Certificate, roles []*x509.Certificate) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -79,8 +72,8 @@ func (r *keyRecord) claim(drop, other DropName, own *x509.Certificate, roles []*
 	}
 	for _, role := range roles {
 		for _, key := range encodings(role) {
-			if r.uses[key]&serving(other) != 0 {
-				return fmt.Errorf("mtls: a role has the key of a server of the drop %s: %w", other, ErrConfig)
+			if r.uses[key]&(serving(other)|asRole(other)) != 0 {
+				return fmt.Errorf("mtls: a role key is already configured under the drop %s: %w", other, ErrConfig)
 			}
 		}
 	}

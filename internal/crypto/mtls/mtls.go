@@ -20,9 +20,9 @@
 //     signed itself.
 //   - A client sends a request only to a server that asked for its certificate,
 //     and a server answers one only to a client that showed a role certificate.
-//   - A server starts only with a certificate that names its own drop alone,
-//     and with no key that this process has under the other drop as a server's,
-//     nor its own key as a role's there.
+//   - A server starts only with a certificate that names its own drop alone.
+//     No server or role key may be configured by NewServer under both drops
+//     in this process.
 //   - No session is resumed, and a resumed one is refused, so that every
 //     connection passes every check.
 //   - Key exchange groups, cipher suites and signature algorithms are the
@@ -37,7 +37,9 @@
 //   - A configured certificate's issuer, host and validity are not judged when
 //     it is loaded, only at each connection. Judged when it is loaded are that a
 //     configured authority is a certificate authority's certificate, and that a
-//     server's own certificate names its drop.
+//     server's own certificate names its drop. Both constructors also require
+//     every configured role certificate, including a client's own identity,
+//     to carry exactly the synthetic URI of its drop as its only URI name.
 //   - What a role may ask, how large a request or an answer may be, and what
 //     an answer means belong to the programs. An answer says what an
 //     authenticated peer replied; it is no receipt.

@@ -19,6 +19,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -59,6 +60,23 @@ func (i Identity) TLS() tls.Certificate {
 
 // Option changes one thing about a certificate that is made (section 5.2).
 type Option func(*x509.Certificate)
+
+// ForDrop sets the single synthetic role URI from section 5.1.
+func ForDrop(t testing.TB, drop string) Option {
+	t.Helper()
+	var side string
+	switch drop {
+	case HighDropName:
+		side = "high"
+	case LowDropName:
+		side = "low"
+	default:
+		t.Fatalf("unknown role drop %q", drop)
+	}
+	return func(c *x509.Certificate) {
+		c.URIs = []*url.URL{{Scheme: "urn", Opaque: "stp:synthetic:drop:" + side}}
+	}
+}
 
 // Expired makes a certificate whose validity ended an hour ago, having begun two
 // days ago.

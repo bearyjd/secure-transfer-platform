@@ -144,6 +144,9 @@ type Client struct {
 // or LowDropName: the drop the caller's own route leads to. Anything else, or a
 // file that is not in its form, is ErrConfig.
 //
+// ClientCert must carry the exact synthetic role URI for drop as its only URI
+// subject alternative name. A mismatch is ErrConfig.
+//
 // files.ServerCA is the certificate of a certificate authority: its basic
 // constraints say so, and a key usage extension, if it has one, includes
 // certificate signing.
@@ -170,6 +173,9 @@ func NewClient(serverURL string, drop DropName, files ClientFiles) (*Client, err
 	identity, err := loadIdentity(files.ClientCert, files.ClientKey)
 	if err != nil {
 		return nil, fmt.Errorf("mtls: client identity: %w", err)
+	}
+	if !drop.roleNamedBy(identity.Leaf) {
+		return nil, fmt.Errorf("mtls: client certificate does not name the drop %s: %w", drop, ErrConfig)
 	}
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13,

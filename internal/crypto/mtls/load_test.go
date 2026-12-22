@@ -311,7 +311,7 @@ func TestAnAuthorityWithoutKeyUsage(t *testing.T) {
 func TestLoadingJudgesTheFormAlone(t *testing.T) {
 	p := newPKI(t)
 	other := newCA(t, expired)
-	stale := other.server(t, expired, addresses("127.0.0.2"), usage(x509.ExtKeyUsageClientAuth))
+	stale := other.server(t, roleAt(HighDropName), expired, addresses("127.0.0.2"), usage(x509.ExtKeyUsageClientAuth))
 	files := p.clientFiles()
 	files.ServerCA, files.ServerCert = other.cert, stale.cert
 	files.ClientCert, files.ClientKey = stale.cert, stale.key
@@ -329,6 +329,7 @@ func TestLoadingJudgesTheFormAlone(t *testing.T) {
 func TestServerRoles(t *testing.T) {
 	p := newPKI(t)
 	again := template(t, "another name")
+	roleAt(HighDropName)(again)
 	sameKey := p.ca.issueFor(t, p.gateway.tls.PrivateKey.(*ecdsa.PrivateKey), again)
 	for name, roles := range map[string]map[string][]byte{
 		"none":                          nil,
@@ -354,8 +355,10 @@ func TestServerRoles(t *testing.T) {
 // role's certificate, which is public, and be that role.
 func TestNoRoleHasTheServersKey(t *testing.T) {
 	p := newPKI(t)
+	p.server = p.ca.server(t, roleAt(HighDropName))
 	own := p.server.tls.PrivateKey.(*ecdsa.PrivateKey)
 	tmpl := template(t, "test client")
+	roleAt(HighDropName)(tmpl)
 	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	sameKey := p.ca.issueFor(t, own, tmpl)
 	otherAuthority := newCA(t).issueFor(t, own, tmpl)
@@ -420,8 +423,11 @@ func TestServerURL(t *testing.T) {
 
 // A client is made for one of the two drops, and for nothing else.
 func TestClientNeedsADropName(t *testing.T) {
-	files := newPKI(t).clientFiles()
+	p := newPKI(t)
+	files := p.clientFiles()
 	for _, drop := range []DropName{HighDropName, LowDropName} {
+		p.gateway = p.ca.client(t, roleAt(drop))
+		files := p.clientFiles()
 		if c, err := NewClient(testURL, drop, files); c == nil || err != nil {
 			t.Errorf("%q: client %t, error %v", drop, c != nil, err)
 		}
