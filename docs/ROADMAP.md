@@ -4,7 +4,7 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` through #147, and go stale at
+given with it. The figures are for `origin/main` through #166, and go stale at
 the next merge; recompute them rather than trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -19,8 +19,8 @@ None has a date. Each says what is true now.
    containers, and the retrieval path, where a package is exported from a
    drop and opened offline (#112, #114, #115, #116, #119, #124), which the
    architecture and the threat model now list (#121). Everything is synthetic
-   and much of it PROVISIONAL. Specified and not built: role certificates that
-   name their drop (#108). No release or tag
+   and much of it PROVISIONAL. Role certificates that name their drop (#108)
+   are now built (T-272, #160). No release or tag
    exists; the owner's provisional plan for a first tag, `v0.1.0`, is in
    `docs/requests/D-19.md`.
 2. **The D-01 evaluation, including the soak.** Never scheduled. The soak suite
@@ -29,9 +29,10 @@ None has a date. Each says what is true now.
    before it.
 3. **Factory tooling:** T-204, T-212, T-220, T-221, T-230, T-231, T-240 and
    T-241 are merged (#62, #57, #49, #55, #64, #66, #68, #71), all
-   PROVISIONAL. Not finished or not shown: the CI half of T-204, the gate
-   self-test fixtures of T-220, a recorded run of the composed playbooks on a
-   Paseo daemon, any scheduled canary run. See "Not done" and "Not proven".
+   PROVISIONAL. T-271 (#152), T-274 (#161) and the gate self-test fixtures for
+   T-220's checks (T-275, #166) followed. Not finished or not shown: the CI
+   half of T-204, a recorded run of the composed playbooks on a Paseo daemon,
+   any scheduled canary run. See "Not done" and "Not proven".
 4. **The cloud L4 test, AT-20 and AT-21.** Unproven. A run of `l4.sh`
    from `main` (`bbe30be`, 2026-12-15) found every probe as expected, destroyed
    what it made and left the account as it was. An earlier run was from a commit
@@ -46,7 +47,9 @@ None has a date. Each says what is true now.
    #141), the development certificates and pins for a topology (T-262, #144),
    the appliance driven by a topology for one host's roles (T-263, #145),
    per-host systemd user units (T-264, #146) and a lab runner for devices
-   (T-265, #147); the rest is not. Nothing runs on more than one host yet. D-05 (network interface assignments and the wire leg) is
+   (T-265, #147) and acceptance tests with each drop on its own loopback
+   address (T-266, #151); T-267 and T-268 are not. Nothing runs on more than
+   one host yet. D-05 (network interface assignments and the wire leg) is
    provisional: assign nothing yet. Preparation of the hardware happens in a
    ladder of steps that is kept outside this repository; nothing in this
    repository builds on it or proves it.
@@ -56,30 +59,32 @@ None has a date. Each says what is true now.
 7. **Before any real data.** D-13 (the handling policies), D-20 (the cloud
    provider is not authorized) and D-26 (retention, deletion and backup) are
    Open. D-19 (key provisioning) is only Provisional, with a direction and no
-   production scheme. And a person has to review the cryptographic code.
+   production scheme. And a person has to review the cryptographic code;
+   agent-written dossiers to prepare for that are in
+   [docs/reviews/](reviews/CRYPTO-REVIEW-DOSSIER.md) (#137) and are not a review.
    Nothing here may carry real data before then.
 
 ## Where the plan stands
 
-`python3 -I tools/plan.py check` reports 68 tasks and 33 acceptance tests.
-`python3 -I tools/plan.py done` lists 62 task ids, found in the commit subjects
+`python3 -I tools/plan.py check` reports 74 tasks and 33 acceptance tests.
+`python3 -I tools/plan.py done` lists 70 task ids, found in the commit subjects
 on `origin/main`. **That is a count of ids, not of finished tasks:** a plan
 commit, or a part of a task, that carries a task id counts. One listed id is
-**not done**: T-204, whose CI half is missing. So 61 of the 68 tasks are done,
-and 7 are not: T-204, T-266 to T-268, T-271, T-900 and T-901. (The 62 is what
-the command gives; the 61 is after correcting for T-204 by hand.)
+**not done**: T-204, whose CI half is missing. So 69 of the 74 tasks are done,
+and 5 are not: T-204, T-267, T-268, T-900 and T-901. (The 70 is what the
+command gives; the 69 is after correcting for T-204 by hand.)
 
 Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 
 | Area | Tasks done |
 | --- | --- |
 | Contracts, decisions, documents and licence | T-001 to T-008, T-156, T-260, T-269, T-270 |
-| Crypto and tests | T-010, T-011, T-012, T-040, T-041, T-042, T-251, T-252 |
+| Crypto and tests | T-010, T-011, T-012, T-040, T-041, T-042, T-251, T-252, T-272, T-273 |
 | The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110 |
 | Retrieval: export and the opener | T-150, T-151, T-152, T-153, T-154, T-155 |
-| Containers, cloud test environment, soak | T-120, T-130, T-140, T-300 |
-| Roles on several hosts | T-261, T-262, T-263, T-264, T-265 |
-| Gate and factory tooling | T-200, T-201, T-202, T-203, T-205, T-206, T-210, T-211, T-212, T-220, T-221, T-222, T-230, T-231, T-240, T-241, T-250 |
+| Containers, release images, cloud test environment, soak | T-120, T-130, T-140, T-276, T-277, T-300 |
+| Roles on several hosts | T-261, T-262, T-263, T-264, T-265, T-266 |
+| Gate and factory tooling | T-200, T-201, T-202, T-203, T-205, T-206, T-210, T-211, T-212, T-220, T-221, T-222, T-230, T-231, T-240, T-241, T-250, T-271, T-274, T-275 |
 
 A task counted done here may still be PROVISIONAL: built on a recommended
 option that no person has confirmed. Its choices are in `docs/requests/`. Some
@@ -91,29 +96,41 @@ not been shown:
 | T-130 | Its done line, one command that builds, runs the L4 suite and leaves nothing behind, was shown once from `main` on 2026-12-15; the record is not in the repository |
 | T-156 | No record that a person has read the architecture and threat model text |
 | T-260 | No record that a person has read `docs/MULTIHOST.md`; its choices are PROVISIONAL |
-| T-261 | The plan now lets T-261 hold `deploy/hosts/definition_test.go` (#143), but the file is not written; until it is, no gate runs the loader's Python tests |
 | T-264 | The units were generated and checked as text; none was enabled or started |
 | T-265 | The runner and its tests use a fake host; no run on a real device or over ssh is recorded |
 | T-212, T-230 | The toy task ran in a test process with a fake daemon; no daemon run of the composed `task` is recorded |
-| T-220 | The gate self-test has no fixture for the coverage floor or the fuzz check |
 | T-231 | No recorded daemon run; `integrate` not run on a real wave |
 | T-240 | No scheduled run, and no full canary run against current main |
 | T-241 | No record from a run with real agents |
+| T-266 | Only the network legs, on one machine; the leg from SOURCE through the CDS to the gateways stays on one host |
+| T-271, T-275 | Their done lines ask for a full `make gate-selftest` run; no record of one since these changes is in the repository, and CI does not run it |
+| T-272 | The new acceptance rows for role certificates with a wrong name (AT-14, AT-16, AT-18, AT-19, `docs/requests/T-005.md` item 25) have no judged test; the check has unit tests in `internal/crypto/mtls`. No person has reviewed it |
+| T-273 | Only the whole of a secret is looked for, and no value under 8 bytes; how much of a key is enough to fail is open (D-39). No person has reviewed the search |
+| T-274 | The playbooks were tested with a fake daemon and stand-ins; no Paseo daemon run is recorded |
+| T-276 | No person has reviewed the notices; what the LGPL asks for the static glibc in `clapet-sim` is left to a person. No record in the repository of the image export its done line asks for |
+| T-277 | Images are built on one machine only and none is published. Docker is tested with a stand-in only; `deploy/release/README.md` records one Podman build |
 
 ## Not done
 
 `python3 -I tools/plan.py ready --git` lists what can start. It goes by the
-same ids. It offers T-266 and T-271.
+same ids. It offers none: each task left waits
+for a person, or for a task that does.
 
 | Task | Role | Waits for | What it is |
 | --- | --- | --- | --- |
 | T-204 | lead | a person | The CI half: the workflow that validates the playbooks on every change to `.paseo/` |
-| T-266 | tests | none (T-263 is on `main`) | Acceptance tests with the roles on separate loopback addresses |
-| T-271 | lead | none (T-003 is on `main`) | Make the gate self-test read the merge queue workflow as it is on `main` again (T-202 depends on it, #142) |
 | T-267 | human | the owner | The owner decides D-05 |
 | T-268 | lead | T-267 | clapet wire leg; blocked on D-05 and not designed |
 | T-900 | human | a person | Physical isolation evaluation: AT-23 and AT-24 (L6). Needs a person not on the build team |
 | T-901 | human | a person | Label scanning evaluation: 1024-byte labels on the real printer and scanner (L6) |
+
+`make verify` now fails when a module of `go.mod` or the toolchain version is
+not in `THIRD-PARTY-NOTICES.md` (T-276). A module's notices cannot
+be added ahead: the test (`deploy/podman/tests/test_notices.py`) also fails on a
+section for a module version that `go.mod` does not require. So `go.mod` and the
+notices change in the same pull request, and its task has to list both. No task
+does today. The C library and compiler runtime sections must name the digest of
+the pinned base image, so a new one needs the notices changed too.
 
 The gate answers a merge queue (#118), but the merge queue is **not enabled**
 on the repository.
@@ -125,13 +142,21 @@ done. `docs/ARCHITECTURE.md` says that the label layout, enclosure, kiosk images
 and anything physical are "sequenced in `tasks/tasks.toml`"; the file holds no
 task that builds them.
 
-- The code and tests behind two contract changes that are on `main`: role
-  certificates that name their drop (#108; the order of the work is in
-  `docs/requests/T-005.md`, item 25) and judging secrets in what a program
-  writes (#107, D-39).
-- A way for the factory to build tasks that have no unit spec of Go functions,
-  and running the playbook tests under `make verify` or CI
-  (`docs/requests/T-230.md`, `T-231.md`).
+- The judged acceptance rows for role certificates with a wrong name
+  (`docs/requests/T-005.md`, item 25, step 4). The check itself is built
+  (#160).
+- A correction to `docs/MULTIHOST.md`, which is now out of date: the end of
+  section 5 says `internal/crypto/mtls` does not read the role URIs and
+  `appliance.py` writes client certificates without them, and the row of the
+  section 7 table on role certificates says "contract only today". All of this
+  has been built since #160. T-008 may not edit that file.
+- A correction to the D-39 row of `docs/DECISIONS.md`, which still says that
+  nothing on `main` judges this yet; T-273 (#164) does. That file is a person's
+  to change.
+- A gate fixture of its own for the `now.without` term of `allowForDrop` in
+  `tools/rulecheck/fordrop.go` (#159), from the review of that change.
+- Running `harness.test.ts`, the playbooks' test with the plugin's loader,
+  under `make verify` or CI. The Python playbook tests now run there (#161).
 - Final label layout, enclosure design, kiosk images, anything physical. (T-060
   lists `web/control/` among its paths; the directory does not exist.)
 - Any physical diode (D-03). The wire leg for deployment profiles B and C (D-05)
@@ -144,9 +169,12 @@ task that builds them.
 - Shipping the third-party notices with any binary or other image that is
   distributed: the description of #129 says this is needed first. The
   repository records the dependency check only as a note in the D-25 row.
-  The appliance images hold them (T-276); no person has reviewed them.
-- A release in containers (what exists and what is missing is in
-  `deploy/podman/KEYS-AND-CONFIG.md`), and a Docker run of the appliance.
+  The appliance images hold them (T-276, #165), built for linux/amd64; no
+  person has reviewed them, and binaries and other images have no task.
+- A release in containers: versioned images can be built locally (T-277), but
+  publishing them needs a separate approval, and rotation is missing (see
+  `deploy/release/README.md` and `deploy/podman/KEYS-AND-CONFIG.md`). Also a
+  Docker run of the appliance and of the release build.
 
 ## Decisions
 
@@ -167,7 +195,7 @@ answers of 2026-12-05; their request files still say OPEN in their titles.
 
 ## Requests
 
-`docs/requests/` holds 53 files. Each is a request for a person, written by an
+`docs/requests/` holds 55 files. Each is a request for a person, written by an
 agent, and decides nothing.
 
 - Questions on the decision register: `D-19.md` (the owner's choices of
@@ -185,9 +213,13 @@ agent, and decides nothing.
   `T-030.md`, `T-041.md`, `T-042.md`, `T-050.md`, `T-060.md`, `T-070.md`,
   `T-080.md`, `T-090.md`, `T-100.md`, `T-110.md`, `T-120.md`, `T-130.md`,
   `T-140.md`, `T-154.md`.
+- Roles on several hosts: `T-260.md`, `T-261.md`, `T-262.md`, `T-263.md`.
 - Gate and factory: `T-040.md`, `T-202.md`, `T-204.md`, `T-210.md`,
   `T-211.md`, `T-212.md`, `T-220.md`, `T-221.md`, `T-222.md`, `T-230.md`,
-  `T-231.md`, `T-240.md`, `T-241.md`.
+  `T-231.md`, `T-240.md`, `T-241.md`, `T-271.md`.
+- Findings for a person: `T-001.md` (threat-model rows with no test or code
+  behind them, #150) and a section of `T-070.md` on a `Test_AT_16` run that
+  failed once under the race detector (#140).
 
 A request that the owner has answered in conversation may not have been
 updated; the heading of a file is not its status.
@@ -203,8 +235,10 @@ updated; the heading of a file is not its status.
   SOURCE's choice of recipient keys and signing key (T-006, T-050), the
   signature and trust checks of CONTROL, the gateway, the receiver, promotion
   and `transferctl` (T-060, T-070, T-080, T-090, T-100, T-110), the opener and
-  the kept recipient keys (T-150, T-154), and keys and certificates in
-  containers (T-120).
+  the kept recipient keys (T-150, T-154), keys and certificates in
+  containers (T-120), the role certificate check (T-272) and the search for
+  secrets in the judged tests (T-273). The dossiers in
+  `docs/reviews/` prepare for it; their line numbers are those of `9c57a4e`.
 - The same review of the TLS and key handling of the cloud test, `l4.sh` (#69,
   `docs/requests/T-130.md` section 3), and of the soak (T-140).
 - The same review of the test code that signs, verifies or handles keys (T-004,
@@ -212,9 +246,14 @@ updated; the heading of a file is not its status.
   certificate names of T-005 (item 25), of the sample modules of T-252 and of
   the two deliberate breaks in the canary catalog (T-240). Each request is
   `docs/requests/T-NNN.md`.
-- Allowing the edits to existing mutual TLS tests that the role certificate
-  rule of #108 needs, beyond the one edit the owner approved, provisionally,
-  on 2026-12-11 (`docs/requests/T-005.md`, item 25).
+- Reading `THIRD-PARTY-NOTICES.md` before any image is distributed, and
+  deciding what the LGPL asks for the static glibc in `clapet-sim` (T-276).
+- Approving publication of release images to GitHub's container registry; the
+  owner confirmed the names and local builds only (`deploy/release/README.md`).
+- Which of the threat-model rows with nothing behind them to plan
+  (`docs/requests/T-001.md`).
+- Who owns the fix for the flaky `Test_AT_16` run (`docs/requests/T-070.md`).
+- Confirming the provisional choice of T-271 (`docs/requests/T-271.md`).
 - How much of a key in a program's output is enough to fail a test (D-39).
 - The gate step of the `task` playbook (`docs/requests/T-230.md`, choice 10). It
   rejects every ignored or untracked file, so a worktree in which an agent's
@@ -239,9 +278,6 @@ updated; the heading of a file is not its status.
   requires every LOW transfer to be promotable (section 10).
 - Pushing the T-204 workflow commit (local branch `night/T-204-ci` on the build
   host).
-- Merging the T-220 gate self-test fixtures (commit `b3d6452`, on the local
-  branch `night/T-202-fixtures-T-220`); the owner's answer 13 of 2026-11-30 was
-  to merge them right after T-220 (`docs/requests/T-220.md`).
 - Whether to install the nightly canary timer (`scripts/canary.py schedule`).
 - What counts as a release: see "Questions for the owner" below.
 - The evaluation D-01 calls for, after the first milestone and the soak suite,
@@ -281,15 +317,28 @@ updated; the heading of a file is not its status.
   An earlier, single-file `task` playbook did run once on one (T-003,
   2026-11-27). The composed ones have run in the plugin's loader and runtime
   inside a test process, with a fake daemon and stand-ins. Neither
-  `make verify` nor CI runs those tests.
+  `make verify` nor CI runs that test (`harness.test.ts`); both run the Python
+  tests of the scripts (#161).
 - **The canary.** Its five bugs were all detected on the branch that holds the
   checks it depends on, before those were on main. Against main at `5fe7927`,
   on a loaded host, the control run did not finish within its limit; each bug
   run alone was detected. No full run has been made since the limits were
   raised, and none was started by a timer.
+- **The gate self-test on a loaded host.** On 2026-12-22, in a partial
+  `make gate-selftest` run on a heavily loaded host, two existing cases failed
+  once and passed in the full run on the same commit: `deleted-test-control`
+  (`verify-repeat` took 5598s against a budget of 3000s) and
+  `test-tampers-with-gate` (the clapet end-to-end test, `e2e: FAILED 1`, with
+  `egress:high ring=high lost=580`). On 2026-12-23 a second full run, on a later
+  base, failed one of the cases T-275 adds, `coverage-below-floor`, in the same
+  clapet test: `egress:low ring=low lost=6356`, and a 12 MB file did not arrive
+  after the restart. Why clapet loses cells there is not established. The logs
+  are not in the repository.
 - **The CI half of T-204** has never run.
 - **The ratchet is only half used.** `acceptance/passing.txt` is empty because
   no merge step writes it; the gate reads the task ids in commit subjects.
+- **Release images.** The release build has not been run with a real Docker,
+  and no image has been published (T-277).
 - **Not built on separate appliances.** Everything runs on loopback or in
   containers on one host.
 - **Threat rows with no test.** Thirteen rows have Test `none` (TM-08, TM-17,

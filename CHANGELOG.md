@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #147). Which point
+date with `origin/main` through #166). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -18,8 +18,10 @@ How to read an entry:
 
 - `#NN` is the squash-merged pull request on `origin/main`; `T-NNN` is the
   task in [tasks/tasks.toml](tasks/tasks.toml); `D-NN` is a record in
-  [docs/DECISIONS.md](docs/DECISIONS.md). Each entry can be found with
-  `git log --oneline --grep '(#NN)'`.
+  [docs/DECISIONS.md](docs/DECISIONS.md). An entry can be found with
+  `git log --oneline --grep '(#NN)'`; some commit subjects carry no number
+  (#127, #137 and #149 to #156 among them), and `gh pr view NN` gives their
+  commit.
 - **PROVISIONAL** means built on a recommended option that no person has
   confirmed. It is a default for synthetic-data development, not a decision.
   Every task marked provisional has its choices in `docs/requests/T-NNN.md`.
@@ -37,8 +39,13 @@ How to read an entry:
 ### Project
 
 - A project icon, `docs/assets/`. T-270, #133.
-- The appliance images hold `LICENSE` and `THIRD-PARTY-NOTICES.md`. No person
-  has reviewed the notices. T-276.
+- The appliance images hold `LICENSE` and `THIRD-PARTY-NOTICES.md`. The notices
+  hold the texts for the modules `go.mod` requires, the Go standard library and
+  runtime, and the C library and compiler runtime linked statically into
+  `clapet-sim`; `deploy/podman/tests/test_notices.py` fails when an image stage,
+  the build context or the notices lack one. No person has reviewed the
+  notices, and what the LGPL asks for the static glibc is left to a person.
+  T-276, #165.
 
 ### SOURCE, CONTROL, gateway, receiver, promotion and transferctl
 
@@ -88,12 +95,12 @@ containers on one host. None has run on separate appliances.
   `control sync` and `control import`; signed receipt counts (option D) are
   not decided, so a withheld receipt is not detected.
 
-- **Specified, not built:** each role certificate names its drop, and a drop
-  refuses one that does not (ACCEPTANCE sections 5.1 to 5.3). T-005, #108,
-  PROVISIONAL, cryptographic, needs a person. No code or test changed, so no
-  program refuses such a certificate yet. The order of the code and test
-  changes, and the edits to existing tests that the owner has to allow first,
-  are in `docs/requests/T-005.md`, item 25.
+- Each role certificate names its drop, with one synthetic URI, and the mutual
+  TLS wrapper refuses one that does not, at a server and at a client
+  (ACCEPTANCE sections 5.1 to 5.3). The contract is T-005, #108; the code and
+  the makers of certificates are T-272, #160. Certificates made before must be
+  made again. PROVISIONAL, cryptographic, needs a person. The new acceptance
+  rows for it in `docs/requests/T-005.md`, item 25, have no judged test yet.
 
 ### Retrieval: export a package and open it, offline
 
@@ -140,8 +147,9 @@ valid signed receipt.
 - `NewServer` refuses a server key that is a server's or a role's key under
   the other drop, and a role key that is a server's key there. A role key
   used as a role at both drops is not refused, so this is the first step only
-  (`docs/requests/T-011.md` section 10). The second, binding a role certificate
-  to its drop, is now in the contract (T-005, #108) and not in the code.
+  (`docs/requests/T-011.md` section 10). That was the state at #95. T-272
+  (#160) added the second step, binding a role certificate to its drop, and now
+  also refuses one role key under both drops in a process.
   T-011, #95, PROVISIONAL.
 - Acceptance tests may import `filippo.io/age` to decrypt packages with keys
   the test made. T-012, #56, PROVISIONAL, cryptographic, needs a person.
@@ -192,9 +200,17 @@ valid signed receipt.
 - The toolchain and appliance images build with Go 1.27.5, which fixes four
   standard library advisories reported by `govulncheck`. T-003, #105 (T-003 may
   change `deploy/podman/Containerfile`: plan, #104).
+- A release build (`deploy/release/build.py`): builds the nine final images of
+  the appliance with Docker or Podman on this machine, tagged with a version,
+  from an allow list that stops on recognised key or certificate material, and
+  writes a manifest of local image ids. It neither logs in nor pushes, and no
+  image has been published; publishing needs a separate approval. Docker is
+  tested with a stand-in only. T-277, #162. It also takes `LICENSE` and
+  `THIRD-PARTY-NOTICES.md` of the repository root into the build context when
+  the Containerfile copies them. T-277, #163.
 - Known gaps: enabling the units, boot and lingering have not been tried;
-  there is no release in container images; Docker is untested. `init` makes
-  no mark for `control retire`, so a person makes both first; and a LOW
+  there is no published release in container images; Docker is untested.
+  `init` makes no mark for `control retire`, so a person makes both first; and a LOW
   transfer that is not promotable is never reconciled by CONTROL
   (`docs/requests/T-120.md`, sections 8 and 10).
 
@@ -210,7 +226,8 @@ valid signed receipt.
   `certs check` refuses a client directory whose `drop.pem` does not name its
   own drop alone, so a HIGH client pinned to the LOW drop's certificate is
   refused. PROVISIONAL, **built**; synthetic names, development keys only.
-  T-262, #144.
+  T-262, #144. Since T-272 (#160) `certs check` reports both a changed pin and
+  a directory that does not load.
 - The appliance driven by a topology: one host's roles only
   (`deploy/podman/`). PROVISIONAL, **built**; no second host has run it. T-263,
   #145.
@@ -224,6 +241,13 @@ valid signed receipt.
   delivered only if CONTROL shows it RECONCILED on a valid signed HIGH receipt.
   PROVISIONAL, **built**; it runs the single-host appliance, not roles on
   several hosts, and no run on a real device is recorded. T-265, #147.
+- `make verify` now runs the topology loader's Python tests
+  (`deploy/hosts/definition_test.go`). T-261, #149.
+- Acceptance tests with each drop on its own loopback address, from a topology
+  file: the gateway and CONTROL legs over pinned mutual TLS, and refusals of a
+  wrong pin, a wrong name, an expired authorization and a HIGH transfer offered
+  to a LOW path (`tests/acceptance/multihost/`). PROVISIONAL; one machine only.
+  T-266, #151.
 
 ### Decision records
 
@@ -231,6 +255,13 @@ valid signed receipt.
   deciding nothing: new `docs/requests/` files for D-01, D-03, D-13, D-20,
   D-21, D-22, D-23 and D-26, and a marked section added to the D-19, D-39 and
   D-40 requests. `docs/DECISIONS.md` is not changed. #138.
+- Dossiers to prepare a person's cryptographic review, written by agents:
+  `docs/reviews/CRYPTO-REVIEW-DOSSIER.md` and 33 files under
+  `docs/reviews/dossiers/`. They are not a review. Their line numbers are those
+  of `9c57a4e`, before T-272. T-001, #137.
+- Requests: threat-model rows with no test or code behind them
+  (`docs/requests/T-001.md`, T-001, #150), and a `Test_AT_16` run that failed
+  once under the race detector (`docs/requests/T-070.md`, T-070, #140).
 
 ### Cloud test environment
 
@@ -280,6 +311,19 @@ valid signed receipt.
   not enabled**, and no queued entry has exercised this.
 - The self-test pass budget was raised from 60 to 150 seconds. T-003, #78,
   PROVISIONAL.
+- The gate self-test evaluates the workflow's `||` and `format()` expressions
+  again and its scratch-task patch applies. T-271, #152. No record of a full
+  `make gate-selftest` run since that change is in the repository.
+- Gate self-test fixtures for the two checks of `make verify-quality`: a
+  control and a rejecting case for the provisional D-28 coverage floor, and the
+  same for a missing fuzz target (`tests/gate-selftest/`). T-275, #166.
+- The judged-test rule lets one change pass: one `netkit.ForDrop` argument
+  added last to a call of `Client` on a `netkit.Authority`
+  (`tools/rulecheck/fordrop.go`), approved by the owner for T-272. T-003, #159.
+- `plan.py changes T-008` accepts two reviewed appends to the plan and one
+  amendment of T-272's paths, checked against the base plan, with tests
+  (`tools/test_roadmap.py`, `tools/test_bundle_scope.py`). T-003, #154, #155,
+  #157.
 - `make verify-red` (new tests must fail on base and pass on the branch), T-210,
   #50; `make unit-check` and `make next-unit`, T-211, #46; a reference decoder
   that cross-checks the golden vectors, T-222, #43; the gate self-test
@@ -294,15 +338,18 @@ valid signed receipt.
   `tools/plan.py promote`; the ratchet rests on the task ids in commit
   subjects. Acceptance tests exist for 29 of the 33 ids: AT-20 and AT-21 (L4)
   and AT-23 and AT-24 (L6) have none.
-- **Specified, not built:** the judged tests of SOURCE, the gateway, the
-  receiver, promotion and CONTROL are to fail a run whose standard output or
-  error holds a secret (ACCEPTANCE section 2.3; D-39). T-004, #107,
-  PROVISIONAL. No test judges it yet, and how much of a key is enough to fail
-  is open and needs a person.
+- The judged tests fail a run of SOURCE, the gateway, the receiver, promotion or
+  CONTROL whose standard output or error holds the whole of a secret, as bytes,
+  in hexadecimal or in base64 (ACCEPTANCE section 2.3; D-39): a private key the
+  program was given, a content, a random provenance text or a package the test
+  made. A part, or a value under 8 bytes, is not looked for; how much of a key
+  is enough to fail is open and needs a person. The contract is T-004, #107; the tests are T-273, #164.
+  PROVISIONAL.
 - `make verify-quality`: at least 90% of the changed lines of Go are run by
   their package's tests (D-28), and an exported function that takes input from
   outside has a fuzz target. The gate runs it. T-220, #49, PROVISIONAL. The
-  gate self-test fixtures for it, which its task asks for, are not on `main`.
+  gate self-test fixtures for it, which its task asks for, came with T-275
+  (#166).
 - `make verify-mutation`: the tests must fail on at least 70% of the edits
   made to the changed functions (D-29). **The gate does not run it**; the
   `task` playbook does. T-221, #55, PROVISIONAL; a bare function in a package
@@ -316,6 +363,12 @@ valid signed receipt.
 - `spec_tests` and `units`: a tests writer on another provider writes the unit
   spec and the failing tests, and an implementer builds one function at a time,
   within the D-30 limits. T-212, #57, PROVISIONAL.
+- The factory starts `route_task` for each ready implementer task: one with a
+  Go package in its paths runs `task`, one without runs `task_without_go`,
+  which has one implementation step and no tests writer. A plan in which an
+  implementer claims a protected path is refused. `make verify` runs the Python
+  tests of the playbooks' scripts. T-274, #161. Tested with a fake daemon; no
+  daemon run is recorded.
 - `harness`: validates the playbooks with the plugin's loader at a pinned
   commit, then runs `make gate-selftest`. T-204, #62, PROVISIONAL. **The CI
   half of T-204 is not done:** the workflow that validates the playbooks on
@@ -325,7 +378,8 @@ valid signed receipt.
   (#130).
 - `task` is composed of `spec_tests`, `units`, `quality`, `gate`, `review`, a
   person's approval and `deliver`. T-230, #64, PROVISIONAL. It starts with a
-  unit spec of Go functions, so it cannot build a task that has none. Its gate
+  unit spec of Go functions; a task without Go goes to `task_without_go`
+  (above). Its gate
   step rejects every ignored or untracked file, so a worktree in which an
   agent's hooks wrote files is rejected; a person has to choose how to handle
   that before the step is relied on (`docs/requests/T-230.md`, choice 10).
@@ -339,14 +393,15 @@ valid signed receipt.
   nightly systemd timer and installs nothing. T-240, #68, PROVISIONAL. Two of
   the bugs deliberately break a check in `internal/crypto`, in scratch copies
   only, and need a person's review.
-- Metrics and `escape_fix`: a run of `task` or `escape_fix` leaves one record
+- Metrics and `escape_fix`: a run of `route_task` (since T-274, #161), `task`
+  or `escape_fix` leaves one record
   on the host that ran it, except where it is canceled, its manager is lost or
   the record cannot be written; `escape_fix` has the lower-level test seen to
   fail before the fix (`docs/PROCESS.md` sections 10, 12 and 13). T-241, #71,
   PROVISIONAL.
 - Renovate for Go modules only. T-250, #16.
 - A change log, a roadmap, a README and a code map that claim nothing `main`
-  does not hold. T-007, #77; T-008, #101 and #131.
+  does not hold. T-007, #77; T-008, #101, #131, #136 and #148.
 - Plan changes, each by a lead: the factory tasks T-200 to T-241 (#10); T-205
   and T-206 (#19); T-250 (#15); T-010 and T-040 unblocked, merged tasks' tests
   required, T-300 (#28); judge acceptance tests from outside the code under
@@ -355,17 +410,21 @@ valid signed receipt.
   change `deploy/podman/Containerfile` (#104); T-251 added and T-204 depends on
   T-212 (#109); T-150 to T-156 and AT-31 to AT-33 for retrieval, PROVISIONAL
   (#110); T-252 added (#120); T-260 to T-268, roles on separate hosts and a
-  remote test runner (#123). T-260 to T-268 are **not done**: only their plan
-  is on `main`, though `plan.py done` lists T-260. T-221 made to depend on
-  T-220 as well, and T-269 added for the LICENSE file (#127, whose commit on
-  `main`, `b72fb44`, carries no number); T-270 added for the project icon
-  (#132).
+  remote test runner (#123), of which T-267 and T-268 are **not done**. T-221
+  made to depend on T-220 as well, and T-269 added for the LICENSE file (#127,
+  whose commit on `main`, `b72fb44`, carries no number); T-270 added for the project icon
+  (#132); T-261 may hold `deploy/hosts/definition_test.go` (#143); T-271
+  added, T-202 made to depend on it, and T-205 allowed to hold
+  `scratch-tasks.patch` (#142); T-272, T-274, T-275 and T-277
+  added (#153), and T-272 given the host certificate bundle checker (#156);
+  T-273 and T-276 added (#158).
 - Known gaps: **the current composed playbooks have no recorded run on a Paseo
   daemon.** An earlier, single-file `task` playbook ran once on one (T-003,
   2026-11-27; its run record is kept on the build host, not in the repository).
   The tests of the current ones use the plugin's loader and runtime in a test
-  process with a fake daemon and stand-ins, and neither `make verify` nor CI
-  runs them. No scheduled canary run is recorded, and no full canary run has
+  process with a fake daemon and stand-ins; `make verify` runs the Python
+  tests of the scripts and neither it nor CI runs `harness.test.ts`. No
+  scheduled canary run is recorded, and no full canary run has
   been made against current main: the last attempt's control run did not finish
   within its limit on a loaded host (`docs/requests/T-240.md`).
 

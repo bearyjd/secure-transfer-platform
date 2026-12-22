@@ -21,7 +21,11 @@ version tag and no GitHub release. What `main` holds, as of the last update of
   and `make demo`, which runs the milestone demonstration on loopback with
   synthetic keys and data. Also built: taking a collected package out of a
   drop (`receiver export`) and opening it offline (`cmd/opener`); nothing is
-  called delivered without a valid signed receipt. How many tasks are done is
+  called delivered without a valid signed receipt. Role certificates name
+  their drop (provisional, not reviewed by a person). The judged tests of
+  SOURCE, the gateway, the receiver, promotion and CONTROL fail a run whose
+  output holds a whole secret (provisional; how much of a key is enough stays
+  open, D-39). How many tasks are done is
   `python3 -I tools/plan.py done`, which counts any commit that carries a
   task id; [docs/ROADMAP.md](docs/ROADMAP.md) says which are really not done.
 - **Built, not shown in real use:** the definitions of a single-host
@@ -32,10 +36,11 @@ version tag and no GitHub release. What `main` holds, as of the last update of
   evidence. AT-20 and AT-21 are unproven.
   The current composed agent playbooks have no recorded run on a Paseo daemon,
   no scheduled canary run is recorded, and no full canary run has been made
-  against current `main`.
+  against current `main`. A script builds versioned images locally
+  (`deploy/release/`); it has not been run with a real Docker, and no image is
+  published.
 - **Specified only:** the L4 and L6 behaviours (AT-20, AT-21, AT-23, AT-24),
-  which have no test; role certificates that name their drop; judging secrets
-  in what a program writes; and the designs in `docs/requests/`.
+  which have no test; and the designs in `docs/requests/`.
 - **Not here:** a physical diode, accreditation, printer and scanner
   integration, separate appliances (a topology loader, certificates, a per-host
   appliance and units are built; no second host has run them). Hybrid
@@ -90,3 +95,5 @@ The cross-domain device is clapet, in `clapet/`. It is software.
 ## License
 
 AGPL-3.0-or-later (D-25). The text of the license is in [LICENSE](LICENSE).
+The third-party notices for the appliance images are in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); no person has reviewed them.
