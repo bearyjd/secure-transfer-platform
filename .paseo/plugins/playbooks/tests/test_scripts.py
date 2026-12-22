@@ -148,10 +148,8 @@ class Repo(unittest.TestCase):
         given.update({f"PLAYBOOK_INPUT_{k.upper()}": v for k, v in inputs.items()})
         given.update(env)
         # Run as the plugin runs it: by its path, through its shebang.
-        # The limit only ends a script that hangs: make verify runs these tests on
-        # hosts that are busy with other work.
         return subprocess.run([f".paseo/plugins/playbooks/scripts/{name}"], cwd=self.repo, env=given,
-                              capture_output=True, text=True, timeout=600)
+                              capture_output=True, text=True, timeout=60)
 
     def reported(self, out):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)

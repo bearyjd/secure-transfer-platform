@@ -482,9 +482,11 @@ def tampered(root, task, spec_commit, judge=JUDGE, unit_spec=True):
 def off_route(root, base, judge=JUDGE):
     """Why the change since base, the commit a task without a Go package started
     from, cannot be judged as one, or None (T-274). There is no tests author's
-    commit here: what judges the change, and every test file and all test data,
-    must be as they are at base, and no .go file may be added, changed or
-    deleted, because nothing on this route had its tests written first."""
+    commit here: what judges the change and the testdata files of base must be as
+    they are at base, and no .go file, test or not, may be added, changed or
+    deleted, because nothing on this route had its tests written first.
+    A test in another language is not guarded: the task may have to change it, and
+    whether that weakens it is for the review and the person to judge."""
     now = head(root)
     if run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", base, now], root).returncode != 0:
         return f"the commit the task started from, {base}, is not in the history of HEAD"

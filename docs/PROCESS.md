@@ -325,6 +325,9 @@ What is different without Go:
   to test data that was there, to `go.mod`, `go.sum` or `vendor/`, or to what
   judges the change. `make verify-quality` and `make verify-mutation` still run;
   they judge Go, so here they find nothing to judge.
+- A test in another language that the task's paths cover may be changed or
+  deleted without the quality step rejecting it. Whether that weakens the test
+  is for the review and the person to judge.
 - **Nobody else writes a test first.** What shows that the change is right is
   for the review and the person to judge.
 
