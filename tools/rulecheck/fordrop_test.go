@@ -40,6 +40,10 @@ func (a Authority) Client(t testing.TB, role string, options ...Option) Identity
 }
 
 func (a Authority) Server(t testing.TB, options ...Option) Identity { return Identity{"server"} }
+
+type Other struct{}
+
+func (Other) Client(t testing.TB, role string, options ...Option) Identity { return Identity{role} }
 `
 
 const netkitHead = netkitBase + `
@@ -210,6 +214,14 @@ func TestJudgedForDrop(t *testing.T) {
 				{"func start(", "type Authority struct{}\n\nfunc (Authority) Client(testing.TB, string, ...netkit.Option) (i netkit.Identity) { return }\n\nfunc start("}},
 			edits: [][2]string{{`Client(t, "management")`, `Client(t, "management", ` + dropArg + `)`}},
 			want:  `BASE's check "Authority{}.Client(t, \"management\")"`},
+		"on another netkit type's Client": {
+			before: to(`netkit.Other{}.Client(t, "management")`),
+			edits:  [][2]string{{`Client(t, "management")`, `Client(t, "management", ` + dropArg + `)`}},
+			want:   `BASE's check "netkit.Other{}.Client(t, \"management\")"`},
+		"the call made once more": {
+			before: [][2]string{{"b.gateway = " + management, management}},
+			edits:  [][2]string{{management, "ca.Client(t, \"management\", " + dropArg + ")\n\tca.Client(t, \"management\", " + dropArg + ")"}},
+			want:   lost},
 		"a local function of the name": {edits: to(`ca.Client(t, "management", ForDrop(t, "high"))`),
 			add: "\nfunc ForDrop(testing.TB, string) netkit.Option { return netkit.Expired() }\n", want: lost},
 		"a variable with the package's name": {edits: to(`ca.Client(t, "management", netkit.ForDrop(t, "high"))`),
