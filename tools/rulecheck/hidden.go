@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"fmt"
 	"go/ast"
-	"go/printer"
 	"go/token"
 	"slices"
 	"sort"
@@ -407,7 +406,7 @@ func secondMethods(old *testTree, bdecls []decl, bcalls []check, head *testTree,
 // shown by where it is, which matches nothing at BASE.
 func (t *testTree) text(n ast.Node) string {
 	var buf bytes.Buffer
-	if err := printer.Fprint(&buf, t.fset, n); err != nil {
+	if err := printWithout(&buf, t.fset, n, t.dropped); err != nil {
 		return fmt.Sprintf("unprintable at %s: %v", t.fset.Position(n.Pos()), err)
 	}
 	return strings.Join(strings.Fields(buf.String()), " ")

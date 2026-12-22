@@ -45,7 +45,9 @@
 // longer runs as it did, in the test or in what it reaches (judged.go),
 // including a call of or with something that holds a check, such as a closure
 // or a method of a value built around the testing value (holding.go); and an
-// addition that can give a check's text another meaning (hidden.go).
+// addition that can give a check's text another meaning (hidden.go). One edit is
+// let pass: a netkit.ForDrop argument added, last, to a call of Client on a
+// netkit.Authority (fordrop.go).
 //
 // These checks read source. They do not prove that a test is honest. They are
 // known not to see:
