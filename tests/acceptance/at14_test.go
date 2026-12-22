@@ -256,7 +256,7 @@ func roleCertificates(t testing.TB, prog judge.Program) {
 		b.good(n + ": the accepted case")
 		b.stop(n)
 		elsewhere := netkit.NewAuthority(t, "another CA")
-		expired := b.ca.Client(t, "gateway", netkit.ForDrop(t, b.dropName()), netkit.Expired())
+		expired := b.ca.Client(t, "gateway", netkit.Expired(), netkit.ForDrop(t, b.dropName()))
 		inside := wallClock() - 24*3600
 		for _, c := range []struct {
 			label    string
