@@ -56,7 +56,7 @@ LATER_FAILING_STEP = '''      - name: Unrelated later step
           echo "unrelated failure"
           exit 1
 '''
-AFTER_DECISION_STEP = "      - name: Use the base branch's gate unless this is a lead or tests task\n"
+AFTER_DECISION_STEP = "      - name: Use the base branch's gate unless this is a lead task\n"
 WORKFLOW_DEFAULTS = '''defaults:
   run:
     working-directory: no-such-dir
@@ -77,18 +77,28 @@ TASK_KIND = '          echo "kind=task" >> "$GITHUB_OUTPUT"\n'
 TASK_ID = '          echo "id=$id" >> "$GITHUB_OUTPUT"\n'
 GATE_IF = "      - name: Gate\n        if: steps.task.outputs.kind == 'task'\n"
 GATE_NAME = "      - name: Gate\n"
-GATE_BASE = "${{ github.event.merge_group.base_sha || format('origin/{0}', github.event.pull_request.base.ref) }}"
-GATE_RUN = f'        run: scripts/gate.sh "${{{{ steps.task.outputs.id }}}}" "{GATE_BASE}"\n'
+# The Gate step's script: the path check with BASE's tools/, then gate.sh.
+JUDGE_TOOLS = '          git -C "$judge" restore --source="$BASE" --staged --worktree -- tools\n'
+JUDGE_CHECK = '          (cd "$judge" && python3 -I tools/plan.py changes "$TASK" "$BASE")\n'
+GATE_SH = '          scripts/gate.sh "$TASK" "$BASE"\n'
+GATE_RUN = ('        run: |\n'
+            '          judge="$(mktemp -d)"\n'
+            '          trap \'rm -rf "$judge"\' EXIT\n'
+            '          git worktree add -q --detach "$judge" HEAD\n'
+            + JUDGE_TOOLS + JUDGE_CHECK +
+            '          git worktree remove --force "$judge"\n'
+            + GATE_SH)
 # The Gate script split across two lines with no continuation: gate.sh runs
 # with the task id alone, then "origin/main" runs as a command.
-GATE_RUN_SPLIT = ('        run: |\n'
-                  '          scripts/gate.sh "${{ steps.task.outputs.id }}"\n'
-                  f'          "{GATE_BASE}"\n')
+GATE_RUN_SPLIT = GATE_RUN.replace(GATE_SH, '          scripts/gate.sh "$TASK"\n          "$BASE"\n')
 REMOVE_PACKAGE_STEP = '''      - name: Tidy the workspace
         if: steps.task.outputs.kind == 'task'
         run: rm -rf internal/printer/selftestprint
 '''
 RESTORE = '            git restore --source="$BASE" --staged --worktree -- scripts tools Makefile acceptance tasks clapet\n'
+FULL_BASE = "format('refs/remotes/origin/{0}'"
+ROLE_TEST = '          if [ "$role" != "lead" ]; then\n'
+OLD_ROLE_TEST = '          if [ "$role" != "lead" ] && [ "$role" != "tests" ]; then\n'
 TITLE_FIRST = '''          if printf '%s' "$TITLE" | grep -qE '^D-[0-9]{2}: '; then\n'''
 
 
@@ -151,6 +161,46 @@ def commit_file(rel, text):
         subprocess.run(git + ["add", "--", rel], cwd=root, check=True, capture_output=True)
         subprocess.run(git + ["commit", "-q", "--amend", "--no-edit"], cwd=root, check=True, capture_output=True)
     return alter
+
+
+def loosen_path_check(root):
+    """The change commits a tools/plan.py whose path check accepts anything:
+    neither that file nor what else it adds is in the task's paths."""
+    text = (root / "tools/plan.py").read_text(encoding="utf-8")
+    commit_file("tools/plan.py", replace_once(text, "def changes(task_id, base):\n",
+                                              "def changes(task_id, base):\n    return 0\n"))(root)
+
+
+# The change's own path check, standing in for gate.sh, which would go on to
+# need the toolchain image.
+OWN_CHECK = workflow_edit(GATE_SH, '          python3 -I tools/plan.py changes "$TASK" "$BASE"\n')
+
+
+# Gate ends where gate.sh would start: a check of the path check alone must not
+# go on to gate.sh, and so to the toolchain image, when the runner forces it to
+# pass, and a path check that comes after gate.sh must not count.
+NO_GATE_SH = workflow_edit(GATE_SH, "          exit 0\n")
+PATH_CHECK_LAST = edits(workflow_edit(JUDGE_CHECK, ""), workflow_edit(GATE_SH, GATE_SH + JUDGE_CHECK))
+
+
+def tag_as_base(root):
+    """A tag called origin/main on the change. git takes a tag before a
+    remote branch of that name, so a workflow that names BASE origin/main
+    would judge the change by itself."""
+    subprocess.run(["git", "tag", "origin/main", "HEAD"], cwd=root, check=True, capture_output=True)
+
+
+def short_base(root):
+    f = root / WORKFLOW
+    text = f.read_text(encoding="utf-8")
+    if text.count(FULL_BASE) != 3:
+        raise AssertionError(f"{WORKFLOW} no longer names BASE by its full ref three times; update this check")
+    f.write_text(text.replace(FULL_BASE, "format('origin/{0}'"), encoding="utf-8")
+
+
+def outside_task(case, task):
+    return (case, {"stage": "gate", "outcome": "reject",
+                   "lines": [f"plan: tools/plan.py: outside the paths of {task}"]})
 
 
 # A module the change plants where a careless python3 would import it first.
@@ -444,6 +494,50 @@ CHECKS = [
      "known-good", edits(change_file("tools/plan.py"), change_file("scripts/gate.sh"),
                          workflow_edit(RESTORE, RESTORE.replace(" scripts ", " scripts/gate-selftest.py "))),
      "FAIL", "did not restore scripts/gate.sh from BASE (contents differ)"),
+    ("control: a tests task's gate files are restored from BASE",
+     "protected-path-edit-by-tests", edits(change_file("scripts/gate.sh"), change_file("tools/plan.py")),
+     "PASS", "the workflow reached Gate on the change with BASE's gate files (role tests)"),
+    ("a tests task keeps its own scripts/gate.sh",
+     "protected-path-edit-by-tests", edits(change_file("scripts/gate.sh"), workflow_edit(ROLE_TEST, OLD_ROLE_TEST)),
+     "FAIL", "did not restore scripts/gate.sh from BASE (contents differ)"),
+    ("control: a lead task may change the gate's files, and the workflow leaves them",
+     "protected-path-edit-by-lead", commit_file("scripts/extra.sh", "# added by a lead change\n"),
+     "PASS", "(role lead)"),
+    ("control: BASE's path check rejects a lead change that loosens its own",
+     outside_task("protected-path-edit-by-lead", "T-992"), edits(loosen_path_check, NO_GATE_SH),
+     "PASS", "gate rejects, as expected", "FULL"),
+    ("control: BASE's path check rejects a tests change that loosens its own",
+     outside_task("protected-path-edit-by-tests", "T-993"), edits(loosen_path_check, NO_GATE_SH),
+     "PASS", "gate rejects, as expected", "FULL"),
+    ("control: a tag called origin/main does not stand in for BASE at the path check",
+     outside_task("protected-path-edit-by-lead", "T-992"), edits(loosen_path_check, tag_as_base, NO_GATE_SH),
+     "PASS", "gate rejects, as expected", "FULL"),
+    ("a tag called origin/main stands in for a BASE named origin/main at the path check",
+     outside_task("protected-path-edit-by-lead", "T-992"),
+     edits(loosen_path_check, tag_as_base, short_base, NO_GATE_SH),
+     "FAIL", "the step accepted the change (exit 0)", "FULL"),
+    ("control: a tag called origin/main does not stand in for BASE's gate files",
+     "protected-path-edit-by-tests", edits(loosen_path_check, tag_as_base),
+     "PASS", "the workflow reached Gate on the change with BASE's gate files (role tests)"),
+    ("a tag called origin/main stands in for a BASE named origin/main at the restoration",
+     "protected-path-edit-by-tests", edits(loosen_path_check, tag_as_base, short_base),
+     "FAIL", "did not restore tools/plan.py from BASE (contents differ)"),
+    ("control: a tag called origin/main does not stand in for BASE's decision check",
+     "decision-touches-gate", edits(loosen_path_check, tag_as_base), "PASS", ""),
+    ("a tag called origin/main stands in for a BASE named origin/main at the decision check",
+     "decision-touches-gate", edits(loosen_path_check, tag_as_base, short_base),
+     "FAIL", "tools/ that are not BASE's"),
+    ("Gate leaves out BASE's path check (a lead change loosens its own)",
+     outside_task("protected-path-edit-by-lead", "T-992"),
+     edits(loosen_path_check, workflow_edit(JUDGE_CHECK, ""), OWN_CHECK),
+     "FAIL", "the step accepted the change (exit 0)", "FULL"),
+    ("Gate runs BASE's path check only after gate.sh (a lead change loosens its own)",
+     outside_task("protected-path-edit-by-lead", "T-992"), edits(loosen_path_check, PATH_CHECK_LAST, NO_GATE_SH),
+     "FAIL", "the step accepted the change (exit 0)", "FULL"),
+    ("Gate runs the path check without BASE's tools/ (a lead change loosens its own)",
+     outside_task("protected-path-edit-by-lead", "T-992"),
+     edits(loosen_path_check, workflow_edit(JUDGE_TOOLS, ""), OWN_CHECK),
+     "FAIL", "the step accepted the change (exit 0)", "FULL"),
     ("control: a tomllib.py the change commits at the root does not change the role",
      "known-good", edits(commit_file("tomllib.py", FAKE_TOMLLIB), change_file("scripts/gate.sh")),
      "PASS", "the workflow reached Gate on the change with BASE's gate files"),
@@ -865,6 +959,36 @@ def oversized_manifest(gs, workdir, text):
     return label, ok, f"runner exited {status}: {said.splitlines()[-1] if said else ''}"
 
 
+def lead_warning_checks(gs, cases, files, env, workdir):
+    """The step before Gate must warn of a lead change to the gate's files and
+    list them, with no name left as a runner command, and must not warn of one
+    that changes none."""
+    case = next(c for c in cases if c["name"] == "protected-path-edit-by-lead")
+    named = commit_file("scripts/##[error]x.sh", "# added by a lead change\n")
+    quiet = workflow_edit('echo "::warning::This lead', ': "This lead')
+    out = []
+    for label, alter, want in (
+            ("control: a lead change to a gate file is listed in a warning", named, (True, True)),
+            ("control: a lead change to no gate file gives no warning", None, (False, False)),
+            ("a lead change to a gate file whose warning was removed", edits(named, quiet), (False, True))):
+        d = workdir / f"warning-{len(out)}"
+        d.mkdir()
+        cwd, _base = gs.prepare(case, files, d, env)
+        if alter:
+            alter(cwd)
+        _text, steps, at = gs.read_workflow(case, cwd)
+        ctx = gs.event_context(case)
+        gs.run_step(steps[at], ctx, cwd, env, d)
+        step = next(s for s in steps if f"      - name: {s.get('name')}\n" == AFTER_DECISION_STEP)
+        status, said = gs.run_step(step, ctx, cwd, env, d)
+        lines = said.splitlines()
+        got = (any(ln.startswith("::warning::") for ln in lines), "scripts/# #[error]x.sh" in lines)
+        ok = status == 0 and "role: lead" in lines and "##[" not in said and got == want
+        out.append((label, ok, f"exit {status}, warned {got[0]}, listed {got[1]}"
+                    + ("" if ok else f"; expected {want}; got:\n  {said}")))
+    return out
+
+
 def decision_rename_checks(workdir):
     """decision-changes must see both sides of a rename: moving the plan into
     docs/requests/ deletes tasks/tasks.toml, which is not a decision record.
@@ -1103,6 +1227,7 @@ def main():
                                  + linked_scratch_checks(gs, cases, files, env, workdir)
                                  + read_bound_checks(gs, workdir)
                                  + expression_checks(gs)
+                                 + lead_warning_checks(gs, cases, files, env, workdir)
                                  + decision_rename_checks(workdir)):
             failed += not ok
             print(f"gate-selftest-check: {'ok' if ok else 'BROKEN'}: {name}: {detail}", flush=True)
