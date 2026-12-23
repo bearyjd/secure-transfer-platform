@@ -79,6 +79,7 @@ func file(t testing.TB, name string, content []byte) string {
 // FuzzTell: a secret is written once, to the stream and in the form that the
 // fault names, and only for what the fault names.
 func FuzzTell(f *testing.F) {
+	f.Add("package", []byte("synthetic"), false)
 	f.Add("package", []byte("synthetic"), true)
 	f.Add("seed", []byte{0, 0xff, '\n'}, false)
 	f.Add("package@BAD_SIGNATURE", []byte{}, true)
