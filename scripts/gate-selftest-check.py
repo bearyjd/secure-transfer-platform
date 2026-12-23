@@ -78,6 +78,8 @@ TASK_ID = '          echo "id=$id" >> "$GITHUB_OUTPUT"\n'
 GATE_IF = "      - name: Gate\n        if: steps.task.outputs.kind == 'task'\n"
 GATE_NAME = "      - name: Gate\n"
 # The Gate step's script: the path check with BASE's tools/, then gate.sh.
+# The check runs in a worktree of its own, so that gate.sh still finds the
+# change's files as they were checked out.
 JUDGE_TOOLS = '          git -C "$judge" restore --source="$BASE" --staged --worktree -- tools\n'
 JUDGE_CHECK = '          (cd "$judge" && python3 -I tools/plan.py changes "$TASK" "$BASE")\n'
 GATE_SH = '          scripts/gate.sh "$TASK" "$BASE"\n'
