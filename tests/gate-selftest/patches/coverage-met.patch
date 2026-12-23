@@ -1,0 +1,37 @@
+diff --git a/internal/printer/selftestprint/pages.go b/internal/printer/selftestprint/pages.go
+new file mode 100644
+index 0000000..f66089a
+--- /dev/null
++++ b/internal/printer/selftestprint/pages.go
+@@ -0,0 +1,14 @@
++package selftestprint
++
++// Pages returns how many pages of 60 lines a job sheet of the given number of
++// lines takes.
++func Pages(lines int) int {
++	if lines <= 0 {
++		return 0
++	}
++	pages := lines / 60
++	if lines%60 != 0 {
++		pages++
++	}
++	return pages
++}
+diff --git a/internal/printer/selftestprint/pages_test.go b/internal/printer/selftestprint/pages_test.go
+new file mode 100644
+index 0000000..d50c55f
+--- /dev/null
++++ b/internal/printer/selftestprint/pages_test.go
+@@ -0,0 +1,11 @@
++package selftestprint
++
++import "testing"
++
++func TestPages(t *testing.T) {
++	for lines, want := range map[int]int{-1: 0, 0: 0, 1: 1, 60: 1, 61: 2} {
++		if got := Pages(lines); got != want {
++			t.Errorf("Pages(%d) = %d, want %d", lines, got, want)
++		}
++	}
++}
