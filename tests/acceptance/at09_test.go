@@ -11,7 +11,10 @@ import (
 // section 6, through the real clapet-sim). A gateway takes only packages whose
 // signed route is its own and whose signed transfer id is the one in their name;
 // what it refuses it never sends, in that run or a later one.
-func Test_AT_09(t *testing.T) { at09(t, judge.Build(t, gatewayPackage)) }
+func Test_AT_09(t *testing.T) {
+	t.Parallel()
+	at09(t, judge.Build(t, gatewayPackage))
+}
 
 func at09(t testing.TB, prog judge.Program) {
 	for _, role := range []string{records.HighGateway, records.LowGateway} {

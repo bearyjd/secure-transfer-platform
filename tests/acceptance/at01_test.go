@@ -11,7 +11,10 @@ import (
 
 // Test_AT_01: a valid authorization is accepted (docs/ACCEPTANCE.md section 3,
 // shown without a QR symbol).
-func Test_AT_01(t *testing.T) { at01(t, judge.Build(t, authorizationPackage)) }
+func Test_AT_01(t *testing.T) {
+	t.Parallel()
+	at01(t, judge.Build(t, authorizationPackage))
+}
 
 func at01(t testing.TB, prog judge.Program) {
 	b := newAuthzBench(t, prog)

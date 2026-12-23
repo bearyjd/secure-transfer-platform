@@ -15,7 +15,10 @@ import (
 //
 // Offline storage, what may ask what, and the outbox are provisional
 // (docs/requests/T-005.md, items 7, 8 and 10).
-func Test_AT_13(t *testing.T) { at13(t, judge.Build(t, receiverPackage)) }
+func Test_AT_13(t *testing.T) {
+	t.Parallel()
+	at13(t, judge.Build(t, receiverPackage))
+}
 
 // rounds is how often two uploads are sent at once.
 const rounds = 3

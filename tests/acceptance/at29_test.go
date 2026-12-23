@@ -15,7 +15,10 @@ import (
 // section 7.3). Every other request from an accepted certificate is answered 403
 // FORBIDDEN before any other check, with nothing stored, changed, disclosed or
 // redirected. The promotion identity reaches the promotion endpoint alone.
-func Test_AT_29(t *testing.T) { at29(t, judge.Build(t, receiverPackage)) }
+func Test_AT_29(t *testing.T) {
+	t.Parallel()
+	at29(t, judge.Build(t, receiverPackage))
+}
 
 func at29(t testing.TB, prog judge.Program) {
 	for _, isHigh := range []bool{true, false} {

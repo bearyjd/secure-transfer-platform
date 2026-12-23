@@ -16,7 +16,10 @@ import (
 //
 // Which signatures and keys HIGH-DROP must trust is cryptographic and needs a
 // person.
-func Test_AT_30(t *testing.T) { at30(t, judge.Build(t, receiverPackage)) }
+func Test_AT_30(t *testing.T) {
+	t.Parallel()
+	at30(t, judge.Build(t, receiverPackage))
+}
 
 func at30(t testing.TB, prog judge.Program) {
 	b := startBundles(t, prog)

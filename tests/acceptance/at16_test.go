@@ -19,7 +19,10 @@ import (
 //
 // The choices of section 6.3 and of the test mTLS are provisional
 // (docs/requests/T-005.md, items 1, 2 and 5).
-func Test_AT_16(t *testing.T) { at16(t, judge.Build(t, gatewayPackage)) }
+func Test_AT_16(t *testing.T) {
+	t.Parallel()
+	at16(t, judge.Build(t, gatewayPackage))
+}
 
 func at16(t testing.TB, prog judge.Program) {
 	outage(t, prog)

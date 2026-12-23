@@ -13,7 +13,10 @@ import (
 // the gateway's own record 10. clapet-sim here allows far more, so what is
 // refused is refused by the gateway: it is quarantined and never sent, in that
 // run or a later one, and it keeps no package within the limit out.
-func Test_AT_28(t *testing.T) { at28(t, judge.Build(t, gatewayPackage)) }
+func Test_AT_28(t *testing.T) {
+	t.Parallel()
+	at28(t, judge.Build(t, gatewayPackage))
+}
 
 func at28(t testing.TB, prog judge.Program) {
 	for _, role := range []string{records.HighGateway, records.LowGateway} {
