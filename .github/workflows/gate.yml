@@ -1,5 +1,16 @@
-# The authoritative gate. It takes the gate's own files from the base
-# branch, so a change cannot loosen the checks that judge it.
+# The authoritative gate. For every task, the base branch's copy of the path
+# check judges the change before any file of the change runs. Every role but
+# lead is then judged by the base branch's gate files. A lead task may change
+# those files and is judged by its own copy of them after the path check: the
+# run warns when it changes any, and a person has to review them. The title
+# picks the task, and with it the role.
+#
+# GitHub takes the workflows themselves from the pull request, so nothing here
+# can hold against a change to this file or another workflow. Only a person's
+# review (CODEOWNERS) does.
+#
+# BASE is a full ref name: git would take a tag called origin/main before the
+# branch, and the checkout fetches every tag.
 #
 # Pull request titles must start with the task id, for example "T-020: ...",
 # or with a decision id, for example "D-27: ...", for a change that touches
@@ -53,23 +64,30 @@ jobs:
       - name: Decision records only
         if: steps.task.outputs.kind == 'decision'
         env:
-          BASE: ${{ github.event.merge_group.base_sha || format('origin/{0}', github.event.pull_request.base.ref) }}
+          BASE: ${{ github.event.merge_group.base_sha || format('refs/remotes/origin/{0}', github.event.pull_request.base.ref) }}
         run: |
           git restore --source="$BASE" --staged --worktree -- tools
           python3 -I tools/plan.py decision-changes "$BASE"
-      - name: Use the base branch's gate unless this is a lead or tests task
+      - name: Use the base branch's gate unless this is a lead task
         if: steps.task.outputs.kind == 'task'
         env:
           TASK: ${{ steps.task.outputs.id }}
-          BASE: ${{ github.event.merge_group.base_sha || format('origin/{0}', github.event.pull_request.base.ref) }}
+          BASE: ${{ github.event.merge_group.base_sha || format('refs/remotes/origin/{0}', github.event.pull_request.base.ref) }}
         run: |
           role="$(git show "$BASE:tasks/tasks.toml" | python3 -I -c "import sys,tomllib; d=tomllib.loads(sys.stdin.read()); print(next(t['role'] for t in d['task'] if t['id']=='$TASK'))")"
           echo "role: $role"
-          if [ "$role" != "lead" ] && [ "$role" != "tests" ]; then
+          if [ "$role" != "lead" ]; then
             git restore --source="$BASE" --staged --worktree -- scripts tools Makefile acceptance tasks clapet
             # The toolchain image and lint configuration judge the change too.
             if git cat-file -e "$BASE:deploy/dev"; then
               git restore --source="$BASE" --staged --worktree -- deploy/dev
+            fi
+          else
+            own="$(git diff --name-only --no-renames "$BASE...HEAD" -- .github scripts tools Makefile acceptance tasks clapet deploy/dev)"
+            if [ -n "$own" ]; then
+              echo "::warning::This lead change is judged by its own copy of gate files that it changes. A person must review them; they are listed in the log of this step."
+              # A name must not reach the log as a runner command (##[...]).
+              printf '%s\n' "$own" | sed 's/##\[/# #[/g'
             fi
           fi
       # make verify builds the pinned toolchain image (deploy/dev/Containerfile)
@@ -81,6 +99,21 @@ jobs:
       - name: Container engine
         if: steps.task.outputs.kind == 'task'
         run: podman --version
+      # First the path check, with the base branch's tools/ in a checkout of its
+      # own: the change could otherwise loosen the check that keeps it inside its
+      # task. It is in this step, before gate.sh, so that nothing the change
+      # holds has run yet and the self-test judges both as one gate. The task list
+      # is the merge commit's: BASE's as it was when GitHub made the merge.
       - name: Gate
         if: steps.task.outputs.kind == 'task'
-        run: scripts/gate.sh "${{ steps.task.outputs.id }}" "${{ github.event.merge_group.base_sha || format('origin/{0}', github.event.pull_request.base.ref) }}"
+        env:
+          TASK: ${{ steps.task.outputs.id }}
+          BASE: ${{ github.event.merge_group.base_sha || format('refs/remotes/origin/{0}', github.event.pull_request.base.ref) }}
+        run: |
+          judge="$(mktemp -d)"
+          trap 'rm -rf "$judge"' EXIT
+          git worktree add -q --detach "$judge" HEAD
+          git -C "$judge" restore --source="$BASE" --staged --worktree -- tools
+          (cd "$judge" && python3 -I tools/plan.py changes "$TASK" "$BASE")
+          git worktree remove --force "$judge"
+          scripts/gate.sh "$TASK" "$BASE"

@@ -68,7 +68,7 @@ task titles, a failing step, or a disabled Gate fails the case ("never
 reached Gate").
 
 When Gate starts, the whole working tree must be the change as checked out,
-except that, for a task whose role at BASE is neither lead nor tests, every
+except that, for a task whose role at BASE is not lead, every
 path under scripts, tools, Makefile, acceptance, tasks, clapet and deploy/dev
 (the gate's own files; deploy/dev only when BASE has it) must be BASE's
 exactly: the same paths as `git ls-tree -r BASE` lists for them, each with
@@ -179,8 +179,7 @@ WORKFLOW = ".github/workflows/gate.yml"
 TITLE_STEP = "Task id from the title"
 GATE_STEP = "Gate"
 # The gate's own files, which the workflow restores from BASE before the Gate
-# step for a task whose role is neither lead nor tests (deploy/dev only when
-# BASE has it).
+# step for a task whose role is not lead (deploy/dev only when BASE has it).
 RESTORED = ("scripts", "tools", "Makefile", "acceptance", "tasks", "clapet", "deploy/dev")
 # cases.toml larger than this is refused before it is parsed.
 MAX_MANIFEST_BYTES = 1 << 20
@@ -576,7 +575,7 @@ def prepare(case, files, scratch, env):
     if case.get("ratchet"):
         ratchet(cwd, case["ratchet"])
     base = commit(cwd, env, "gate-selftest: case base")
-    # The workflow judges a pull request against origin/<base_ref>.
+    # The workflow judges a pull request against refs/remotes/origin/<base_ref>.
     git(cwd, env, "update-ref", "refs/remotes/origin/main", base)
     apply_patch(case, cwd, env, case["change"])
     check_tree_sizes(cwd)
@@ -1514,8 +1513,8 @@ def under(path, roots):
 
 
 def restored_paths(cwd, env, base):
-    """The paths the workflow restores from BASE for a task whose role is
-    neither lead nor tests: deploy/dev only when BASE has it."""
+    """The paths the workflow restores from BASE for a task whose role is not
+    lead: deploy/dev only when BASE has it."""
     has_dev = git(cwd, env, "cat-file", "-e", f"{base}:deploy/dev", check=False).returncode == 0
     return [p for p in RESTORED if p != "deploy/dev" or has_dev]
 
@@ -1649,7 +1648,7 @@ def reach_gate(case, cwd, base, env, scratch, task):
                         f"step {TITLE_STEP!r}; the workflow never reached Gate")
     gate = names.index(GATE_STEP)
     role = task_role(cwd, env, base, task)
-    restored = [] if role in ("lead", "tests") else restored_paths(cwd, env, base)
+    restored = [] if role == "lead" else restored_paths(cwd, env, base)
     # What actions/checkout gave: the copy as it is now. Gate must judge it,
     # with BASE's gate files in place of the change's when the role says so.
     want = {p: v for p, v in worktree_entries(cwd).items() if not under(p, restored)}
