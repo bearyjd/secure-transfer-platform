@@ -179,12 +179,6 @@ func (f *FlowDir) Look(id authorization.TransferID) (Sight, error) {
 	return s, nil
 }
 
-// IsRejected looks only for the transfer's entry in rejected/.
-func (f *FlowDir) IsRejected(id authorization.TransferID) (bool, error) {
-	info, err := f.lookup(rejectedDir + "/" + id.String() + packageSuffix)
-	return info != nil, err
-}
-
 // lookup returns what the name holds, a link not followed, or nil if it holds
 // nothing: there is no such entry, or what the name goes through is not a
 // directory.

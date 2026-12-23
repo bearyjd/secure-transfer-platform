@@ -50,8 +50,7 @@ const (
 // readChunk is how many names are read from the directory at once.
 const readChunk = 1024
 
-// InboxEntry is one entry of an inbox, at its position in the list that
-// ReadInbox returns.
+// InboxEntry is one entry of an inbox.
 type InboxEntry struct {
 	// Refused is the code of the first check the entry fails, and empty for an
 	// entry that is a well-formed batch.
@@ -167,20 +166,6 @@ func isEntryName(name string) bool {
 		}
 	}
 	return true
-}
-
-// ReadInbox collects what WalkInbox passes, so that it holds every entry until
-// the caller is done: the memory it takes grows with the inbox. It is for tests
-// and for small tools; the import does not use it.
-func ReadInbox(dir string) (entries []InboxEntry, ignored int, err error) {
-	ignored, err = WalkInbox(dir, func(_ int, entry InboxEntry) error {
-		entries = append(entries, entry)
-		return nil
-	})
-	if err != nil {
-		return nil, 0, err
-	}
-	return entries, ignored, nil
 }
 
 // WalkInbox reads the entries directly in dir, sorted by name as bytes, and

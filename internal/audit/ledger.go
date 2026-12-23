@@ -21,10 +21,10 @@ import (
 //
 //	<state>/receipts/<digest>.receipts
 //
-// Each file is one batch: the receipts that one Record kept, as a CBOR array of
+// Each file is one batch: the receipts that one call kept, as a CBOR array of
 // byte strings, each the whole signed envelope. Its name is the SHA-256 of the
 // file in lowercase hexadecimal. A file appears under that name only when it is
-// complete, so the receipts of one Record are kept all together or not at all:
+// complete, so the receipts of one call are kept all together or not at all:
 // a run that is killed cannot keep one of two receipts that disagree. A file is
 // never rewritten or removed. Names beginning with a dot are unfinished writes
 // and mean nothing.
@@ -185,7 +185,7 @@ func (l *Ledger) keep(digest crypto.Digest, r receipts.Receipt) {
 	l.byID[r.TransferID] = append(l.byID[r.TransferID], r)
 }
 
-// Verdict is what Record says of one receipt.
+// Verdict is what RecordEach and RecordAll say of one receipt.
 type Verdict struct {
 	// Refused is the code of the check that failed, and empty for a receipt
 	// that passed.
@@ -193,32 +193,18 @@ type Verdict struct {
 	// Receipt is the receipt that passed. It is the zero value where Refused is
 	// not empty.
 	Receipt receipts.Receipt
-	// New says that this Record is what put the receipt in the ledger: it was
+	// New says that this call is what put the receipt in the ledger: it was
 	// not there, and no earlier element of the same list is the same bytes.
 	New bool
 }
 
-// Record judges each envelope with Check and records, durably and all together,
-// those that pass and are not recorded yet. It returns a verdict for each, in
-// order. A refused one changes nothing and does not keep the others out.
-//
-// On an error no verdict is returned, and whether the receipts were recorded is
-// known only to the next Open. A list of millions of envelopes costs a verdict
-// for each; RecordEach costs none.
-func (l *Ledger) Record(envelopes [][]byte) ([]Verdict, error) {
-	verdicts := make([]Verdict, len(envelopes))
-	if err := l.RecordEach(envelopes, func(position int, v Verdict) { verdicts[position] = v }); err != nil {
-		return nil, err
-	}
-	return verdicts, nil
-}
-
-// RecordEach is Record for a caller that keeps no list of verdicts: it passes
-// each verdict, in order, to each, which is called once for each envelope and
-// before anything is written, and the ledger itself holds none. What it holds
-// beyond the batch is bounded by the bytes of the envelopes, not by their
-// number, so that a list of millions of empty ones costs no more than the
-// list.
+// RecordEach judges each envelope with Check and records, durably and all
+// together, those that pass and are not recorded yet. A refused one changes
+// nothing and does not keep the others out. It passes each verdict, in order,
+// to each, which is called once for each envelope and before anything is
+// written, and the ledger itself holds none. What it holds beyond the batch is
+// bounded by the bytes of the envelopes, not by their number, so that a list
+// of millions of empty ones costs no more than the list.
 //
 // On an error the verdicts passed so far mean nothing, and whether the
 // receipts were recorded is known only to the next Open.
@@ -230,7 +216,7 @@ func (l *Ledger) RecordEach(envelopes [][]byte, each func(position int, v Verdic
 	return l.commit(batch, fresh)
 }
 
-// RecordAll is Record for envelopes that are kept together or not at all: if
+// RecordAll is RecordEach for envelopes that are kept together or not at all: if
 // any envelope is refused, nothing is recorded, and RecordAll returns the code
 // of the first one that is and no verdicts. Otherwise it records the ones not
 // recorded yet in one batch, and returns a verdict for each, in order. It

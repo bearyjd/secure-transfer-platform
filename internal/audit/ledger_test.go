@@ -29,6 +29,15 @@ func (w world) open(t testing.TB, dir string) *Ledger {
 // authorizations is how a ledger of the world reads what was issued.
 func (w world) authorizations() (Issued, error) { return w.issued, nil }
 
+// Record is RecordEach with the verdicts in a list.
+func (l *Ledger) Record(envelopes [][]byte) ([]Verdict, error) {
+	verdicts := make([]Verdict, len(envelopes))
+	if err := l.RecordEach(envelopes, func(position int, v Verdict) { verdicts[position] = v }); err != nil {
+		return nil, err
+	}
+	return verdicts, nil
+}
+
 func record(t testing.TB, l *Ledger, envelopes ...[]byte) []Verdict {
 	t.Helper()
 	verdicts, err := l.Record(envelopes)

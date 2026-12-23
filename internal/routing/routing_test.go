@@ -204,9 +204,9 @@ func TestLookSeesEachPlace(t *testing.T) {
 			}
 			opened, err := routing.OpenFlow(dir, route)
 			check(t, err)
-			rejected, err := opened.IsRejected(someID)
-			if err != nil || rejected != c.want.Rejected {
-				t.Errorf("%s: rejected %v, %v", label, rejected, err)
+			sight, err = opened.Look(someID)
+			if err != nil || sight != c.want {
+				t.Errorf("%s: opened, %+v, %v; want %+v", label, sight, err, c.want)
 			}
 			check(t, opened.Close())
 			// The other route shows nothing of it.

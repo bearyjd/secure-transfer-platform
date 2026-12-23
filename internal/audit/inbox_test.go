@@ -30,6 +30,18 @@ func batchOf(t testing.TB, envelopes ...[]byte) (name string, data []byte) {
 	return nameOf(t, data), data
 }
 
+// ReadInbox is WalkInbox with the entries in a list.
+func ReadInbox(dir string) (entries []InboxEntry, ignored int, err error) {
+	ignored, err = WalkInbox(dir, func(_ int, entry InboxEntry) error {
+		entries = append(entries, entry)
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return entries, ignored, nil
+}
+
 func TestParseEntry(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

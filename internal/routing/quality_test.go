@@ -99,9 +99,9 @@ func FuzzFlowDir(f *testing.F) {
 		if sight.Shows() != (planted&7 != 0) {
 			t.Fatalf("Shows = %t for %+v", sight.Shows(), sight)
 		}
-		isRejected, err := flow.IsRejected(someID)
-		if err != nil || isRejected != want.Rejected {
-			t.Fatalf("IsRejected = %t, %v; want %t", isRejected, err, want.Rejected)
+		second, err := flow.Look(someID)
+		if err != nil || second != want {
+			t.Fatalf("a second Look = %+v, %v; want %+v", second, err, want)
 		}
 		again, ok, err := routing.Look(path, authorization.Route(route), someID)
 		if err != nil || !ok || again != sight {
