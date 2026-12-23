@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/retrieval"
 )
 
@@ -119,13 +120,13 @@ func (o output) write(opened retrieval.Opened) (err error) {
 			return err
 		}
 	}
-	if err := syncDir(temp); err != nil {
+	if err := fileio.SyncDir(temp); err != nil {
 		return err
 	}
 	if err := os.Rename(temp, filepath.Join(o.parent, o.name)); err != nil {
 		return err
 	}
-	return syncDir(o.parent)
+	return fileio.SyncDir(o.parent)
 }
 
 // writeSynced makes a new file of mode 0600, whatever the umask, and syncs it.
@@ -141,14 +142,5 @@ func writeSynced(path string, data []byte) (err error) {
 	if _, err := f.Write(data); err != nil {
 		return err
 	}
-	return f.Sync()
-}
-
-func syncDir(path string) (err error) {
-	f, err := os.Open(path) //nolint:gosec // A directory this run writes in.
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
 	return f.Sync()
 }

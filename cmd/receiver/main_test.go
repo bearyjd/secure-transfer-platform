@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -183,6 +184,27 @@ func TestConfigurationIsRefused(t *testing.T) {
 // The TLS server is made for the drop that the appliance record's role names
 // (docs/ACCEPTANCE.md section 5.1). The two drops here are given the same TLS
 // files, which are no certificates: nothing in them can say it.
+// A pipe nobody writes to does not keep the start waiting.
+func TestAFileThatIsNotRegularIsRefused(t *testing.T) {
+	for _, flag := range []string{
+		"--appliance", "--signing-key", "--tls-cert", "--tls-key", "--client-ca", "--gateway-cert", "--management-cert",
+	} {
+		f := lowFiles(t)
+		pipe := filepath.Join(f.dir, "pipe")
+		if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for label, path := range map[string]string{"a pipe": pipe, "a directory": f.dir} {
+			f.flags[flag] = path
+			_, err := configure(options{flags: f.flags})
+			if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+				t.Errorf("%s is %s: %v", flag, label, err)
+			}
+			refusedWith(t, f, configInvalid)
+		}
+	}
+}
+
 func TestDropNameIsTheApplianceRole(t *testing.T) {
 	for name, c := range map[string]struct {
 		files func(t *testing.T) files

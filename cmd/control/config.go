@@ -9,6 +9,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
@@ -34,7 +35,7 @@ type controlConfig struct {
 // CONFIG_INVALID.
 func loadConfig(path string) (controlConfig, error) {
 	var none controlConfig
-	data, err := readFile(path, appliance.Limit)
+	data, err := fileio.ReadCut(path, appliance.Limit)
 	if err != nil {
 		return none, invalidConfig("the appliance file cannot be read: %v", err)
 	}
@@ -91,7 +92,7 @@ func loadConfig(path string) (controlConfig, error) {
 // No error holds a byte of the file.
 func loadSigningKey(path string, config controlConfig) (crypto.SigningKey, error) {
 	var none crypto.SigningKey
-	seed, err := readFile(path, crypto.SeedSize)
+	seed, err := fileio.ReadCut(path, crypto.SeedSize)
 	if err != nil {
 		return none, invalidConfig("the signing key file cannot be read: %v", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/policy"
 )
 
@@ -15,7 +16,7 @@ import (
 // for a reader that parses them itself. Every failure is CONFIG_INVALID.
 func loadAppliance(path string) (appliance.Config, []byte, error) {
 	var none appliance.Config
-	data, err := readFile(path, appliance.Limit)
+	data, err := fileio.ReadCut(path, appliance.Limit)
 	if err != nil {
 		return none, nil, refuse(configInvalid, "the appliance file cannot be read: %v", err)
 	}
@@ -73,7 +74,7 @@ func trustedKeys(config appliance.Config, purpose string) ([]wire.TrustedKey, er
 // a key of that purpose will do. No error holds a byte of the file.
 func loadSigningKey(path string, config appliance.Config, purpose string) (crypto.SigningKey, string, error) {
 	var none crypto.SigningKey
-	seed, err := readFile(path, crypto.SeedSize)
+	seed, err := fileio.ReadCut(path, crypto.SeedSize)
 	if err != nil {
 		return none, "", refuse(configInvalid, "the signing key file cannot be read: %v", err)
 	}
@@ -181,7 +182,7 @@ func checkPolicy(path string, config appliance.Config) error {
 	if config.Role != appliance.Source {
 		return refuse(configInvalid, "only a SOURCE has a release policy")
 	}
-	data, err := readFile(path, policy.Limit)
+	data, err := fileio.ReadCut(path, policy.Limit)
 	if err != nil {
 		return refuse(policy.Invalid, "the policy file cannot be read: %v", err)
 	}

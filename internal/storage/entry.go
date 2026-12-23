@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 )
 
 // The files of an entry: one package and its receipt, as the outbox and an
@@ -66,13 +68,13 @@ func makeEntry(parent, prefix, final string, pkg, receipt []byte) (err error) {
 			return err
 		}
 	}
-	if err := syncDir(temp); err != nil {
+	if err := fileio.SyncDir(temp); err != nil {
 		return err
 	}
 	if err := os.Rename(temp, final); err != nil {
 		return err
 	}
-	if err := syncDir(parent); err != nil {
+	if err := fileio.SyncDir(parent); err != nil {
 		return errors.Join(ErrUnsynced, err)
 	}
 	return nil

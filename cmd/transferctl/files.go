@@ -3,38 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
-	"syscall"
 )
-
-// readFile returns at most one byte more than limit of the file's content, so
-// that a longer file is seen to be longer. Only a regular file is read.
-func readFile(path string, limit int) (data []byte, err error) {
-	// Without O_NONBLOCK, opening a pipe nobody writes to would not return.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // Reading the files named is the purpose.
-	if err != nil {
-		return nil, fmt.Errorf("open: %w", err)
-	}
-	defer func() {
-		if closeErr := f.Close(); closeErr != nil && err == nil {
-			data, err = nil, fmt.Errorf("close: %w", closeErr)
-		}
-	}()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil {
-		return nil, fmt.Errorf("read: %w", err)
-	}
-	return data, nil
-}
 
 // checkNewPath refuses, with OUTPUT_EXISTS, a path that names anything, a link
 // that leads nowhere included. A path that cannot be looked at is a fault.

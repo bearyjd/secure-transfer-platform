@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
@@ -140,6 +141,30 @@ func TestRefusedWritesNothing(t *testing.T) {
 				t.Fatalf("in export/: %q", got)
 			}
 		})
+	}
+}
+
+// A pipe nobody writes to does not keep the run waiting.
+func TestAFileThatIsNotRegularIsRefused(t *testing.T) {
+	b := newBench(t, asMade)
+	pipe := b.path("pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--drop-appliance", "--control-appliance", "--identity"} {
+		for label, path := range map[string]string{"a pipe": pipe, "a directory": b.path("to")} {
+			args := slices.Clone(b.args)
+			args[slices.Index(args, flag)+1] = path
+			var stdout, stderr bytes.Buffer
+			status := run(args, &stdout, &stderr)
+			if status != exitRefused || stdout.String() != `{"code":"CONFIG_INVALID"}`+"\n" ||
+				!strings.Contains(stderr.String(), "not a regular file") {
+				t.Errorf("%s is %s: status %d, %q: %s", flag, label, status, &stdout, &stderr)
+			}
+		}
+	}
+	if got := names(t, b.path("to")); len(got) != 0 {
+		t.Errorf("in to/: %q", got)
 	}
 }
 

@@ -40,6 +40,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto/mtls"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 	"github.com/bearyjd/secure-transfer-platform/internal/storage"
 )
@@ -318,7 +319,7 @@ func configureWith(o options, newServer serverMaker) (setup, error) {
 
 // readAppliance reads the record 10 that --appliance names.
 func readAppliance(path string) (appliance.Config, error) {
-	record, err := readFile(path, appliance.Limit)
+	record, err := fileio.ReadAtMost(path, appliance.Limit)
 	if err != nil {
 		return appliance.Config{}, fmt.Errorf("--appliance: %w", err)
 	}
@@ -401,7 +402,7 @@ func (s *setup) keys(o options, collection, own string) error {
 	if err != nil {
 		return err
 	}
-	seed, err := readFile(o.flags["--signing-key"], crypto.SeedSize)
+	seed, err := fileio.ReadAtMost(o.flags["--signing-key"], crypto.SeedSize)
 	if err != nil {
 		return fmt.Errorf("--signing-key: %w", err)
 	}
@@ -460,7 +461,7 @@ func (s *setup) keys(o options, collection, own string) error {
 // Issuer, host and validity are judged at each connection, not here.
 func tlsServer(o options, drop mtls.DropName, newServer serverMaker) (*mtls.Server, error) {
 	read := func(name string) ([]byte, error) {
-		data, err := readFile(o.flags[name], maxPEM)
+		data, err := fileio.ReadAtMost(o.flags[name], maxPEM)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -568,23 +569,6 @@ func within(inner, outer string) (bool, error) {
 		}
 		here = up
 	}
-}
-
-// readFile reads a file of at most limit bytes.
-func readFile(path string, limit int) (data []byte, err error) {
-	f, err := os.Open(path) //nolint:gosec // A file the operator names.
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > limit {
-		return nil, fmt.Errorf("longer than %d bytes", limit)
-	}
-	return data, nil
 }
 
 // printLine writes one JSON object and one newline.

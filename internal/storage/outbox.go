@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 )
 
 // The names of the outbox (docs/ACCEPTANCE.md section 7.6).
@@ -36,7 +38,7 @@ func OpenOutbox(dir string) (*Outbox, error) {
 	if err := removeEntries(dir, outboxTemp); err != nil {
 		return nil, fmt.Errorf("storage: outbox: %w", err)
 	}
-	if err := syncDir(dir); err != nil {
+	if err := fileio.SyncDir(dir); err != nil {
 		return nil, fmt.Errorf("storage: outbox: %w", err)
 	}
 	return &Outbox{dir: dir}, nil
@@ -59,7 +61,7 @@ func (o *Outbox) Put(id string, pkg, receipt []byte) error {
 			return fmt.Errorf("storage: outbox entry: %w", err)
 		}
 		// It may have been renamed just before a kill.
-		if err := syncDir(o.dir); err != nil {
+		if err := fileio.SyncDir(o.dir); err != nil {
 			return fmt.Errorf("storage: outbox: %w", err)
 		}
 		return nil

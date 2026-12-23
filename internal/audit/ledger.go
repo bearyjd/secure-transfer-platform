@@ -14,6 +14,7 @@ import (
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
@@ -109,10 +110,10 @@ func (l *Ledger) load(issued func() (Issued, error)) error {
 			return fmt.Errorf("%q: %w", name, err)
 		}
 	}
-	if err := syncDir(l.dir()); err != nil {
+	if err := fileio.SyncDir(l.dir()); err != nil {
 		return err
 	}
-	return syncDir(l.state)
+	return fileio.SyncDir(l.state)
 }
 
 // list returns what the ledger's directory holds, and false where there is
@@ -343,7 +344,7 @@ func (l *Ledger) write(batch []any) (err error) {
 		return fmt.Errorf("%s is not a directory: %w", ledgerDir, ErrInvalid)
 	}
 	// Every time, in case an earlier run stopped between making it and this.
-	if err := syncDir(l.state); err != nil {
+	if err := fileio.SyncDir(l.state); err != nil {
 		return err
 	}
 	temp, err := os.CreateTemp(l.dir(), unfinished)
@@ -380,7 +381,7 @@ func (l *Ledger) write(batch []any) (err error) {
 			return fmt.Errorf("another content under a batch's name: %w", ErrInvalid)
 		}
 	}
-	return syncDir(l.dir())
+	return fileio.SyncDir(l.dir())
 }
 
 // readBatch returns the content of a regular file of at most maxBatchSize
@@ -411,20 +412,4 @@ func readBatch(path string) (data []byte, err error) {
 		return nil, fmt.Errorf("a batch is too long: %w", ErrInvalid)
 	}
 	return data, nil
-}
-
-// syncDir has the names in a directory put on storage.
-func syncDir(path string) error {
-	d, err := os.Open(path) //nolint:gosec // A directory of the program's own state.
-	if err != nil {
-		return fmt.Errorf("open a directory to sync it: %w", err)
-	}
-	err = d.Sync()
-	if closeErr := d.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return fmt.Errorf("sync a directory: %w", err)
-	}
-	return nil
 }

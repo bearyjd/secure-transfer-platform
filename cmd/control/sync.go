@@ -12,6 +12,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto/mtls"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 )
 
 // The codes of sync alone (docs/ACCEPTANCE.md section 9.2), which marks the
@@ -148,7 +149,7 @@ func highDrop(a syncArgs) (drop, error) {
 		{"--client-cert", a.clientCert, &files.ClientCert},
 		{"--client-key", a.clientKey, &files.ClientKey},
 	} {
-		data, err := readFile(f.path, crypto.ParserCeiling)
+		data, err := fileio.ReadCut(f.path, crypto.ParserCeiling)
 		if err != nil {
 			return nil, invalidConfig("the file of %s cannot be read: %v", f.flag, err)
 		}

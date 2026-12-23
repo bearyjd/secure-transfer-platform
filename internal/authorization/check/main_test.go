@@ -157,17 +157,6 @@ func TestRefusalsAndFaults(t *testing.T) {
 	}
 }
 
-func TestReadFile(t *testing.T) {
-	t.Parallel()
-	_, path := files(t, nil, []byte("0123456789"))
-	for limit, want := range map[int]string{20: "0123456789", 10: "0123456789", 9: "0123456789", 4: "01234", 0: "0"} {
-		got, err := readFile(path, limit)
-		if err != nil || string(got) != want {
-			t.Errorf("limit %d: %q, %v; want %q", limit, got, err, want)
-		}
-	}
-}
-
 func TestUsage(t *testing.T) {
 	t.Parallel()
 	key := authztest.Key(t, "control")
