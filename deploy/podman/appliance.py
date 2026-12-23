@@ -52,8 +52,8 @@ UNITS = HERE.parent / "systemd"
 LOADER = HERE.parent / "hosts" / "topology.py"
 
 PODMAN = "podman"
-# The exit statuses of `podman run` that are podman's own and not the program's.
-PODMAN_FAILED = (125, 126, 127)
+# What transferctl exits with when it is run without a command.
+USAGE = 2
 LABEL = "stp.appliance"
 UID = 65532
 PORT = 8443
@@ -809,13 +809,20 @@ def check_routed_networks(appliance):
     the host than an internal one does: where podman's network program sets its
     rules with nftables and the host has no `nft`, the network is made and every
     container on it then fails to start. The container is given no file, and its
-    program, run without a command, only says how it is used."""
+    program, run without a command, only says how it is used: any other exit
+    status does not show that it ran."""
     for side in appliance.networks:
         if side_internal(appliance.placement, side):
             continue
         spec = Spec("transferctl", (), (), network=side)
-        done = podman(*podman_argv(appliance, spec, "network-check")[1:], check=False)
-        if done.returncode in PODMAN_FAILED:
+        try:
+            done = podman(*podman_argv(appliance, spec, "network-check")[1:], timeout=120, check=False)
+        except Refused:
+            # podman was stopped and its container may be left, which would keep
+            # the network from being removed.
+            podman("rm", "--force", "--ignore", container_name(appliance, "network-check"), check=False)
+            raise
+        if done.returncode != USAGE:
             raise Refused(
                 f"podman cannot start a container on the routed network {appliance.networks[side].name} "
                 f"(exit {done.returncode}). If it says that it cannot run nft, install the nftables package:\n"
