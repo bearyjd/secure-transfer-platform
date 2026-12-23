@@ -2,6 +2,8 @@
 *
 !go.mod
 !go.sum
+!LICENSE
+!THIRD-PARTY-NOTICES.md
 !cmd
 !integration
 !internal

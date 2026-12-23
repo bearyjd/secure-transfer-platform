@@ -11,7 +11,7 @@ modules. The only image pulled is the toolchain's base, pinned by digest.
 **Docker: probable, not guaranteed.** Rootless podman 5 is the requirement and
 the one engine this has been run on. Docker has not been tested with any of it,
 and nothing here promises it. The images are ordinary OCI images, each holding
-one static program, so another engine will probably run them. `appliance.py`
+one static program and two text files, so another engine will probably run them. `appliance.py`
 and `demo.py` will not run on Docker as they are: they call `podman` by name and
 pass options of podman's own (`--userns=keep-id`, `--replace`,
 `--read-only-tmpfs`, `--http-proxy`, an address given with `--network`, and
@@ -24,6 +24,13 @@ How the keys and configuration files reach each container, who can read them,
 and what a release in containers still lacks (rotation among it) is in
 [KEYS-AND-CONFIG.md](KEYS-AND-CONFIG.md). It is a design note and decides
 nothing.
+
+Each image holds its program, this project's [license](../../LICENSE) as
+`/LICENSE` and the third-party [notices](../../THIRD-PARTY-NOTICES.md) as
+`/THIRD-PARTY-NOTICES.md`. No person has reviewed the notices, and they claim no
+legal sufficiency: a person reads them before any image is distributed.
+`tests/test_notices.py` fails when a module in `go.mod` or the version of the
+toolchain is not in them; the notices are then updated from the new sources.
 
 ## Try it
 

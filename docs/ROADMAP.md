@@ -141,9 +141,10 @@ task that builds them.
 - Key provisioning and rotation (D-19; hybrid post-quantum recipients are the
   chosen direction and nothing uses them), and retention, deletion and backup
   (D-26).
-- Shipping the third-party notices with any binary or image that is
+- Shipping the third-party notices with any binary or other image that is
   distributed: the description of #129 says this is needed first. The
   repository records the dependency check only as a note in the D-25 row.
+  The appliance images hold them (T-276); no person has reviewed them.
 - A release in containers (what exists and what is missing is in
   `deploy/podman/KEYS-AND-CONFIG.md`), and a Docker run of the appliance.
 
