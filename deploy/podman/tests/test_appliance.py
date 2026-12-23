@@ -962,7 +962,8 @@ class LayoutTests(unittest.TestCase):
         for argv in commands:
             with self.subTest(argv[0], command=argv[-1]):
                 started = []
-                with mock.patch.object(definition.os, "execvp", lambda *a: started.append(a)):
+                with mock.patch.object(definition.os, "execvp", lambda *a: started.append(a)), \
+                        mock.patch.object(definition, "podman", return_value=mock.Mock(returncode=0)):
                     self.assertEqual(definition.main(argv), 0)
                     self.assertEqual(len(started), 1)
                     missing.rmdir()
@@ -1039,6 +1040,8 @@ class UnitTests(unittest.TestCase):
             self.assertIn(f"Type={kind}\n", text, service)
             if service != "clapet":
                 self.assertIn("Requires=stp-networks.service", text, service)
+                # Without the order it would not wait for the networks.
+                self.assertRegex(text, r"(?m)^After=(.* )?stp-networks\.service( |$)", service)
         services = {f"stp-{s}.service" for s in definition.SERVICES} | {"stp-networks.service"}
         self.assertEqual({n for n in self.units if n.endswith(".service")}, services)
 
@@ -1059,6 +1062,15 @@ class UnitTests(unittest.TestCase):
                 self.assertIn(f"Unit=stp-{service}.service\n", self.units[f"stp-{service}.{kind}"])
             mounts = [m.source for m in definition.service(appliance, service).mounts]
             self.assertTrue(any(watched == m or watched.startswith(m + "/") for m in mounts), service)
+
+    def test_a_network_that_could_not_be_made_is_tried_again(self):
+        # A host that starts with a full disk cannot run podman. The services
+        # that require the networks have to wait for them and not be given up.
+        unit, service = self.units["stp-networks.service"].split("[Service]\n")
+        self.assertIn("StartLimitIntervalSec=0", unit.splitlines())
+        for line in ("Type=oneshot", "RemainAfterExit=yes", "Restart=on-failure", "RestartMode=direct",
+                     "RestartSec=5"):
+            self.assertIn(line, service.partition("[")[0].splitlines())
 
     def test_a_burst_of_changes_does_not_stop_the_triggering(self):
         # With systemd's default start limit, a few changes in a row fail the
