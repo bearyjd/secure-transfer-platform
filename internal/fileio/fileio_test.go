@@ -73,6 +73,10 @@ func TestSyncDir(t *testing.T) {
 	if err := SyncDir(filepath.Join(dir, "none")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("no directory: %v", err)
 	}
+	// /proc can be opened and not synced, so this fails if the sync is not made.
+	if err := SyncDir("/proc"); !errors.Is(err, syscall.EINVAL) {
+		t.Errorf("a directory that cannot be synced: %v", err)
+	}
 }
 
 // The bytes of a file come back as they are, or as many as the limit lets.
