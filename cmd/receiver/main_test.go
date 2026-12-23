@@ -181,9 +181,6 @@ func TestConfigurationIsRefused(t *testing.T) {
 	}
 }
 
-// The TLS server is made for the drop that the appliance record's role names
-// (docs/ACCEPTANCE.md section 5.1). The two drops here are given the same TLS
-// files, which are no certificates: nothing in them can say it.
 // A pipe nobody writes to does not keep the start waiting.
 func TestAFileThatIsNotRegularIsRefused(t *testing.T) {
 	for _, flag := range []string{
@@ -219,12 +216,15 @@ func TestAGODEBUGSettingOfTLSIsRefused(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		status := run(context.Background(), c.args, testEnvironment(t, &stdout, &stderr))
 		if status != exitRefused || stdout.String() != `{"code":"`+c.code+`"}`+"\n" ||
-			strings.Contains(stderr.String(), "GODEBUG") != c.blocked {
+			strings.Contains(stderr.String(), "tlsmlkem") != c.blocked {
 			t.Errorf("%s: status %d, %q, %q; want %s", c.args[0], status, &stdout, &stderr, c.code)
 		}
 	}
 }
 
+// The TLS server is made for the drop that the appliance record's role names
+// (docs/ACCEPTANCE.md section 5.1). The two drops here are given the same TLS
+// files, which are no certificates: nothing in them can say it.
 func TestDropNameIsTheApplianceRole(t *testing.T) {
 	for name, c := range map[string]struct {
 		files func(t *testing.T) files

@@ -77,7 +77,7 @@ func TestAGODEBUGSettingOfTLSIsRefused(t *testing.T) {
 	f.put(f.entry(1, shape{}))
 	t.Setenv("GODEBUG", "tlsmlkem=0")
 	f.refusedRun("GODEBUG", "CONFIG_INVALID")
-	if !strings.Contains(f.stderr.String(), "GODEBUG") || len(f.drops) != 0 {
+	if !strings.Contains(f.stderr.String(), "tlsmlkem") || len(f.drops) != 0 {
 		t.Errorf("%d clients: %s", len(f.drops), f.stderr.String())
 	}
 }

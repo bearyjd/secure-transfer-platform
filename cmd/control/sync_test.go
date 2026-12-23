@@ -658,8 +658,14 @@ func TestAGODEBUGSettingOfTLSStopsOnlySync(t *testing.T) {
 	})
 	r := result{status, stdout.String(), stderr.String()}
 	answered(t, r, exitRefused, `{"code":"CONFIG_INVALID"}`)
-	if !strings.Contains(r.stderr, "GODEBUG") || !maps.Equal(before, b.tree()) {
+	if !strings.Contains(r.stderr, "tlsmlkem") || !maps.Equal(before, b.tree()) {
 		t.Errorf("the refusal said %q, or changed something", r.stderr)
+	}
+	// It comes before the configuration is read.
+	r = b.run(b.syncArguments(flags{"--appliance": value(b.path("none"))}))
+	answered(t, r, exitRefused, `{"code":"CONFIG_INVALID"}`)
+	if !strings.Contains(r.stderr, "tlsmlkem") {
+		t.Errorf("without an appliance file the refusal said %q", r.stderr)
 	}
 
 	answered(t, b.run(b.importArguments(inbox, nil)), exitDone,

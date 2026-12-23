@@ -367,7 +367,7 @@ func TestAGODEBUGSettingOfTLSIsRefused(t *testing.T) {
 	f.pack("HIGH")
 	t.Setenv("GODEBUG", "tlsmlkem=0")
 	f.expect("run-once", f.runArgs(), 3, refusedLine("CONFIG_INVALID"))
-	if !strings.Contains(f.stderr.String(), "GODEBUG") || len(f.connected) != 0 || f.uploads != 0 {
+	if !strings.Contains(f.stderr.String(), "tlsmlkem") || len(f.connected) != 0 || f.uploads != 0 {
 		t.Errorf("%d clients, %d uploads: %s", len(f.connected), f.uploads, f.stderr.String())
 	}
 	f.expect("status", f.statusArgs(), 0, `{"queued":[],"acknowledged":[],"held":[],"quarantined":[]}`)

@@ -79,6 +79,7 @@ func TestSyncDir(t *testing.T) {
 func FuzzRead(f *testing.F) {
 	f.Add([]byte("0123456789"), uint16(10))
 	f.Add([]byte("0123456789"), uint16(9))
+	f.Add([]byte("0123456789"), uint16(4))
 	f.Add([]byte{}, uint16(0))
 	f.Fuzz(func(t *testing.T, content []byte, most uint16) {
 		dir, limit := t.TempDir(), int(most)
