@@ -11,7 +11,7 @@
                                     paths a task may touch docs/requests/TASK.md and its unit spec,
                                     docs/units/TASK.toml. Standalone T-008 plan changes are limited
                                     to the three reviewed appends (T-272, T-274, T-275 and T-277; T-273
-                                    and T-276; T-278 to T-280) or the T-272 bundle checker amendment.
+                                    and T-276; T-278 and T-279) or the T-272 bundle checker amendment.
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py cloud                     print the L4 ids, which the offline gate does not prove
@@ -327,7 +327,6 @@ ROADMAP_3 = {
         "cmd/source/", "cmd/transferctl/", "internal/audit/", "internal/authorization/check/",
         "internal/fileio/", "internal/routing/", "internal/storage/", "deploy/podman/demotool/",
         "docs/CODEMAP.md", "docs/requests/T-011.md", "docs/reviews/dossiers/crypto-mtls.md"]),
-    "T-280": ("lead", ["T-278"], ["clapet/sim/egress.c"]),
 }
 
 
@@ -389,7 +388,7 @@ def roadmap_changes(task_id, base, files):
     ids = [t.get("id") for t in added]
     batch = next((b for b in (ROADMAP, ROADMAP_2, ROADMAP_3) if ids == list(b)), None)
     if batch is None:
-        return reject("expected exactly T-272, T-274, T-275 and T-277, or T-273 and T-276, or T-278, T-279 and T-280, in order")
+        return reject("expected exactly T-272, T-274, T-275 and T-277, or T-273 and T-276, or T-278 and T-279, in order")
     for t in added:
         tid = t["id"]
         if (set(t) != {"id", "title", "role", "depends", "paths", "acceptance", "done"}

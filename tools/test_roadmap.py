@@ -199,8 +199,7 @@ T279 = task("T-279", "implementer", [
     "cmd/transferctl/", "internal/audit/", "internal/authorization/check/", "internal/fileio/",
     "internal/routing/", "internal/storage/", "deploy/podman/demotool/", "docs/CODEMAP.md",
     "docs/requests/T-011.md", "docs/reviews/dossiers/crypto-mtls.md"], ["T-011", "T-120"])
-T280 = task("T-280", "lead", ["clapet/sim/egress.c"], ["T-278"])
-BATCH_3 = T278 + T279 + T280
+BATCH_3 = T278 + T279
 
 
 class ThirdBatch(unittest.TestCase):
@@ -214,29 +213,26 @@ class ThirdBatch(unittest.TestCase):
     def test_accepted_as_a_standalone_t008_change(self):
         self.write(BASE_2 + BATCH_3)
         self.scope(True)
-        for tid in ("T-003", "T-278", "T-279", "T-280"):
+        for tid in ("T-003", "T-278", "T-279"):
             self.scope(False, tid)
 
     def test_refused(self):
         for name, text in {
-            "another id": BASE_2 + BATCH_3.replace('"T-280"', '"T-281"'),
-            "first role": BASE_2 + T278.replace('"lead"', '"infra"') + T279 + T280,
-            "second role": BASE_2 + T278 + T279.replace('"implementer"', '"lead"') + T280,
-            "third role": BASE_2 + T278 + T279 + T280.replace('"lead"', '"infra"'),
-            "first depends": BASE_2 + T278.replace("'T-120'", "'T-040'") + T279 + T280,
-            "second depends": BASE_2 + T278 + T279.replace("'T-011', ", "") + T280,
-            "third depends": BASE_2 + T278 + T279 + T280.replace("'T-278'", "'T-120'"),
-            "wider first path": BASE_2 + T278.replace("clapet/sim/egress.c", "clapet/") + T279 + T280,
-            "wider second path": BASE_2 + T278 + T279.replace("cmd/control/", "cmd/") + T280,
-            "wider third path": BASE_2 + T278 + T279 + T280.replace("clapet/sim/egress.c", "clapet/sim/"),
-            "added path": BASE_2 + T278 + T279.replace("'docs/CODEMAP.md'", "'docs/CODEMAP.md', 'internal/crypto/'") + T280,
-            "missing path": BASE_2 + T278.replace("'clapet/Makefile', ", "") + T279 + T280,
+            "another id": BASE_2 + BATCH_3.replace('"T-279"', '"T-280"'),
+            "first role": BASE_2 + T278.replace('"lead"', '"infra"') + T279,
+            "second role": BASE_2 + T278 + T279.replace('"implementer"', '"lead"'),
+            "first depends": BASE_2 + T278.replace("'T-120'", "'T-040'") + T279,
+            "second depends": BASE_2 + T278 + T279.replace("'T-011', ", ""),
+            "wider first path": BASE_2 + T278.replace("clapet/sim/egress.c", "clapet/") + T279,
+            "wider second path": BASE_2 + T278 + T279.replace("cmd/control/", "cmd/"),
+            "added path": BASE_2 + T278 + T279.replace("'docs/CODEMAP.md'", "'docs/CODEMAP.md', 'internal/crypto/'"),
+            "missing path": BASE_2 + T278.replace("'clapet/Makefile', ", "") + T279,
             "only the first": BASE_2 + T278,
-            "only the others": BASE_2 + T279 + T280,
-            "order": BASE_2 + T278 + T280 + T279,
-            "extra entry": BASE_2 + BATCH_3 + task("T-281", "lead", ["tools/"]),
+            "only the second": BASE_2 + T279,
+            "order": BASE_2 + T279 + T278,
+            "extra entry": BASE_2 + BATCH_3 + task("T-280", "lead", ["tools/"]),
             "two batches": BASE_2 + T273 + T276 + BATCH_3,
-            "acceptance": BASE_2 + T278.replace("acceptance = []", 'acceptance = ["AT-01"]') + T279 + T280,
+            "acceptance": BASE_2 + T278.replace("acceptance = []", 'acceptance = ["AT-01"]') + T279,
             "unknown field": BASE_2 + BATCH_3 + "extra = true\n",
             "existing task": BASE_2.replace("README.md", "tools/") + BATCH_3,
             "protections": BASE_2.replace('"tools/"', '"other/"') + BATCH_3,
