@@ -195,7 +195,7 @@ class ContainerTests(unittest.TestCase):
                 options = argv[:argv.index(IMAGE_IDS[spec.image])]
                 for required in ("--rm", "--pull=never", "--read-only", "--read-only-tmpfs=false",
                                  "--cap-drop=all", "--security-opt=no-new-privileges",
-                                 "--http-proxy=false", "--user=65532:65532"):
+                                 "--pids-limit=256", "--http-proxy=false", "--user=65532:65532"):
                     self.assertIn(required, options)
                 for word in options:
                     self.assertIsNone(re.match(

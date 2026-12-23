@@ -19,8 +19,6 @@ WORKDIR /src
 # A layer of its own, so that a change of the sources does not compile it again.
 RUN go build std
 COPY go.mod go.sum ./
-COPY LICENSE THIRD-PARTY-NOTICES.md /notices/
-RUN chmod 0644 /notices/LICENSE /notices/THIRD-PARTY-NOTICES.md
 COPY cmd cmd
 COPY integration integration
 COPY internal internal
@@ -29,6 +27,8 @@ RUN go mod verify \
     && mkdir /out \
     && go build -o /out/ ./cmd/control ./cmd/source ./cmd/gateway ./cmd/receiver \
         ./cmd/promotion ./cmd/transferctl ./cmd/opener ./deploy/podman/demotool
+COPY LICENSE THIRD-PARTY-NOTICES.md /notices/
+RUN chmod 0644 /notices/LICENSE /notices/THIRD-PARTY-NOTICES.md
 
 # clapet is built from its own sources with its own Makefile, linked statically,
 # and its tests run against that binary. Its flow policy is compiled in.
