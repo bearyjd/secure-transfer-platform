@@ -97,7 +97,6 @@ type candidate struct {
 	id               receipts.ID
 	pkg, receipt     []byte
 	manifest         receipts.Manifest
-	packageDigest    crypto.Digest
 	lowReceiptDigest crypto.Digest
 }
 
@@ -142,9 +141,6 @@ func (c config) examine(outbox, name string, held func(receipts.ID) (stored, boo
 		return none, reject(codePackageOverLimit, "%d bytes", len(pkg))
 	}
 	found := candidate{id: id, pkg: pkg, receipt: receipt, manifest: m}
-	if found.packageDigest, err = crypto.Sum(pkg); err != nil {
-		return none, fmt.Errorf("digest of the package: %w", err)
-	}
 	if found.lowReceiptDigest, err = crypto.Sum(receipt); err != nil {
 		return none, fmt.Errorf("digest of the receipt: %w", err)
 	}
