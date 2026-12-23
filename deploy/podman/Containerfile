@@ -13,8 +13,11 @@ FROM docker.io/library/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c25
 ENV GOTOOLCHAIN=local \
     GOPROXY=off \
     CGO_ENABLED=0 \
-    GOFLAGS="-mod=readonly -buildvcs=false -trimpath"
+    GOFLAGS="-mod=readonly -buildvcs=false -trimpath -ldflags=-w"
+# -w leaves out what only a debugger reads. Not -s: govulncheck needs the symbols.
 WORKDIR /src
+# A layer of its own, so that a change of the sources does not compile it again.
+RUN go build std
 COPY go.mod go.sum ./
 COPY LICENSE THIRD-PARTY-NOTICES.md /notices/
 RUN chmod 0644 /notices/LICENSE /notices/THIRD-PARTY-NOTICES.md
@@ -31,11 +34,11 @@ RUN go mod verify \
 # and its tests run against that binary. Its flow policy is compiled in.
 FROM docker.io/library/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build-clapet
 WORKDIR /src
-COPY LICENSE THIRD-PARTY-NOTICES.md /notices/
-RUN chmod 0644 /notices/LICENSE /notices/THIRD-PARTY-NOTICES.md
 COPY clapet .
 RUN make clean \
     && make test CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -static"
+COPY LICENSE THIRD-PARTY-NOTICES.md /notices/
+RUN chmod 0644 /notices/LICENSE /notices/THIRD-PARTY-NOTICES.md
 
 FROM scratch AS control
 COPY --from=build /out/control /notices/LICENSE /notices/THIRD-PARTY-NOTICES.md /
