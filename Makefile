@@ -352,10 +352,12 @@ vulndb-fresh:
 PLAYBOOK_TESTS := .paseo/plugins/playbooks/tests
 
 # `go list` failing fails the gate. An empty module is reported, not hidden.
-# The Python test files run last, all at one time: they share only the read-only
-# checkout. Each exit status is collected by process id (128 + N: killed by
-# signal N), all files run even when one fails, and the last line names those
-# that failed. The logs' directory goes with the container.
+# The Python test files run last, all at one time. They share the read-only
+# checkout and the container's /tmp, where each makes directories of its own.
+# Each file is named before it is waited for, so a hang shows where. Each exit
+# status is collected by process id (128 + N: killed by signal N), all files
+# run even when one fails, and the last line names those that failed. The logs'
+# directory goes with the container.
 verify: in-image vulndb-fresh
 	$(MAKE) -C clapet test BUILD=/tmp/clapet-build
 	python3 -I tools/plan.py check
@@ -389,8 +391,7 @@ verify: in-image vulndb-fresh
 	for t; do n=$$((n + 1)); python3 -I "$$t" >"$$logs/$$n" 2>&1 & pids="$$pids $$!"; done; \
 	n=0; failed=; \
 	for pid in $$pids; do \
-		n=$$((n + 1)); status=0; wait "$$pid" || status=$$?; \
-		echo "python3 -I $$1"; \
+		n=$$((n + 1)); status=0; echo "python3 -I $$1"; wait "$$pid" || status=$$?; \
 		cat "$$logs/$$n" || failed="$$failed $$1(output lost)"; \
 		if [ "$$status" -ne 0 ]; then failed="$$failed $$1(exit $$status)"; echo "verify: FAIL: $$1 exited $$status"; fi; \
 		shift; \
