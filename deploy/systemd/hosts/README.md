@@ -2,7 +2,11 @@
 
 **PROVISIONAL, and synthetic data only**
 ([docs/MULTIHOST.md](../../../docs/MULTIHOST.md)). The units have been
-generated and checked as text. None has been enabled or started.
+generated and checked as text. They have been enabled on three temporary servers
+(Debian 13, systemd 257) with the roles placed as in the example, and started
+them again after reboots and power cuts. The exception was a drop whose host
+started with a full disk, which is why `stp-networks.service` is now tried
+again. No test here starts systemd.
 
 On each host, after `appliance.py build` and `init` have made its appliance
 ([../../podman/README.md](../../podman/README.md#roles-on-more-than-one-host)):
