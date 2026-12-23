@@ -962,7 +962,8 @@ class LayoutTests(unittest.TestCase):
         for argv in commands:
             with self.subTest(argv[0], command=argv[-1]):
                 started = []
-                with mock.patch.object(definition.os, "execvp", lambda *a: started.append(a)):
+                with mock.patch.object(definition.os, "execvp", lambda *a: started.append(a)), \
+                        mock.patch.object(definition, "podman", return_value=mock.Mock(returncode=0)):
                     self.assertEqual(definition.main(argv), 0)
                     self.assertEqual(len(started), 1)
                     missing.rmdir()

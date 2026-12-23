@@ -487,6 +487,19 @@ def podman_argv(appliance, spec, name, replace=False):
     return [*argv, appliance.images[spec.image], *spec.args]
 
 
+def clear_name(appliance, name):
+    """Removes the container that an earlier run of this name left, which a
+    power cut does: podman refuses the name until then. Without --force podman
+    removes no container that is running, so a run under way is not disturbed.
+    One that another command has made and not yet started may be removed: that
+    command then fails before its program has run."""
+    container = container_name(appliance, name)
+    done = podman("rm", "--ignore", container, check=False)
+    if done.returncode != 0:
+        raise Refused(f"the container {container} of another run cannot be removed. If it is running, wait until "
+                      "it ends:\n" + (done.stdout + done.stderr).decode(errors="replace")[-2000:])
+
+
 def check_layout(appliance):
     """Refuses, before a container starts, a data directory that is not there, is
     a link, or is the same directory as another. Two names for one spool would
@@ -1217,6 +1230,8 @@ def main(argv=None):
                 spec, name = operator(args.command, args.arguments), args.command
             check_layout(appliance)
             command = podman_argv(appliance, spec, name, replace=name in LONG_RUNNING)
+            if name not in LONG_RUNNING:
+                clear_name(appliance, name)
             # podman takes this process's place, so signals and the exit status
             # are its own.
             os.execvp(command[0], command)

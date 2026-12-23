@@ -173,6 +173,11 @@ host with every role; what differs on a host of a topology is under
 | `drop-low` | low, fixed address | `config/drop-low` ro, `data/drop-low` |
 | `promotion` | high | `config/promotion` ro, `data/drop-low/outbox` ro, `data/promotion` |
 
+Each container has a fixed name, so one command of `source` and one of `control`
+run at a time (`run control-sync` has a name of its own). A second one is refused
+with exit status 2 while the first runs; give it again when that has ended. A
+container that is not running, as a power cut leaves it, is removed first.
+
 Of CONTROL's and SOURCE's files, a signing seed is in `config/control-issue` and
 `config/source-send` alone, and CONTROL's TLS key at HIGH-DROP in
 `config/control-sync` alone. A role's directory holds only what its command
