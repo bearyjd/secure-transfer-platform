@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -59,10 +60,11 @@ class FakePodman:
 
     def __init__(self):
         self.calls, self.networks = [], {}
+        self.run = (0, b"")  # what `podman run` exits with, and says
 
     def __call__(self, *args, check=True, **_):
         self.calls.append(args)
-        out, code = b"", 0
+        out, err, code = b"", b"", 0
         if args[:2] == ("network", "exists"):
             code = 0 if args[2] in self.networks else 1
         elif args[:2] == ("network", "create"):
@@ -75,7 +77,9 @@ class FakePodman:
             out = json.dumps([self.networks[args[2]]]).encode()
         elif args[:2] == ("network", "rm"):
             del self.networks[args[2]]
-        return mock.Mock(returncode=code, stdout=out, stderr=b"")
+        elif args[0] == "run":
+            code, err = self.run
+        return mock.Mock(returncode=code, stdout=out, stderr=err)
 
 
 class Deployment(unittest.TestCase):
@@ -352,6 +356,31 @@ class JoinTests(Deployment):
     def test_a_bundle_whose_pin_was_changed_leaves_nothing(self):
         self.refused("not the pinned file",
                      change=lambda b: (b / "config" / "drop-high" / "ca.pem").write_text("x"))
+
+    def test_a_host_that_cannot_run_a_container_on_a_routed_network(self):
+        said = b"netavark: nftables error: unable to execute nft: No such file or directory"
+        for host in ("transfer", "low-drop"):
+            for status in (125, 126, 127):
+                with self.subTest(host=host, status=status):
+                    self.podman.run = (status, said)
+                    self.refused(r"(?s)routed network .*install the nftables package.*unable to execute nft",
+                                 host=host)
+                    shutil.rmtree(self.work / "bundles" / host)
+
+    def test_each_routed_network_and_no_other_is_tried(self):
+        # A program that says how it is used exits 2: podman did start it.
+        self.podman.run = (2, b"usage")
+        for host, sides in (("transfer", {"high", "low"}), ("high-drop", set()), ("low-drop", {"high"})):
+            with self.subTest(host=host):
+                self.podman.calls.clear()
+                self.join(host)
+                runs = [call for call in self.podman.calls if call[0] == "run"]
+                self.assertEqual(sorted(a for run in runs for a in run if a.startswith("--network=")),
+                                 sorted(f"--network=stp-test-{host}-{side}" for side in sides))
+                for run in runs:
+                    # It is given no file of the host, and no command.
+                    self.assertNotIn("--volume", run)
+                    self.assertEqual(run[-1], IMAGE_IDS["transferctl"])
 
     def test_an_appliance_that_is_there_is_not_overwritten(self):
         self.join("high-drop")

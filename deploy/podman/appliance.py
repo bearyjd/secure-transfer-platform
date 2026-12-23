@@ -52,6 +52,8 @@ UNITS = HERE.parent / "systemd"
 LOADER = HERE.parent / "hosts" / "topology.py"
 
 PODMAN = "podman"
+# The exit statuses of `podman run` that are podman's own and not the program's.
+PODMAN_FAILED = (125, 126, 127)
 LABEL = "stp.appliance"
 UID = 65532
 PORT = 8443
@@ -802,6 +804,24 @@ def create_networks(appliance):
             raise Refused(f"network {network.name} does not have the recorded subnet")
 
 
+def check_routed_networks(appliance):
+    """Has podman start one container on each routed network. It asks more of
+    the host than an internal one does: where podman's network program sets its
+    rules with nftables and the host has no `nft`, the network is made and every
+    container on it then fails to start. The container is given no file, and its
+    program, run without a command, only says how it is used."""
+    for side in appliance.networks:
+        if side_internal(appliance.placement, side):
+            continue
+        spec = Spec("transferctl", (), (), network=side)
+        done = podman(*podman_argv(appliance, spec, "network-check")[1:], check=False)
+        if done.returncode in PODMAN_FAILED:
+            raise Refused(
+                f"podman cannot start a container on the routed network {appliance.networks[side].name} "
+                f"(exit {done.returncode}). If it says that it cannot run nft, install the nftables package:\n"
+                + (done.stdout + done.stderr).decode(errors="replace")[-2000:])
+
+
 def remove_networks(appliance):
     for side, network in appliance.networks.items():
         if network_exists(network.name):
@@ -1045,6 +1065,7 @@ def join(root, topology_path, host_name, bundle):
         for directory in DATA:
             (root / "data" / directory).mkdir(mode=0o700)
         check_configuration(appliance)
+        check_routed_networks(appliance)
         record = {"version": 2, "name": topology.name, "host": placement.host.name,
                   "topology_sha256": topology.sha256, "pins_sha256": hashlib.sha256(pins).hexdigest(),
                   "networks": {side: {"subnet": networks[side].subnet} for side in sides}}
