@@ -10,6 +10,7 @@ import (
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/crypto/mtls"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
@@ -49,6 +50,9 @@ func newReport() report {
 // changed until all have passed.
 func promote(ctx context.Context, o options, env environment) (done report, err error) {
 	none := report{}
+	if err := mtls.CheckProcess(); err != nil {
+		return none, refuse(codeConfigInvalid, err)
+	}
 	c, err := configure(o, env) // step 1
 	if err != nil {
 		return none, refuse(codeConfigInvalid, err)

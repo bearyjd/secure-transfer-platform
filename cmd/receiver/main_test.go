@@ -205,6 +205,26 @@ func TestAFileThatIsNotRegularIsRefused(t *testing.T) {
 	}
 }
 
+// A setting that can change TLS stops serve, and not export, which is offline.
+func TestAGODEBUGSettingOfTLSIsRefused(t *testing.T) {
+	f := lowFiles(t)
+	t.Setenv("GODEBUG", "tlsmlkem=0")
+	export := []string{"export", "--appliance", f.flags["--appliance"], "--state", f.flags["--state"],
+		"--transfer", "0190b5a0-1111-7000-8000-000000000001", "--out", filepath.Join(f.dir, "out")}
+	for _, c := range []struct {
+		args    []string
+		code    string
+		blocked bool
+	}{{f.arguments(), configInvalid, true}, {export, notCollected, false}} {
+		var stdout, stderr bytes.Buffer
+		status := run(context.Background(), c.args, testEnvironment(t, &stdout, &stderr))
+		if status != exitRefused || stdout.String() != `{"code":"`+c.code+`"}`+"\n" ||
+			strings.Contains(stderr.String(), "GODEBUG") != c.blocked {
+			t.Errorf("%s: status %d, %q, %q; want %s", c.args[0], status, &stdout, &stderr, c.code)
+		}
+	}
+}
+
 func TestDropNameIsTheApplianceRole(t *testing.T) {
 	for name, c := range map[string]struct {
 		files func(t *testing.T) files

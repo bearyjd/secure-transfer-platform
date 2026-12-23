@@ -70,7 +70,8 @@ func (s synced) exitStatus() int {
 // those that pass. Its checks of the whole run, in order, and each of which
 // changes nothing:
 //
-//	CONFIG_INVALID      the appliance file, the URL, a certificate or key file
+//	CONFIG_INVALID      a GODEBUG setting that can change TLS, the appliance
+//	                    file, the URL, a certificate or key file
 //	STATE_UNAVAILABLE   --state is not an existing directory
 //	STATE_INVALID       a record or a receipt in the state does not verify
 //	                    (provisional, docs/requests/T-100.md)
@@ -81,6 +82,9 @@ func (s synced) exitStatus() int {
 // The first three open no connection. The drop is HIGH-DROP, by this program's
 // own route: it is never taken from the URL, a file or an answer.
 func syncReceipts(a syncArgs, env environment) (any, error) {
+	if err := mtls.CheckProcess(); err != nil {
+		return nil, invalidConfig("%v", err)
+	}
 	config, err := loadConfig(a.appliance)
 	if err != nil {
 		return nil, err

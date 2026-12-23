@@ -233,6 +233,9 @@ func list(a arguments) (queue.Listing, error) {
 // is changed until all have passed.
 func process(ctx context.Context, a arguments, env surroundings) (queue.Report, error) {
 	none := queue.Report{}
+	if err := mtls.CheckProcess(); err != nil {
+		return none, &refused{codeConfigInvalid, err}
+	}
 	gateway, err := loadAppliance(a.flags["--appliance"])
 	if err != nil {
 		return none, &refused{codeConfigInvalid, err}

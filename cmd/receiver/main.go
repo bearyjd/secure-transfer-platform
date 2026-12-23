@@ -176,6 +176,9 @@ func parseArguments(args []string) (options, error) {
 // serve runs the checks of section 7.1 in their order, and then serves until
 // ctx ends.
 func serve(ctx context.Context, o options, env environment) error {
+	if err := mtls.CheckProcess(); err != nil {
+		return refuse(configInvalid, err)
+	}
 	s, err := configure(o) // step 1
 	if err != nil {
 		return refuse(configInvalid, err)
