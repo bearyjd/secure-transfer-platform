@@ -497,7 +497,7 @@ def clear_name(appliance, name):
     done = podman("rm", "--ignore", container, check=False)
     if done.returncode != 0:
         raise Refused(f"the container {container} of another run cannot be removed. If it is running, wait until "
-                      "it ends:\n" + (done.stdout + done.stderr).decode(errors="replace")[-2000:])
+                      "it ends; if it does not end, remove it with podman rm --force:\n" + (done.stdout + done.stderr).decode(errors="replace")[-2000:])
 
 
 def check_layout(appliance):
