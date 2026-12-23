@@ -192,5 +192,55 @@ class SecondBatch(unittest.TestCase):
         self.scope(False)
 
 
+T278 = task("T-278", "lead", ["clapet/sim/egress.c", "clapet/tests/test_egress.c", "clapet/Makefile",
+                              "clapet/docs/CDS-INTEGRATION.md"], ["T-120"])
+
+
+class ThirdBatch(unittest.TestCase):
+    base_text = BASE_2
+    setUp = Roadmap.setUp
+    git = Roadmap.git
+    commit = Roadmap.commit
+    scope = Roadmap.scope
+    write = SecondBatch.write
+
+    def test_accepted_as_a_standalone_t008_change(self):
+        self.write(BASE_2 + T278)
+        self.scope(True)
+        for tid in ("T-003", "T-278"):
+            self.scope(False, tid)
+
+    def test_refused(self):
+        for name, text in {
+            "another id": BASE_2 + T278.replace('"T-278"', '"T-279"'),
+            "role": BASE_2 + T278.replace('"lead"', '"infra"'),
+            "depends": BASE_2 + T278.replace("'T-120'", "'T-040'"),
+            "wider path": BASE_2 + T278.replace("clapet/sim/egress.c", "clapet/"),
+            "added path": BASE_2 + T278.replace("'clapet/Makefile'", "'clapet/Makefile', 'clapet/core/'"),
+            "missing path": BASE_2 + T278.replace("'clapet/Makefile', ", ""),
+            "extra entry": BASE_2 + T278 + task("T-279", "lead", ["tools/"]),
+            "two batches": BASE_2 + T273 + T276 + T278,
+            "acceptance": BASE_2 + T278.replace("acceptance = []", 'acceptance = ["AT-01"]'),
+            "unknown field": BASE_2 + T278 + "extra = true\n",
+            "existing task": BASE_2.replace("README.md", "tools/") + T278,
+            "protections": BASE_2.replace('"tools/"', '"other/"') + T278,
+        }.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(text, BASE_2 + T278)
+                self.write(text)
+                self.scope(False)
+
+    def test_no_other_file(self):
+        (self.repo / "README.md").write_text("otherwise allowed")
+        self.write(BASE_2 + T278)
+        self.scope(False)
+
+    def test_no_replay(self):
+        self.write(BASE_2 + T278)
+        self.git("tag", "-f", "base")
+        self.write(BASE_2 + T278 + T278)
+        self.scope(False)
+
+
 if __name__ == "__main__":
     unittest.main()
