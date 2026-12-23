@@ -1039,6 +1039,8 @@ class UnitTests(unittest.TestCase):
             self.assertIn(f"Type={kind}\n", text, service)
             if service != "clapet":
                 self.assertIn("Requires=stp-networks.service", text, service)
+                # Without the order it would not wait for the networks.
+                self.assertRegex(text, r"(?m)^After=(.* )?stp-networks\.service( |$)", service)
         services = {f"stp-{s}.service" for s in definition.SERVICES} | {"stp-networks.service"}
         self.assertEqual({n for n in self.units if n.endswith(".service")}, services)
 
@@ -1063,9 +1065,11 @@ class UnitTests(unittest.TestCase):
     def test_a_network_that_could_not_be_made_is_tried_again(self):
         # A host that starts with a full disk cannot run podman. The services
         # that require the networks have to wait for them and not be given up.
-        lines = self.units["stp-networks.service"].splitlines()
-        for line in ("Type=oneshot", "Restart=on-failure", "RestartMode=direct", "RestartSec=5"):
-            self.assertIn(line, lines)
+        unit, service = self.units["stp-networks.service"].split("[Service]\n")
+        self.assertIn("StartLimitIntervalSec=0", unit.splitlines())
+        for line in ("Type=oneshot", "RemainAfterExit=yes", "Restart=on-failure", "RestartMode=direct",
+                     "RestartSec=5"):
+            self.assertIn(line, service.partition("[")[0].splitlines())
 
     def test_a_burst_of_changes_does_not_stop_the_triggering(self):
         # With systemd's default start limit, a few changes in a row fail the

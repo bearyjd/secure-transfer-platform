@@ -5,6 +5,7 @@
 # again when there is space.
 [Unit]
 Description=Secure transfer platform: the appliance's two networks
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

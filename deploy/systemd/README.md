@@ -33,10 +33,13 @@ one appliance.
 | `stp-control-sync.service` | one receipt sync, which leaves the receipts in CONTROL's inbox; a person starts it, and then runs `appliance.py control import`, which takes them into CONTROL's state, and from time to time `appliance.py control retire`, which moves what was taken out of the inbox. No unit runs either |
 
 While `stp-networks.service` is tried again, the services that require it wait,
-and so does a `systemctl --user start` of one, `stp-control-sync.service`
-included. The reason is in `journalctl --user -u stp-networks.service`. A full
-disk passes when there is space; a network that differs needs a person. This
-needs systemd 254 or newer (`RestartMode=`).
+and so does a `systemctl --user start` of one or of `stp.target`, `enable --now`
+included. It is `activating` then and not `failed`, so `systemctl --user
+--failed` does not list it: the reason is in `journalctl --user -u
+stp-networks.service`. A full disk passes when there is space; a network that
+differs needs a person. A start that was given up with Ctrl-C still runs later;
+`systemctl --user stop <unit>` cancels it. The waiting needs systemd 254 or newer
+(`RestartMode=`): with an older one a drop is given up at the first failure.
 
 The three services a `.path` unit starts have no start limit. With systemd's
 default of 5 starts in 10 s, a few changes in a row failed the path unit, and it

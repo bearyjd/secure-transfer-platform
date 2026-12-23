@@ -2,7 +2,9 @@
 
 **PROVISIONAL, and synthetic data only**
 ([docs/MULTIHOST.md](../../../docs/MULTIHOST.md)). The units have been
-generated and checked as text. None has been enabled or started.
+generated and checked as text. They have been enabled on three temporary servers
+(Debian 13, systemd 257) with the topology of the example, and started their
+roles again after reboots and power cuts. No test here starts systemd.
 
 On each host, after `appliance.py build` and `init` have made its appliance
 ([../../podman/README.md](../../podman/README.md#roles-on-more-than-one-host)):
