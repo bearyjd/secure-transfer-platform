@@ -2,7 +2,9 @@
 # plugin's own loader, at the commit .paseo/plugins/playbooks/validate/pin.json
 # names, with the packages its package-lock.json locks. The script fetches both,
 # and is taken from the change itself; CODEOWNERS covers /.paseo/ and /.github/.
-# Not yet run on GitHub; treat the first run as a test of this file.
+# Not a required check: the branch protection asks for gate alone. Do not make it
+# one while it has path filters: a pull request that changes none of these paths
+# would wait for a check that is never reported.
 name: playbooks
 permissions:
   contents: read
