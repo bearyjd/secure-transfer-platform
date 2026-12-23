@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
@@ -25,6 +26,22 @@ SPEC.loader.exec_module(build)
 NINE = ["control", "source", "gateway", "receiver", "promotion", "transferctl", "demotool", "opener", "clapet"]
 VERSION = "1.2.3"
 MANIFEST_DIGEST = "sha256:" + "d" * 64
+
+
+# The one way the shared Containerfile may take the license and the notices.
+NOTICES_LINE = "COPY LICENSE THIRD-PARTY-NOTICES.md /notices/\n"
+
+
+def without_root_files(text):
+    """The Containerfile without NOTICES_LINE, which is in no stage or once in
+    each of the two build stages. Any other line that copies these files stays."""
+    parts = re.split(r"(?m)^(?=FROM )", text)
+    builds = [part for part in parts if part.startswith("FROM ") and not part.startswith("FROM scratch ")]
+    counts = [len(re.findall("(?m)^" + re.escape(NOTICES_LINE), part)) for part in builds]
+    everywhere = len(re.findall("(?m)^" + re.escape(NOTICES_LINE), text))
+    if everywhere and (counts != [1, 1] or everywhere != 2):
+        raise AssertionError(f"not once in each build stage: {everywhere} lines, {counts} in the build stages")
+    return re.sub("(?m)^" + re.escape(NOTICES_LINE), "", text)
 
 
 def tree(top):
@@ -137,7 +154,8 @@ class Case(unittest.TestCase):
         path.write_text(text)
 
     def make_repo(self):
-        self.put(self.repo / build.CONTAINERFILE, (REPO / build.CONTAINERFILE).read_text())
+        # RootFiles adds the lines for the license and the notices itself.
+        self.put(self.repo / build.CONTAINERFILE, without_root_files((REPO / build.CONTAINERFILE).read_text()))
         files = {
             "cmd/control/main.go": 'package main\n\nimport _ "example.org/Lib"\n',
             "cmd/control/main_test.go": PEM,
@@ -453,6 +471,84 @@ class Refusals(Case):
                 self.assert_refused("docker", reason)
 
 
+class RootFiles(Case):
+    """LICENSE and THIRD-PARTY-NOTICES.md of the repository root, and no other
+    file of those names."""
+
+    FILES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
+
+    def copy_in(self, *names):
+        """The Containerfile, with its build stages copying names."""
+        text = without_root_files((REPO / build.CONTAINERFILE).read_text())
+        lines = "".join(f"COPY {name} /notices/\n" for name in names)
+        self.put(self.repo / build.CONTAINERFILE, text.replace("COPY cmd cmd\n", "COPY cmd cmd\n" + lines))
+
+    def given(self, engine):
+        status, _, err = self.build(engine)
+        self.assertEqual(status, 0, err)
+        return self.builds()[-1]["context"]
+
+    def test_given_when_the_containerfile_copies_them(self):
+        for engine in self.each_engine():
+            self.copy_in(*self.FILES)
+            for name in self.FILES:
+                self.put(self.repo / name, f"text of {name}\n")
+            context = self.given(engine)
+            self.assertEqual({name: context.get(name) for name in self.FILES},
+                             {name: f"text of {name}\n" for name in self.FILES})
+
+    def test_not_given_and_not_needed_when_it_does_not(self):
+        for engine in self.each_engine():
+            self.copy_in()
+            # LICENSE is there and there are no notices yet, as before T-276.
+            self.put(self.repo / "LICENSE", "text\n")
+            self.assertFalse(set(self.FILES) & set(self.given(engine)))
+
+    def test_a_copied_file_that_is_not_there(self):
+        for engine in self.each_engine():
+            self.copy_in(*self.FILES)
+            self.put(self.repo / "LICENSE", "text\n")
+            self.assert_refused(engine, "missing input")
+
+    def test_key_material_in_them(self):
+        for engine in self.each_engine():
+            for name in self.FILES:
+                self.copy_in(name)
+                self.put(self.repo / name, PEM)
+                self.assert_refused(engine, "holds a key or a certificate")
+
+    def test_a_file_of_the_same_name_elsewhere_is_left_out(self):
+        for engine in self.each_engine():
+            self.copy_in()
+            for name in self.FILES:
+                self.put(self.repo / "internal/y" / name, "text\n")
+            self.assertEqual([path for path in self.given(engine)
+                              if path.rpartition("/")[2] in self.FILES], [])
+
+    def test_a_file_of_the_same_name_elsewhere_cannot_be_copied(self):
+        for engine in self.each_engine():
+            for name in self.FILES:
+                self.copy_in(f"docs/{name}")
+                self.put(self.repo / "docs" / name, "text\n")
+                self.assert_refused(engine, "nothing to build")
+
+    def test_one_in_an_imported_module_is_left_out(self):
+        for engine in self.each_engine():
+            contents = MODULES["example.org/deep", "v0.2.0"] | {name: "text\n" for name in self.FILES}
+            for name in self.FILES:
+                self.put(self.cache / "example.org/deep@v0.2.0" / name, "text\n")
+            whole = build.h1([(f"example.org/deep@v0.2.0/{name}", text.encode()) for name, text in contents.items()])
+            sums = re.sub(r"(?m)^(example\.org/deep v0\.2\.0) h1:.*$", rf"\g<1> {whole}",
+                          (self.repo / "go.sum").read_text())
+            self.put(self.repo / "go.sum", sums)
+            # A package at the root of that module is imported.
+            self.put(self.repo / "internal/y/w.go", 'package y\n\nimport _ "example.org/deep"\n')
+            status, _, err = self.build(engine)
+            self.assertEqual(status, 0, err)
+            self.assertEqual([path for path in self.builds()[-1]["modules"]
+                              if path.rpartition("/")[2] in self.FILES], [])
+
+
 class Repository(unittest.TestCase):
     """What the real files say, read only."""
 
@@ -464,12 +560,45 @@ class Repository(unittest.TestCase):
     def test_the_shared_containerfile_can_be_used(self):
         text = (REPO / build.CONTAINERFILE).read_text()
         self.assertEqual(build.final_targets(text), NINE)
-        self.assertEqual(build.copied_paths(text), [
+        self.assertEqual(build.copied_paths(without_root_files(text)), [
             "go.mod", "go.sum", "cmd", "integration", "internal", "deploy/podman/demotool", "clapet"])
+        # Beyond those it copies the license and the notices, both or neither.
+        self.assertIn(set(build.copied_paths(text)) & set(build.ROOT_FILES), [set(), set(build.ROOT_FILES)])
         for engine in build.ENGINES:
             changed = build.definition(text, engine)
             step = "RUN " + (build.MOUNT if engine == "docker" else "") + "mkdir /out"
             self.assertEqual(changed, text.replace("RUN go mod verify \\\n    && mkdir /out", step))
+
+    def test_only_the_one_line_in_each_build_stage_is_set_aside(self):
+        bare = without_root_files((REPO / build.CONTAINERFILE).read_text())
+        sources = build.copied_paths(bare)
+        first, second = "COPY go.mod go.sum ./\n", "COPY clapet .\n"
+
+        def with_lines(one, two, rest=""):
+            self.assertEqual((bare.count(first), bare.count(second)), (1, 1))
+            return bare.replace(first, one + first).replace(second, two + second) + rest
+
+        self.assertEqual(build.copied_paths(without_root_files(with_lines(NOTICES_LINE, NOTICES_LINE))), sources)
+        line, final = NOTICES_LINE, "FROM scratch AS extra\n"
+        apart = ["COPY LICENSE /notices/\n", "COPY THIRD-PARTY-NOTICES.md /notices/\n"]
+        refused = {
+            "another destination": with_lines(line.replace("/notices/", "/src/"), line.replace("/notices/", "/src/")),
+            "over other files": with_lines("COPY LICENSE go.mod\n", "COPY THIRD-PARTY-NOTICES.md internal/x.go\n"),
+            "files in different stages": with_lines(*apart),
+            "one build stage only": with_lines(line, ""),
+            "doubled": with_lines(line + line, line + line),
+            "twice in one stage": with_lines(line + line, ""),
+            "a final stage too": with_lines(line, line, final + line),
+            "a final stage instead": with_lines(line, "", final + line),
+            "a final stage from the context": with_lines("", "", final + "COPY LICENSE /\n"),
+        }
+        for name, text in refused.items():
+            with self.subTest(name):
+                try:
+                    found = build.copied_paths(without_root_files(text))
+                except (AssertionError, build.Refused):
+                    continue
+                self.assertNotEqual(found, sources)
 
     def test_every_required_module_has_a_hash(self):
         modules = build.required_modules((REPO / "go.mod").read_text())

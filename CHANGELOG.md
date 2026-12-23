@@ -37,6 +37,8 @@ How to read an entry:
 ### Project
 
 - A project icon, `docs/assets/`. T-270, #133.
+- The appliance images hold `LICENSE` and `THIRD-PARTY-NOTICES.md`. No person
+  has reviewed the notices. T-276.
 
 ### SOURCE, CONTROL, gateway, receiver, promotion and transferctl
 
