@@ -1060,6 +1060,13 @@ class UnitTests(unittest.TestCase):
             mounts = [m.source for m in definition.service(appliance, service).mounts]
             self.assertTrue(any(watched == m or watched.startswith(m + "/") for m in mounts), service)
 
+    def test_a_network_that_could_not_be_made_is_tried_again(self):
+        # A host that starts with a full disk cannot run podman. The services
+        # that require the networks have to wait for them and not be given up.
+        lines = self.units["stp-networks.service"].splitlines()
+        for line in ("Type=oneshot", "Restart=on-failure", "RestartMode=direct", "RestartSec=5"):
+            self.assertIn(line, lines)
+
     def test_a_burst_of_changes_does_not_stop_the_triggering(self):
         # With systemd's default start limit, a few changes in a row fail the
         # service's start and with it the path unit, which then stays failed.

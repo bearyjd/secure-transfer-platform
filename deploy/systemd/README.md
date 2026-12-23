@@ -26,11 +26,17 @@ one appliance.
 
 | Unit | What it does |
 | --- | --- |
-| `stp-networks.service` | makes a missing network; fails on one that differs from what `init` recorded |
+| `stp-networks.service` | makes a missing network; fails on one that differs from what `init` recorded. Tried again every 5 s until it succeeds |
 | `stp-clapet.service`, `stp-drop-{high,low}.service` | long running, restarted on failure |
 | `stp-gateway-{high,low}.service` | one run, started by its `.path` unit on a change of the spool and by its `.timer` every minute |
 | `stp-promotion.service` | likewise, for LOW-DROP's outbox |
 | `stp-control-sync.service` | one receipt sync, which leaves the receipts in CONTROL's inbox; a person starts it, and then runs `appliance.py control import`, which takes them into CONTROL's state, and from time to time `appliance.py control retire`, which moves what was taken out of the inbox. No unit runs either |
+
+While `stp-networks.service` is tried again, the services that require it wait,
+and so does a `systemctl --user start` of one, `stp-control-sync.service`
+included. The reason is in `journalctl --user -u stp-networks.service`. A full
+disk passes when there is space; a network that differs needs a person. This
+needs systemd 254 or newer (`RestartMode=`).
 
 The three services a `.path` unit starts have no start limit. With systemd's
 default of 5 starts in 10 s, a few changes in a row failed the path unit, and it
