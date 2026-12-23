@@ -56,6 +56,7 @@ func TestReadCapped(t *testing.T) {
 		"over the size limit of 3 bytes": {name, 3},
 		"link is not a regular file":     {filepath.Join(dir, "link"), 4},
 		"is not a regular file":          {dir, 4},
+		"null is not a regular file":     {os.DevNull, 4},
 		"no such file":                   {filepath.Join(dir, "gone"), 4},
 	} {
 		if _, err := readCapped(c.name, c.limit); err == nil || !strings.Contains(err.Error(), why) {
