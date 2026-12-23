@@ -1,9 +1,16 @@
 # Makes a network that is missing and fails on one that is not as init recorded
-# it.
+# it. It is tried again until it succeeds: a host that starts with a full disk
+# cannot run podman. With RestartMode=direct the units that require this one wait
+# for it. Without, its first failure ends their start, and nothing starts a drop
+# again when there is space.
 [Unit]
 Description=Secure transfer platform: the appliance's two networks
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/python3 -I -B @APPLIANCE@ networks --root @ROOT@ create
+Restart=on-failure
+RestartMode=direct
+RestartSec=5

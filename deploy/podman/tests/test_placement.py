@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -59,10 +60,12 @@ class FakePodman:
 
     def __init__(self):
         self.calls, self.networks = [], {}
+        self.run = (2, b"usage")  # what `podman run` exits with, and says
+        self.removed = (0, b"")  # and `podman rm`
 
     def __call__(self, *args, check=True, **_):
         self.calls.append(args)
-        out, code = b"", 0
+        out, err, code = b"", b"", 0
         if args[:2] == ("network", "exists"):
             code = 0 if args[2] in self.networks else 1
         elif args[:2] == ("network", "create"):
@@ -75,7 +78,11 @@ class FakePodman:
             out = json.dumps([self.networks[args[2]]]).encode()
         elif args[:2] == ("network", "rm"):
             del self.networks[args[2]]
-        return mock.Mock(returncode=code, stdout=out, stderr=b"")
+        elif args[0] == "run":
+            code, err = self.run
+        elif args[0] == "rm":
+            code, err = self.removed
+        return mock.Mock(returncode=code, stdout=out, stderr=err)
 
 
 class Deployment(unittest.TestCase):
@@ -156,6 +163,32 @@ class HostTests(Deployment):
                     else:
                         self.assertEqual((started, status), (None, 2))
                         self.assertIn("is not a role of the host", self.stderr)
+
+    def test_a_container_that_an_earlier_run_left_is_removed_first(self):
+        for host in ("transfer", "high-drop", "low-drop"):
+            appliance = self.join(host)
+            for command, role in COMMANDS.items():
+                if role not in self.hosts[host].roles:
+                    continue
+                with self.subTest(host=host, command=command):
+                    self.podman.calls.clear()
+                    started, status = self.run_command(appliance.root, command)
+                    self.assertEqual(status, 0, self.stderr)
+                    if "--replace" in started:
+                        self.assertEqual(self.podman.calls, [])
+                        continue
+                    # Not forced: a run under way keeps its container.
+                    name = started[started.index("--name") + 1]
+                    self.assertEqual(self.podman.calls, [("rm", "--ignore", name)])
+
+    def test_a_run_under_way_is_not_disturbed(self):
+        appliance = self.join("transfer")
+        self.podman.removed = (2, b"cannot remove container as it is running")
+        for command in ("control status", "source status", "run gateway-high"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(appliance.root, command), (None, 2))
+                self.assertIn("wait until it ends", self.stderr)
+                self.assertIn("as it is running", self.stderr)
 
     def test_a_host_is_given_its_directories_and_networks_and_no_other(self):
         sides = {"transfer": {"high", "low"}, "high-drop": {"high"}, "low-drop": {"high", "low"}}
@@ -352,6 +385,46 @@ class JoinTests(Deployment):
     def test_a_bundle_whose_pin_was_changed_leaves_nothing(self):
         self.refused("not the pinned file",
                      change=lambda b: (b / "config" / "drop-high" / "ca.pem").write_text("x"))
+
+    def test_a_host_that_cannot_run_a_container_on_a_routed_network(self):
+        said = b"netavark: nftables error: unable to execute nft: No such file or directory"
+        for host in ("transfer", "low-drop"):
+            for status in (125, 126, 127, 137, 1, 0, -9):
+                with self.subTest(host=host, status=status):
+                    self.podman.run = (status, said)
+                    self.refused(r"(?s)routed network .*install the nftables package.*unable to execute nft",
+                                 host=host)
+                    shutil.rmtree(self.work / "bundles" / host)
+
+    def test_a_container_that_podman_left_goes_before_its_network(self):
+        answer = self.podman.__call__
+
+        def stopped(*args, **options):
+            done = answer(*args, **options)
+            if args[0] == "run":
+                raise definition.Refused("podman run: timed out")
+            return done
+
+        with mock.patch.object(definition, "podman", stopped):
+            self.refused("timed out", host="low-drop")
+        (run,) = [call for call in self.podman.calls if call[0] == "run"]
+        name = run[run.index("--name") + 1]
+        calls = [call[:2] if call[0] == "network" else call for call in self.podman.calls]
+        self.assertLess(calls.index(("rm", "--force", "--ignore", name)), calls.index(("network", "rm")))
+
+    def test_each_routed_network_and_no_other_is_tried(self):
+        for host, sides in (("transfer", {"high", "low"}), ("high-drop", set()), ("low-drop", {"high"})):
+            with self.subTest(host=host):
+                self.podman.calls.clear()
+                self.join(host)
+                runs = [call for call in self.podman.calls if call[0] == "run"]
+                self.assertEqual(sorted(a for run in runs for a in run if a.startswith("--network=")),
+                                 sorted(f"--network=stp-test-{host}-{side}" for side in sides))
+                for run in runs:
+                    # It is given no file of the host, and no command.
+                    self.assertNotIn("--volume", run)
+                    self.assertIn("--rm", run)
+                    self.assertEqual(run[-1], IMAGE_IDS["transferctl"])
 
     def test_an_appliance_that_is_there_is_not_overwritten(self):
         self.join("high-drop")
