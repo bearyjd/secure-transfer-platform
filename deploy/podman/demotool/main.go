@@ -275,6 +275,9 @@ func receipts(ctx context.Context, flags map[string]string) (any, error) {
 	default:
 		return nil, errUsage
 	}
+	if err := mtls.CheckProcess(); err != nil {
+		return nil, err
+	}
 	var files mtls.ClientFiles
 	for _, file := range []struct {
 		flag string

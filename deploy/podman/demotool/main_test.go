@@ -243,6 +243,19 @@ func TestAMissingOrOversizedFileIsAFault(t *testing.T) {
 	refusedWith(t, b.provenanceArgs(), 1, "regular")
 }
 
+// A setting that can change TLS stops receipts before its files are read, and
+// not a command that is offline.
+func TestAGODEBUGSettingOfTLSStopsReceipts(t *testing.T) {
+	b := newBench(t)
+	t.Setenv("GODEBUG", "tlsmlkem=0")
+	none := filepath.Join(t.TempDir(), "none")
+	refusedWith(t, []string{"receipts", "--drop", "HIGH", "--url", "https://127.0.0.1:8443", "--server-ca", none,
+		"--server-cert", none, "--client-cert", none, "--client-key", none}, 1, "tlsmlkem")
+	if status, _, stderr := invoke(b.provenanceArgs()...); status != 0 {
+		t.Errorf("provenance: status %d: %s", status, stderr)
+	}
+}
+
 func TestParseReceipts(t *testing.T) {
 	list, err := parseReceipts([]byte(`{"receipts":["c3ludGhldGlj"]}`))
 	if err != nil || len(list.Receipts) != 1 {

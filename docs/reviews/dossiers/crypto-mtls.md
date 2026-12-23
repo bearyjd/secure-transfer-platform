@@ -66,7 +66,7 @@ Stated in comments, with where.
 6. No session is resumed: tickets disabled, no `ClientSessionCache`, and `DidResume` rejected (client.go:186-188; mtls.go:233; server.go:143).
 7. Each connection carries one request (keep-alives disabled both ends); the comments reason that every request therefore passed every check (client.go:129-132; server.go:174-175). Not verified by this dossier.
 8. The key record is process-wide and in memory (drops.go:44-48); it does not cover other processes or hosts (server.go:68-75; drops.go). One key as a role at both drops is permitted (server.go:73-75; drops.go:70).
-9. The toolchain's TLS defaults (groups, suites, signature algorithms) are acceptable; a program must call `CheckProcess` (mtls.go:28-30). **Fact: no non-test code under cmd/ or internal/ outside the package calls `CheckProcess` or `CheckGODEBUG`** (grep over the repo at 9c57a4e).
+9. The toolchain's TLS defaults (groups, suites, signature algorithms) are acceptable; a program must call `CheckProcess` (mtls.go:28-30). **Fact: no non-test code under cmd/ or internal/ outside the package calls `CheckProcess` or `CheckGODEBUG`** (grep over the repo at 9c57a4e). Since T-279, gateway `run-once`, receiver `serve`, promotion `run-once`, control `sync` and `receipts` of deploy/podman/demotool call it before they read a file; deploy/hosts/certs, which connects to nothing, does not. It looks only at names that begin `tls` or `x509`: `fips140=on`, which narrows the TLS offer (no X25519 without ML-KEM, no ChaCha20-Poly1305 in Go 1.27.5), passes it.
 10. A configured certificate's issuer, host and validity are judged per connection, not at load (mtls.go:37-40).
 11. Revocation does not exist; a certificate stops being accepted when removed from configuration (mtls.go:34-36).
 12. With TLS 1.3 a client may write its request before learning the server refused its certificate; those bytes may reach the server host (mtls.go:45-47).
@@ -116,7 +116,7 @@ From docs/DECISIONS.md and the package comments:
 
 ## 6. Questions the reviewer should ask
 
-1. The GODEBUG check is documented as a start-up requirement, but no program calls `CheckProcess` (see 3.9). Is that intended, and where should it be called?
+1. The GODEBUG check is documented as a start-up requirement, and the programs that use this package to connect or listen call `CheckProcess` (see 3.9). It passes settings with other names that change TLS, such as `fips140=on`. Is that intended, or should it refuse them too?
 2. Which signature algorithms, key types and key sizes may a peer certificate use? Nothing here restricts them; T-011 finding 3 (key floor, validity cap) is open.
 3. Is the byte-for-byte pin plus a single CA enough for the rotation plan under D-19, given there is no revocation and a rotation means reconfiguring every peer?
 4. Request A (T-011.md:402; the section heading is at line 400): should a CA:TRUE or keyCertSign leaf be refused as a peer? Currently it is not, and a test expects that.
