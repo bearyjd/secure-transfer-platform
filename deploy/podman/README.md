@@ -7,6 +7,8 @@ decided yet are in [docs/requests/T-120.md](../../docs/requests/T-120.md).
 
 Needs Linux, rootless podman 5, Python 3.11 or newer, and `make` for the Go
 modules. The only image pulled is the toolchain's base, pinned by digest.
+A host of a [topology](#roles-on-more-than-one-host) that runs a gateway,
+promotion or CONTROL's sync may also need `nft` (the `nftables` package).
 
 **Docker: probable, not guaranteed.** Rootless podman 5 is the requirement and
 the one engine this has been run on. Docker has not been tested with any of it,
@@ -333,6 +335,14 @@ that host:
 $A build --root $ROOT
 $A init  --root $ROOT --topology $T --host high-drop-example --bundle <the bundle>
 ```
+
+Install `nftables` first on a host that has a client of a drop: the one with the
+gateways and CONTROL, and LOW-DROP's, for promotion. Their networks are routed
+(below), and podman's network program may need `nft` for those. Debian 13 only
+recommends the package, so an installation without recommended packages lacks
+it. `init` starts one container on each routed network and refuses if podman
+cannot. It looks once: if `nft` is removed later, the runs fail, the transfers
+stay pending, and only that host's journal says why.
 
 `init` refuses, and leaves nothing behind, unless the bundle was made from this
 topology file, holds the directories of this host and in each its own files and
