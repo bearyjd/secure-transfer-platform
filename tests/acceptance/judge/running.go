@@ -31,6 +31,7 @@ type Running struct {
 	stderr  *raceWatch
 	limit   time.Duration
 	left    func(home, tmp string) error // Program.Left
+	heard   streams                      // searched for Program.Secrets
 
 	exited  chan struct{} // closed when the program has ended
 	waitErr error         // set before exited is closed
@@ -75,6 +76,9 @@ func (p Program) Spawn(t testing.TB, args ...string) *Running {
 		t.Fatalf("starting %s %s: %v", filepath.Base(p.Path), strings.Join(args, " "), err)
 		return nil
 	}
+	// After abandon, so that every run is searched whole, also one the test did
+	// not end.
+	t.Cleanup(func() { r.tellsNothing(t, "the end of the test") })
 	t.Cleanup(r.abandon)
 	return r
 }
@@ -113,6 +117,7 @@ func (p Program) launch(args ...string) (*Running, error) {
 	if proc.cmd.WaitDelay == 0 {
 		proc.cmd.WaitDelay = pipeDelay
 	}
+	proc.searchFor(p.Secrets)
 	if err := proc.cmd.Start(); err != nil {
 		return nil, errors.Join(fmt.Errorf("the program cannot be started: %w", err), os.RemoveAll(scratch))
 	}
@@ -166,6 +171,11 @@ func (r *Running) abandon() {
 // finish checks the rules every run keeps, once the program has ended, and
 // removes its directories. It reports what broke, if anything did.
 func (r *Running) finish() (err error) {
+	defer func() {
+		if leaked := r.heard.leak(); leaked != nil {
+			err = leaked
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.ended {
@@ -216,8 +226,24 @@ func (r *Running) killedBySIGKILL() bool {
 	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
+// searchFor has the streams of a run that has not started searched.
+func (r *Running) searchFor(secrets *Secrets) { r.heard.listen(secrets, &r.stdout.buf, r.stderr) }
+
+// tellsNothing fails the test if the run has written a secret so far.
+func (r *Running) tellsNothing(t testing.TB, label string) {
+	t.Helper()
+	if leaked := r.heard.leak(); leaked != nil {
+		t.Fatalf("%s: %s: %v", label, r.name, leaked)
+	}
+}
+
 // said is what the program wrote, for a failure message. The program has ended.
-func (r *Running) said() string {
+func (r *Running) said() (text string) {
+	defer func() {
+		if leaked := r.heard.leak(); leaked != nil {
+			text = leaked.Error()
+		}
+	}()
 	out, _ := r.stdout.bytes()
 	return fmt.Sprintf("standard output: %s\nstandard error: %s", shorten(out), r.stderr.text())
 }
@@ -238,6 +264,8 @@ func (r *Running) fatal(t testing.TB, label string, err error) {
 func (r *Running) Ready(t testing.TB, label string) map[string]any {
 	t.Helper()
 	line, err := r.ready()
+	// The error, or the caller, may show the line.
+	r.tellsNothing(t, label)
 	if err != nil {
 		r.fatal(t, label, err)
 	}

@@ -60,6 +60,7 @@ type gatewayBench struct {
 func newGatewayBench(t testing.TB, prog judge.Program, role string) *gatewayBench {
 	t.Helper()
 	b := &gatewayBench{netBench: newNetBench(t, prog), world: newWorld(t), role: role, route: high}
+	b.prog.Secrets.Include(b.secrets)
 	if role == records.LowGateway {
 		b.route = low
 	}

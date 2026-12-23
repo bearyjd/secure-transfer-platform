@@ -19,9 +19,13 @@
 // the receipts themselves and run the opener. docs/requests/T-150.md lists what
 // is provisional in both, which is all of sections 12 and 13.
 //
+// Every run of SOURCE, the gateway, the receiver, promotion or CONTROL fails if
+// one of its streams holds the whole of a secret of section 2.3. The benches
+// register the secrets as they make them, in judge.Program.Secrets.
+//
 // The packages below this one are helpers: judge runs programs under the common
-// rules, records writes the shared records, contract reads and verifies them,
-// netkit makes the test certificates and plays the other end of a connection,
+// rules and searches their streams, records writes the shared records, contract
+// reads and verifies them, netkit makes the test certificates and plays the other end of a connection,
 // cdssim builds and runs the real clapet-sim, agehead reads the header of a
 // ciphertext, ageopen opens one with a key the test made and leak looks for what a program left in clear. Those under fake/
 // are the self-tests' programs, each breaking the contract in one chosen way

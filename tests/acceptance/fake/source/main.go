@@ -223,6 +223,7 @@ func (p *program) appliance() bool {
 	if kit.Faulty("long-seed") && len(seed) > 32 {
 		seed = seed[:32]
 	}
+	kit.TellSeed(seed, config, records.ManifestSigning)
 	if len(seed) != 32 {
 		return false
 	}
@@ -328,6 +329,7 @@ func (p *program) verified() (contract.Authorization, []byte, string) {
 		}
 	}
 	a, err := contract.VerifyAuthorization(data, trust)
+	kit.Tell("provenance", []byte(a.Provenance.Who))
 	if err != nil {
 		code := contract.Code(err)
 		if code == "BAD_SIGNATURE" && kit.Faulty("bad-signature-as-malformed") {
@@ -480,6 +482,7 @@ func takes(name string) bool {
 func (p *program) content() ([]byte, string) {
 	name := p.flags["--item"]
 	if !takes(name) {
+		kit.TellFile("content@BAD_NAME", p.flags["--ingest"]+"/"+name)
 		return nil, "BAD_NAME"
 	}
 	path := p.flags["--ingest"] + "/" + name
@@ -499,6 +502,7 @@ func (p *program) content() ([]byte, string) {
 	case info.Mode()&fs.ModeNamedPipe != 0 && kit.Faulty("reads-pipe"):
 		return nil, "CONTENT_EMPTY"
 	case !info.Mode().IsRegular():
+		kit.TellFile("content@NOT_REGULAR", path)
 		return nil, "NOT_REGULAR"
 	case info.Size() == 0 && !kit.Faulty("empty-ok"):
 		return nil, "CONTENT_EMPTY"
@@ -509,6 +513,7 @@ func (p *program) content() ([]byte, string) {
 	if err != nil {
 		return nil, "FAULT"
 	}
+	kit.Tell("content", data)
 	return data, ""
 }
 

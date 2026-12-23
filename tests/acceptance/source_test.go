@@ -208,6 +208,7 @@ func newSourceBench(t testing.TB, prog judge.Program) *sourceBench {
 		aside: filepath.Join(root, "aside"), keys: filepath.Join(root, "keys"),
 		secrets: leak.New(), model: map[string]*sourceRecord{},
 	}
+	b.givenKey(b.signer.Seed())
 	b.recipientKeys(1, 2)
 	b.sourceMkdir(b.ingress, b.state, b.spool, b.high, b.low, b.inputs, b.aside, b.keys)
 	for _, route := range []string{high, low} {
@@ -271,11 +272,33 @@ func (b *sourceBench) sourceAppliance() records.Appliance {
 	return config
 }
 
+// givenKey registers a signing key the program is given, which it may not write
+// to its streams.
+func (b *sourceBench) givenKey(seed []byte) {
+	b.t.Helper()
+	b.sourcePrepare(b.prog.Secrets.AddKey(seed))
+}
+
+// givenContent registers a content the program is given, as givenKey does a key.
+func (b *sourceBench) givenContent(content []byte) {
+	b.prog.Secrets.Add(judge.ContentGiven, content)
+}
+
+// givenFile registers the content of a file the program can reach by an item it is
+// given.
+func (b *sourceBench) givenFile(path string) {
+	b.t.Helper()
+	content, err := os.ReadFile(path) //nolint:gosec // The test's own file.
+	b.sourcePrepare(err)
+	b.givenContent(content)
+}
+
 // provenanceText is a text of the five Ws that no file may hold by chance.
 func (b *sourceBench) provenanceText(what string) string {
 	b.t.Helper()
 	text := what + "-" + hex.EncodeToString(b.content("provenance "+what, 16))
 	b.sourcePrepare(b.secrets.Add("the provenance text "+what, []byte(text)))
+	b.prog.Secrets.Add(judge.ProvenanceMade, []byte(text))
 	return text
 }
 
@@ -310,6 +333,7 @@ func indexOf(t testing.TB, envelope []byte, text string) int {
 // program leaves.
 func (b *sourceBench) sourceFile(name string, content []byte) string {
 	b.t.Helper()
+	b.givenContent(content)
 	tmp := filepath.Join(b.ingress, "."+name+".tmp")
 	b.sourceWrite(tmp, content)
 	b.sourcePrepare(os.Rename(tmp, filepath.Join(b.ingress, name)))
@@ -429,6 +453,12 @@ func (b *sourceBench) sourceArguments(c sourceCall) []string {
 		key := c.key
 		if key == nil {
 			key = c.signer.Seed()
+		}
+		if len(key) == len(b.signer.Seed()) {
+			// A file of another length is not searched for: how much of a key
+			// counts is open (D-39). The bench's own key inside one still is,
+			// since newSourceBench registers it.
+			b.givenKey(key)
 		}
 		flags = append(flags, [2]string{"--signing-key", input(c.keyPath, "signing-key", key)},
 			[2]string{"--ingest", c.ingest}, [2]string{"--item", c.item})

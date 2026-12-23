@@ -83,6 +83,7 @@ func newControlBench(t testing.TB, prog judge.Program) *controlBench {
 	b := &controlBench{netBench: newNetBench(t, prog), world: newWorld(t), states: map[string]string{},
 		routes: map[string]string{}, recorded: map[string]bool{}}
 	b.appliance = b.file("appliance", b.world.appliance(records.Control, records.ParserCeiling).Bytes())
+	b.givenKey(b.controlKey.Seed())
 	b.signingKey = b.file("authorization.key", b.controlKey.Seed())
 	b.state = b.directory("state")
 	b.provenance = b.file("provenance.json", []byte(

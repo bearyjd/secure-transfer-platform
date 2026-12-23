@@ -114,6 +114,7 @@ func (b *sourceBench) disguised(d disguise, name, route string) parcelOut {
 	b.t.Helper()
 	auth := b.record(d.label, route)
 	tmp := filepath.Join(b.ingress, ".disguise.tmp")
+	b.givenContent(d.content)
 	b.sourceWrite(tmp, d.content)
 	b.sourcePrepare(os.Rename(tmp, filepath.Join(b.ingress, name)))
 	for i, secret := range d.secrets {
@@ -174,6 +175,7 @@ func itemsRefused(t testing.TB, prog judge.Program) {
 		"inside.bin", filepath.Join("sub", "file.bin"), ".hidden.bin", "partial.tmp", ".partial.tmp",
 	} {
 		b.sourceWrite(filepath.Join(b.ingress, name), b.content(name, contentLength))
+		b.givenFile(filepath.Join(b.ingress, name))
 	}
 	for i, item := range []string{
 		"", "/", "sub/file.bin", "./inside.bin", "sub/../inside.bin", "inside.bin/", "../keys/signing.key", key,
@@ -199,6 +201,7 @@ func entriesRefused(t testing.TB, prog judge.Program) {
 	b.sourceWrite(key, b.signer.Seed())
 	outside := filepath.Join(b.aside, "outside.bin")
 	b.sourceWrite(outside, b.content("outside the ingest directory", contentLength))
+	b.givenFile(outside)
 	inside := b.sourceFile("inside.bin", b.content("inside the ingest directory", contentLength))
 	link := func(target string) func(string) error {
 		return func(path string) error { return os.Symlink(target, path) }

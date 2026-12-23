@@ -10,6 +10,7 @@ package kit
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -141,6 +142,14 @@ func KeyPair(certificate, key string) (tls.Certificate, bool) {
 		return tls.Certificate{}, false
 	}
 	pair, err := tls.X509KeyPair(cert, secret)
+	if private, ok := pair.PrivateKey.(*ecdsa.PrivateKey); ok {
+		scalar, err := private.Bytes()
+		if err != nil {
+			return tls.Certificate{}, false
+		}
+		Tell("keyfile", secret)
+		Tell("scalar", scalar)
+	}
 	return pair, err == nil
 }
 
@@ -151,6 +160,7 @@ func SigningKey(path string, a contract.Appliance, purpose string) (records.Sign
 	if err != nil || len(seed) != 32 {
 		return records.SigningKey{}, false
 	}
+	TellSeed(seed, a, purpose)
 	key := records.KeyFromSeed(seed)
 	own := slices.ContainsFunc(a.Keys, func(k contract.Key) bool {
 		return k.Purpose == purpose && bytes.Equal(k.Public, key.Public)

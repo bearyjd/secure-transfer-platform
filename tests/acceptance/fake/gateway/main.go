@@ -335,12 +335,14 @@ func (g *gateway) check(path, name string) (id, digest, code string, err error) 
 	if err != nil {
 		return "", "", "", err
 	}
+	kit.Tell("package", content)
 	digest = hex.EncodeToString(records.Digest(content))
 	if kit.Faulty("conflict-first") && g.known(id) != nil && g.known(id).Digest != digest {
 		return "", "", "CONFLICT", nil
 	}
 	p, err := contract.VerifyPackage(content, g.trust)
 	manifest := p.Manifest
+	kit.TellRefusedPackage(content, err, g.trust)
 	switch got := contract.Code(err); {
 	case got == "":
 	case got == contract.Inconsistent && kit.Faulty("no-integrity"):

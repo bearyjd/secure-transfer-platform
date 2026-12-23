@@ -162,7 +162,8 @@ func (b *bundleBench) forgedPack(seed string) pack { return b.eligiblePack(seed)
 
 func (b *bundleBench) tamperedPack(seed string) pack { return b.eligiblePack(seed).corrupted(7) }
 
-func (b *bundleBench) strangersPack(seed string) pack {
+func (b *bundleBench) strangersPack(seed string) (p pack) {
+	defer b.register(&p)
 	return signedPack(records.NewSigningKey(b.t), "bundle: "+seed, low, 300)
 }
 

@@ -95,6 +95,8 @@ func newDropBench(t testing.TB, prog judge.Program, w world, ca netkit.Authority
 		role, key = records.HighDrop, w.highReceiptKey
 	}
 	b.appliance = b.file("appliance", w.appliance(role, dropLimit).Bytes())
+	b.prog.Secrets.Include(b.secrets)
+	b.givenKey(key.Seed())
 	b.signingKey = b.file("receipt.key", key.Seed())
 	b.state = b.directory("state")
 	if !isHigh {
@@ -135,6 +137,7 @@ func (b *dropBench) name() string {
 // startServing starts the receiver and waits for its readiness line.
 func (b *dropBench) startServing(label string) {
 	b.t.Helper()
+	b.givenKey(b.server.KeyPEM)
 	flags := [][2]string{
 		{"--appliance", b.appliance}, {"--signing-key", b.signingKey}, {"--state", b.state},
 		{"--listen", netkit.Loopback + ":0"}, {"--tls-cert", b.file("tls.pem", b.server.PEM)},

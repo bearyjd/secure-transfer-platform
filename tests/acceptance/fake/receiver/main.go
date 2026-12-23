@@ -457,6 +457,7 @@ func (r *receiver) body(request *http.Request, kind string, ceiling int64) ([]by
 	if int64(len(data)) != request.ContentLength && !kit.Faulty("short-body-as-whole") {
 		return refuse(http.StatusBadRequest, "INCOMPLETE")
 	}
+	kit.Tell("package", data)
 	return data, nil
 }
 
@@ -618,6 +619,7 @@ func (r *receiver) verify(data []byte) (m contract.Manifest, refused *outcome, h
 	p, err := contract.VerifyPackage(data, trust)
 	m = p.Manifest
 	code := contract.Code(err)
+	kit.TellRefusedPackage(data, err, trust)
 	switch {
 	case code == contract.BadSignature && kit.Faulty("no-signature-check"),
 		code == contract.IssuerMismatch && kit.Faulty("no-issuer-check"),
@@ -745,6 +747,7 @@ func (r *receiver) direct(data []byte, seen map[string]string) (outcome, error) 
 		held = "CONFLICT"
 	}
 	if held != "" {
+		kit.TellSignedAgain(keptPackage(r.state, id), data)
 		if kit.Faulty("mismatch-claims-id") {
 			r.book.Claimed[id] = true
 		}
@@ -901,6 +904,7 @@ func (r *receiver) promoted(body []byte, seen map[string]string) (outcome, error
 	b, err := contract.VerifyBundle(data, lowReceipt, promotion, r.appliance.ID, r.appliance.Trusted)
 	m := b.Package.Manifest
 	if err != nil && m.Source == "" {
+		kit.TellRefusedPackage(data, err, r.appliance.Trusted)
 		// A package that fails step P1: what a faulty receiver reads of it all
 		// the same.
 		if lenient, ok := unverified(data); ok {

@@ -103,6 +103,16 @@ func run(args []string) int {
 		return child(rest[0])
 	case "describe": // describe: what the program was given
 		return describe(rest)
+	case "tell": // tell stdout|stderr FILE MODE...: the file's text there, then as MODE says
+		text, err := os.ReadFile(rest[1]) //nolint:gosec // The file the test names.
+		if err != nil {
+			return 1
+		}
+		stream := map[string]*os.File{"stdout": os.Stdout, "stderr": os.Stderr}[rest[0]]
+		if _, err := stream.Write(text); err != nil {
+			return 1
+		}
+		return run(rest[2:])
 	case "serve": // serve HOW: a service that says it is ready
 		return serve(rest[0])
 	case "crash": // crash HOW: a run that kills itself, or does not

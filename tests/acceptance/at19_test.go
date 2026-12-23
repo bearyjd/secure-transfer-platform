@@ -360,6 +360,8 @@ func throughReceivers(t testing.TB, prog, receiver judge.Program) {
 	b := &promotionBench{netBench: newNetBench(t, prog), world: w, now: testTime, ca: ca,
 		records: map[string][]byte{}, client: lowDrop.promoter}
 	b.appliance = b.file("appliance", w.appliance(records.LowDrop, promotionLimit).Bytes())
+	b.prog.Secrets.Include(b.secrets)
+	b.givenKey(w.promotionKey.Seed())
 	b.signingKey = b.file("promotion.key", w.promotionKey.Seed())
 	b.outbox, b.state = lowDrop.outbox, b.directory("state")
 	b.server = ca.Server(t, netkit.Names(netkit.HighDropName))
