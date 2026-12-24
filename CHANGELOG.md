@@ -51,7 +51,8 @@ How to read an entry:
 
 All six, and the opener below, are **built** in `cmd/` with their packages under `internal/`, and
 each was merged as PROVISIONAL unless stated. They run on loopback and in
-containers on one host. None has run on separate appliances.
+containers on one host, and have run on temporary servers with synthetic data
+(`deploy/systemd/hosts/README.md`). None has run on separate appliances.
 
 - Authorizations: create, sign, verify, expire, and the QR label payload; the
   authorization check program. T-020, #44, PROVISIONAL.
@@ -102,7 +103,8 @@ containers on one host. None has run on separate appliances.
   made again. PROVISIONAL, cryptographic, needs a person. The new acceptance
   rows for it in `docs/requests/T-005.md`, item 25, have no judged test yet.
 - One bounded file reader and one directory sync (`internal/fileio`) in place of
-  copies in the programs; the limits are unchanged. The receiver and the opener
+  equal copies; the limits are unchanged, and readers of a program's own state
+  that refuse links stay apart. The receiver and the opener
   now refuse a file argument that is not a regular file, a pipe among them, and
   code that only tests used is gone. T-279, #PR279.
 
@@ -165,9 +167,10 @@ valid signed receipt.
   modules that call `internal/crypto`, `filippo.io/age` or the standard
   library. Examples only: no program imports the package. T-252, #122,
   PROVISIONAL, needs a person.
-- The gateway, the receiver, promotion, CONTROL's `sync` and the demonstration
-  tool refuse to start under a `GODEBUG` setting that starts with `tls` or
-  `x509`. T-279, #PR279.
+- Gateway `run-once`, receiver `serve`, promotion, CONTROL's `sync` and the
+  demonstration tool's `receipts` refuse a `GODEBUG` setting whose name starts
+  with `tls` or `x509`; `docs/requests/T-011.md` says what that does not see.
+  T-279, #PR279.
 - **No person has reviewed this code.** The T-011 review in
   `docs/reviews/` is an agent review and says it is not one.
 
@@ -228,7 +231,7 @@ valid signed receipt.
   symbol table stays, and a stack trace still names files and lines. Every
   container takes its restrictions from one list, so the one that makes
   certificates now has a process limit too. T-120, #179.
-- Known gaps: no run of the units on a host is recorded in the repository;
+- Known gaps: the units have been enabled on temporary servers only;
   there is no published release in container images; Docker is untested.
   `init` makes no mark for `control retire`, so a person makes both first; and a LOW
   transfer that is not promotable is never reconciled by CONTROL
@@ -240,8 +243,8 @@ valid signed receipt.
   names each role's host, and each drop's host holds no other role.
   PROVISIONAL, **specified**. T-260, #139.
 - A loader and validator for a topology, with the single-host default and a
-  three-host example (`deploy/hosts/`). PROVISIONAL, **built**; nothing yet
-  starts a role on a second host. T-261, #141.
+  three-host example (`deploy/hosts/`). PROVISIONAL, **built**; the loader
+  itself starts nothing. T-261, #141.
 - Development certificates and pins for a topology (`deploy/hosts/certs/`);
   `certs check` refuses a client directory whose `drop.pem` does not name its
   own drop alone, so a HIGH client pinned to the LOW drop's certificate is
@@ -249,12 +252,13 @@ valid signed receipt.
   T-262, #144. Since T-272 (#160) `certs check` reports both a changed pin and
   a directory that does not load.
 - The appliance driven by a topology: one host's roles only
-  (`deploy/podman/`). PROVISIONAL, **built**; no second host has run it. T-263,
-  #145.
+  (`deploy/podman/`). PROVISIONAL, **built**; run on temporary servers, see T-264
+  below. T-263, #145.
 - Per-host systemd user units generated from a topology
   (`deploy/systemd/hosts/`): one host's roles and `stp.target`, and no other
-  host's. PROVISIONAL, **built**; the tests check the units as text, and no run
-  on a host is recorded in the repository. T-264, #146.
+  host's. PROVISIONAL, **built**; the tests check the units as
+  text; `deploy/systemd/hosts/README.md` says that they were enabled on three
+  temporary servers. T-264, #146.
 - A lab runner for devices (`deploy/lab/`): an inventory of devices, a `Host`
   interface (local or over ssh), one seeded synthetic workload through the
   single-host appliance, and a history per device. A transfer counts as
@@ -278,7 +282,7 @@ valid signed receipt.
 - Dossiers to prepare a person's cryptographic review, written by agents:
   `docs/reviews/CRYPTO-REVIEW-DOSSIER.md` and 33 files under
   `docs/reviews/dossiers/`. They are not a review. Their line numbers are those
-  of `9c57a4e`, before T-272. T-001, #137.
+  of `9c57a4e`, before T-272, unless a later note in one says otherwise. T-001, #137.
 - Requests: threat-model rows with no test or code behind them
   (`docs/requests/T-001.md`, T-001, #150), and a `Test_AT_16` run that failed
   once under the race detector (`docs/requests/T-070.md`, T-070, #140).

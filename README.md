@@ -43,7 +43,8 @@ version tag and no GitHub release. What `main` holds, as of the last update of
   which have no test; and the designs in `docs/requests/`.
 - **Not here:** a physical diode, accreditation, printer and scanner
   integration, separate appliances (a topology loader, certificates, a per-host
-  appliance and units are built; no second host has run them). Hybrid
+  appliance and units are built and have run on temporary servers only, with
+  synthetic data). Hybrid
   post-quantum recipients (D-19) are the chosen direction and
   no program uses them: X25519 is what runs. `internal/crypto/samples` holds
   examples only. Cryptographic code written by agents has not been reviewed by

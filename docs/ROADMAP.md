@@ -48,8 +48,9 @@ None has a date. Each says what is true now.
    the appliance driven by a topology for one host's roles (T-263, #145),
    per-host systemd user units (T-264, #146) and a lab runner for devices
    (T-265, #147) and acceptance tests with each drop on its own loopback
-   address (T-266, #151); T-267 and T-268 are not. Nothing runs on more than
-   one host yet. D-05 (network interface assignments and the wire leg) is
+   address (T-266, #151); T-267 and T-268 are not. Roles
+   have run on three temporary servers with synthetic data
+   (`deploy/systemd/hosts/README.md`); no separate appliance exists. D-05 (network interface assignments and the wire leg) is
    provisional: assign nothing yet. Preparation of the hardware happens in a
    ladder of steps that is kept outside this repository; nothing in this
    repository builds on it or proves it.
@@ -95,14 +96,14 @@ not been shown:
 | T-130 | Its done line, one command that builds, runs the L4 suite and leaves nothing behind, was shown once from `main` on 2026-12-15; the record is not in the repository |
 | T-156 | No record that a person has read the architecture and threat model text |
 | T-260 | No record that a person has read `docs/MULTIHOST.md`; its choices are PROVISIONAL |
-| T-264 | No record in the repository of a host that ran the units. Agents ran them on rented hosts with synthetic data; the records are on the build host |
+| T-264 | Enabled on three temporary servers with synthetic data (`deploy/systemd/hosts/README.md`); no test starts systemd, and the logs are not in the repository |
 | T-265 | The runner and its tests use a fake host; no run on a real device or over ssh is recorded |
 | T-212, T-230 | The toy task ran in a test process with a fake daemon; no daemon run of the composed `task` is recorded |
 | T-231 | No recorded daemon run; `integrate` not run on a real wave |
 | T-240 | No scheduled run, and no full canary run against current main |
 | T-241 | No record from a run with real agents |
 | T-266 | Only the network legs, on one machine; the leg from SOURCE through the CDS to the gateways stays on one host |
-| T-271, T-275 | Their done lines ask for a full `make gate-selftest` run. Each case has passed since, in more than one partial run (see "Not proven"); no record is in the repository, and CI does not run it |
+| T-271, T-275 | Their done lines ask for a full `make gate-selftest` run. Each case has passed on the change of #176, over more than one partial run (see "Not proven"); no record is in the repository, and CI does not run it |
 | T-272 | The new acceptance rows for role certificates with a wrong name (AT-14, AT-16, AT-18, AT-19, `docs/requests/T-005.md` item 25) have no judged test; the check has unit tests in `internal/crypto/mtls`. No person has reviewed it |
 | T-273 | Only the whole of a secret is looked for, and no value under 8 bytes; how much of a key is enough to fail is open (D-39). No person has reviewed the search |
 | T-274 | The playbooks were tested with a fake daemon and stand-ins; no Paseo daemon run is recorded |
@@ -236,7 +237,8 @@ updated; the heading of a file is not its status.
   the kept recipient keys (T-150, T-154), keys and certificates in
   containers (T-120), the role certificate check (T-272) and the search for
   secrets in the judged tests (T-273). The dossiers in
-  `docs/reviews/` prepare for it; their line numbers are those of `9c57a4e`.
+  `docs/reviews/` prepare for it; their line numbers are those of `9c57a4e`
+  unless a later note in one says otherwise.
 - The same review of the TLS and key handling of the cloud test, `l4.sh` (#69,
   `docs/requests/T-130.md` section 3), and of the soak (T-140).
 - The same review of the test code that signs, verifies or handles keys (T-004,
@@ -338,7 +340,8 @@ updated; the heading of a file is not its status.
   no merge step writes it; the gate reads the task ids in commit subjects.
 - **Release images.** The release build has not been run with a real Docker,
   and no image has been published (T-277).
-- **Not built on separate appliances.** Everything runs on loopback or in
+- **Not built on separate appliances.** Apart from runs on temporary
+  servers (`deploy/systemd/hosts/README.md`), everything runs on loopback or in
   containers on one host.
 - **Threat rows with no test.** Thirteen rows have Test `none` (TM-08, TM-17,
   TM-18, TM-20, TM-25 to TM-28, TM-32 to TM-34, TM-36 and TM-38).

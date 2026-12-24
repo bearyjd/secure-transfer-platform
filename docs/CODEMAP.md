@@ -79,7 +79,6 @@ Each line is taken from the package's doc comment, which says more.
 | `internal/policy` | SOURCE's own release authority: the release policy file of ACCEPTANCE section 10.3 |
 | `internal/ingestion` | Takes one collected file from SOURCE's ingest directory (ACCEPTANCE section 10.4) |
 | `internal/routing` | Keeps a transfer on its route |
-| `internal/fileio` | Reads a file up to a limit, and syncs a directory |
 | `internal/printer` | Draws the label of a transfer authorization as an image. It drives no printer |
 | `internal/audit` | CONTROL's accountability (ACCEPTANCE sections 9.2 and 9.3), and retiring the batches of its inbox that `import` took |
 | `internal/queue` | A gateway's persistent queue (ACCEPTANCE section 6) |
@@ -197,7 +196,7 @@ each part.
 | `clapet/target/microkit/` | seL4 image (Microkit) |
 | `clapet/tools/` | `policyc.py`, the policy compiler, and `sysgen.py` |
 | `clapet/policy/` | `example.toml` |
-| `clapet/tests/` | `test_core.c`, `test_readonly.c`, `test_policyc.py`, `e2e.py`, `model_ring.py`, `sel4_check.py` |
+| `clapet/tests/` | `test_core.c`, `test_readonly.c`, `test_egress.c`, `test_policyc.py`, `e2e.py`, `model_ring.py`, `sel4_check.py` |
 | `clapet/docs/` | `CDS-INTEGRATION.md` (integration contract), `DESIGN.md` (software design), `ASSURANCE.md` (what is and is not guaranteed) |
 
 ## Deployment and test environment
