@@ -273,6 +273,17 @@ func TestSealAndUnseal(t *testing.T) {
 	expectCode(t, err, string(wire.Inconsistent))
 }
 
+// Contents of very many items are refused before they are decoded: decoded, they
+// would be refused as another record. A length over the limit comes first.
+func TestUnsealBoundsTheItems(t *testing.T) {
+	trust := keySet(t, controlID, newKey(t, "control"))
+	many := append([]byte{0x9a, 0x00, 0x10, 0x00, 0x00}, make([]byte, 1<<20)...)
+	_, err := manifest.Unseal(many, trust)
+	expectCode(t, err, string(wire.Malformed))
+	_, err = manifest.Unseal(make([]byte, manifest.SealedLimit+1), trust)
+	expectCode(t, err, string(wire.TooLarge))
+}
+
 func TestSealRefuses(t *testing.T) {
 	control := newKey(t, "control")
 	_, envelope := signedAuthorization(t, authorization.High, control)

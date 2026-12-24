@@ -11,7 +11,8 @@
 //
 // Everything fails closed: no plaintext reaches a file before every check has
 // passed. Exit status 0 is done and 3 is refused, each with one JSON line on
-// standard output. 1 is a fault and 2 a usage error, with nothing there.
+// standard output. 1 is a fault and 2 a usage error, with nothing there. A fault
+// after --out was made leaves it there, and standard error says so.
 // Nothing here says that a transfer was delivered.
 package main
 
@@ -92,6 +93,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		line, status = map[string]any{"code": code}, exitRefused
 	}
 	if err := json.NewEncoder(stdout).Encode(line); err != nil {
+		if status == exitDone {
+			err = fmt.Errorf("%w; %s", err, inPlace)
+		}
 		report(fmt.Errorf("output: %w", err))
 		return exitFault
 	}
@@ -123,6 +127,7 @@ func openExport(o options, reader retrieval.ExportReader) (result, error) {
 	if err != nil {
 		return result{}, err
 	}
+	defer func() { _ = out.dir.Close() }()
 	receipt, err := trust.Receipts.VerifyReceipt(export.Receipt) // steps 6 and 7
 	if err != nil {
 		return result{}, err

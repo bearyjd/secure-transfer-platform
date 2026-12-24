@@ -382,11 +382,30 @@ func inspectReceipts(keys receipts.ReceiptKeys) func(envelope []byte) (storage.R
 		if err != nil {
 			return storage.Receipt{}, err
 		}
+		role := storage.Direct
+		if r.Ingest == receipts.Promoted {
+			role = storage.Promoted
+		}
 		return storage.Receipt{
 			TransferID: r.TransferID.String(), Collected: r.Outcome == receipts.Collected,
-			Manifest: hex.EncodeToString(r.ManifestDigest[:]),
+			Manifest: hex.EncodeToString(r.ManifestDigest[:]), Role: role, Outcome: outcomeOf(r),
 		}, nil
 	}
+}
+
+// outcomeOf is the store's word for what a receipt says, zero if it has none.
+func outcomeOf(r receipts.Receipt) storage.Outcome {
+	switch {
+	case r.Outcome == receipts.Collected:
+		return storage.Collected
+	case r.Outcome == receipts.Duplicate:
+		return storage.Duplicate
+	case r.Outcome == receipts.Quarantined && r.Reason == "CONFLICT":
+		return storage.Conflict
+	case r.Outcome == receipts.Quarantined && r.Reason == string(wire.Inconsistent):
+		return storage.Mismatch
+	}
+	return 0
 }
 
 // keys takes the keys the receiver trusts from its appliance record and nowhere

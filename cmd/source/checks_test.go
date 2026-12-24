@@ -123,6 +123,34 @@ func TestUnwritableOutput(t *testing.T) {
 	}
 }
 
+// A name that makes a run fault, be refused or be misused is shown without a
+// byte that a terminal acts on, and cannot begin a line of its own.
+func TestMessagesEscapeNames(t *testing.T) {
+	b := newBench(t)
+	p := b.parcel(highRoute)
+	const hostile = "a\x1b[2J\nsource: ok"
+	// The entry is there and cannot be opened.
+	check(t, os.WriteFile(filepath.Join(b.ingest, hostile), []byte("x"), 0))
+	unknown := append(b.args(commandSend, p), hostile, "x")
+	for label, c := range map[string]struct {
+		args          []string
+		status, lines int
+	}{
+		"an entry that cannot be opened": {with(t, b.args(commandSend, p), flagItem, hostile), exitFault, 1},
+		"a directory that is not there":  {with(t, b.args(commandSend, p), flagState, hostile), exitRefused, 1},
+		"a flag that is not known":       {unknown, exitUsage, 1 + strings.Count(usage, "\n") + 1},
+	} {
+		o := b.run(c.args)
+		if o.status != c.status || strings.Contains(o.stderr, "\x1b") || strings.Count(o.stderr, "\n") != c.lines ||
+			!strings.HasSuffix(o.stderr, "\n") {
+			t.Errorf("%s: status %d, stderr %q", label, o.status, o.stderr)
+		}
+		if c.status != exitUsage && !strings.Contains(o.stderr, `a\x1b[2J\x0asource: ok`) {
+			t.Errorf("%s: the name is not in %q", label, o.stderr)
+		}
+	}
+}
+
 // The checks on the whole run, in their order: with every fault present the
 // first gives the code, and taking it away shows the next.
 func TestChecksRunInOrder(t *testing.T) {
@@ -518,5 +546,64 @@ func TestStateApartFromWhatLeadsNowhere(t *testing.T) {
 	check(t, os.Symlink(b.write("file", nil)+"/below", rejected))
 	if got := b.transfers(); !slices.Equal(got, []string{b.listed(p, "PENDING", 1)}) {
 		t.Errorf("status: %q", got)
+	}
+}
+
+// The ingest directory is apart from the spool and from every directory of a
+// flow, however it is reached: what the spool holds is never taken for a file to
+// send, so no HIGH package becomes the content of a LOW transfer. Nothing is
+// created or changed.
+func TestIngestIsApartFromTheSpool(t *testing.T) {
+	for _, c := range []struct {
+		label string
+		// place arranges the directories and returns the --ingest of the run.
+		// The spool holds the package of a HIGH transfer under the name.
+		place func(b *bench, name string) string
+	}{
+		{"the HIGH flow", func(b *bench, _ string) string { return b.flow(highRoute) }},
+		{"the HIGH sent/", func(b *bench, name string) string {
+			check(b.t, os.Rename(b.flow(highRoute, name), b.flow(highRoute, "sent", name)))
+			return b.flow(highRoute, "sent")
+		}},
+		{"the spool", func(b *bench, name string) string {
+			check(b.t, os.Rename(b.flow(highRoute, name), filepath.Join(b.spool, name)))
+			return b.spool
+		}},
+		{"a link to the HIGH flow", func(b *bench, _ string) string {
+			linked := filepath.Join(b.root, "linked")
+			check(b.t, os.Symlink(b.flow(highRoute), linked))
+			return linked
+		}},
+		{"where the link of the HIGH rejected/ leads", func(b *bench, name string) string {
+			elsewhere := filepath.Join(b.root, "elsewhere")
+			check(b.t, os.Mkdir(elsewhere, 0o700))
+			check(b.t, os.Rename(b.flow(highRoute, name), filepath.Join(elsewhere, name)))
+			check(b.t, os.Remove(b.flow(highRoute, "rejected")))
+			check(b.t, os.Symlink(elsewhere, b.flow(highRoute, "rejected")))
+			return elsewhere
+		}},
+		{"a directory that holds the spool", func(b *bench, name string) string {
+			// It does not hold the state directory, so that only this is wrong.
+			holds := filepath.Join(b.root, "holds")
+			check(b.t, os.Mkdir(holds, 0o700))
+			check(b.t, os.Rename(b.flow(highRoute, name), filepath.Join(holds, name)))
+			check(b.t, os.Rename(b.spool, filepath.Join(holds, "spool")))
+			b.spool = filepath.Join(holds, "spool")
+			return holds
+		}},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			b := newBench(t)
+			high, low := b.parcel(highRoute), b.parcel(lowRoute)
+			b.accepted(b.args(commandSend, high))
+			ingest := c.place(b, high.name())
+			args := with(t, b.args(commandSend, low), flagIngest, ingest)
+			args = with(t, args, flagItem, high.name())
+			before := b.tree(b.root)
+			b.refused(args, "INGEST_UNAVAILABLE")
+			if !maps.Equal(before, b.tree(b.root)) {
+				t.Error("the run changed something")
+			}
+		})
 	}
 }

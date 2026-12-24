@@ -1826,6 +1826,7 @@ scanner are not part of this interface.
 | 6 | `--state` is an existing directory | all | `STATE_UNAVAILABLE` |
 | 7 | `--spool` is an existing directory | all | `SPOOL_UNAVAILABLE` |
 | 8 | `--ingest` is an existing directory | `send` | `INGEST_UNAVAILABLE` |
+| 9 | `--ingest` is apart from the spool **(provisional)**: links followed, it is not, does not hold and does not lie in `--spool`, a flow directory or a flow's `sent/` or `rejected/`. What the spool holds, a HIGH package say, is never a file to send. Where it cannot be told, that is a fault. No acceptance test judges this step; the task's own tests do | `send` | `INGEST_UNAVAILABLE` |
 
 Step 1 fails unless all of these hold **(cryptographic: needs a person)**:
 
@@ -2606,7 +2607,7 @@ opens, because SOURCE released it while it was valid.
 | 2 | Neither record's `environment` is `production` | `PRODUCTION_REFUSED` |
 | 3 | `--export` is an existing directory that is not a link and holds exactly `package.pkg` and `receipt.cose`, each a regular file and not a link | `EXPORT_INVALID` |
 | 4 | `--out` names nothing | `OUTPUT_EXISTS` |
-| 5 | The directory that is to hold `--out` exists, and neither `--out` nor `--export` is inside the other, links followed | `OUTPUT_UNAVAILABLE` |
+| 5 | The directory that is to hold `--out` exists and can be read **(can be read: provisional, judged by the task's own tests alone)**, and neither `--out` nor `--export` is inside the other, links followed | `OUTPUT_UNAVAILABLE` |
 | 6 | `receipt.cose` passes PROTOCOL.md's verification for record 7 with the drop's own receipt key of its role's purpose and no other key | the contract's code |
 | 7 | The receipt's `outcome` is `COLLECTED` | `NOT_COLLECTED` |
 | 8 | `package.pkg` passes PROTOCOL.md's verification for record 4, manifest included | the contract's code |
@@ -2632,8 +2633,11 @@ exactly two regular files:
 The names are fixed; nothing from a record names a file. The directory has mode
 0700 and the files 0600. It appears complete, by one rename from a name beside
 `--out` that starts with `.`. A refused run writes nothing. A run that is killed
-or faults while writing may leave that `.` directory, which may hold plaintext,
-and nothing at `--out`.
+or faults before that rename may leave that `.` directory, which may hold
+plaintext, and nothing at `--out`. **A run that is killed or faults after it
+leaves `--out` complete, with the plaintext in it:** exit status 1 does not say
+that nothing was written. A fault there says on standard error that `--out` is in
+place **(provisional: the task's own tests alone check this)**.
 
 ### 13.3 Output
 

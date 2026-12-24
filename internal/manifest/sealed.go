@@ -84,6 +84,13 @@ func Seal(envelope, content []byte) ([]byte, error) {
 // It does not compare the authorization with a manifest, look at the time or
 // detect replay: those are the caller's.
 func Unseal(plaintext []byte, issuers wire.KeySet) (Sealed, error) {
+	// Whoever encrypted this chose it, so its items are counted before the
+	// decoder allocates for them. What is over the limit is Decode's to refuse.
+	if len(plaintext) <= SealedLimit {
+		if err := wire.BoundItems(plaintext); err != nil {
+			return Sealed{}, fmt.Errorf("sealed contents: %w", err)
+		}
+	}
 	item, err := wire.Decode(plaintext, SealedLimit)
 	if err != nil {
 		return Sealed{}, fmt.Errorf("sealed contents: %w", err)

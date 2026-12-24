@@ -109,27 +109,29 @@ func code(err error) (string, bool) {
 
 // run runs the program once.
 func run(args []string, stdout, stderr io.Writer, sys system) int {
-	say := func(status int, message string) int {
+	// The text of an error may hold a name from the ingest directory or the
+	// spool, which others choose, so it is escaped as CONTROL's messages are.
+	say := func(status int, err error, more string) int {
 		// There is nowhere left to report a standard error that cannot be
 		// written; the status still says what happened.
-		if _, err := fmt.Fprintln(stderr, "source: "+message); err != nil {
+		if _, err := fmt.Fprintln(stderr, "source: "+wire.Printable(err.Error())+more); err != nil {
 			return exitFault
 		}
 		return status
 	}
 	a, err := parseArguments(args)
 	if err != nil {
-		return say(exitUsage, err.Error()+"\n"+usage)
+		return say(exitUsage, err, "\n"+usage)
 	}
 	line, err := execute(a, sys)
 	if c, ok := code(err); ok {
-		if status := say(exitRefused, err.Error()); status != exitRefused {
+		if status := say(exitRefused, err, ""); status != exitRefused {
 			return status
 		}
 		return answer(stdout, exitRefused, refused{Code: c})
 	}
 	if err != nil {
-		return say(exitFault, err.Error())
+		return say(exitFault, err, "")
 	}
 	return answer(stdout, exitAccepted, line)
 }

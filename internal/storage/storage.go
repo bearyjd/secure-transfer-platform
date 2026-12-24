@@ -40,8 +40,11 @@ const (
 	heldDir     = "held"
 	receiptsDir = "receipts"
 	auditDir    = "audit"
-	tempDir     = "tmp"
-	lockFile    = "lock"
+	// heldByDir holds an empty file for each package in heldDir, whose name
+	// says which role and transfer it counts for.
+	heldByDir = "held-by"
+	tempDir   = "tmp"
+	lockFile  = "lock"
 )
 
 const (
@@ -78,11 +81,17 @@ type Receipt struct {
 	// Manifest is the digest of the signed manifest the receipt names, in
 	// lowercase hexadecimal.
 	Manifest string
+	// Role is whose upload the receipt is of, and Outcome what it says, zero
+	// if that is not known. Both serve the limits.
+	Role    Role
+	Outcome Outcome
 }
 
 // Package is a package that passed the receiver's checks.
 type Package struct {
 	TransferID string
+	// Role is who uploaded it.
+	Role Role
 	// Bytes is the whole package file.
 	Bytes []byte
 	// Digest is the SHA-256 of Bytes and Manifest that of the signed manifest
@@ -100,7 +109,7 @@ func (p Package) usable() bool {
 // Outcome is how a package stands to what is collected.
 type Outcome int
 
-// The outcomes of Commit.
+// The outcomes of Commit, and Mismatch.
 const (
 	// Collected: no package had this id; it is collected now.
 	Collected Outcome = iota + 1
@@ -108,6 +117,9 @@ const (
 	Duplicate
 	// Conflict: other bytes are collected under this id. This one is held.
 	Conflict
+	// Mismatch: the ciphertext is not the one its manifest names. Hold keeps
+	// such a package; Commit is never given one.
+	Mismatch
 )
 
 // collection is what the store holds of a collected id: its COLLECTED receipt
@@ -124,6 +136,10 @@ type record struct {
 
 // Store is a receiver's state directory. Its methods may be called at once.
 type Store struct {
+	// Limits are the DefaultLimits. They may be changed only before the store
+	// is used.
+	Limits Limits
+
 	dir  string
 	lock *os.File
 
@@ -136,6 +152,7 @@ type Store struct {
 	// collected holds every collected id.
 	collected map[string]collection
 	audits    uint64
+	used      usage
 	temps     uint64
 }
 
@@ -155,7 +172,10 @@ func Open(dir string, inspect func(envelope []byte) (Receipt, error)) (*Store, e
 	if err != nil {
 		return nil, fmt.Errorf("storage: lock: %w", err)
 	}
-	s := &Store{dir: dir, lock: lock, signed: map[string]bool{}, collected: map[string]collection{}}
+	s := &Store{
+		Limits: DefaultLimits(), dir: dir, lock: lock, signed: map[string]bool{},
+		collected: map[string]collection{}, used: newUsage(),
+	}
 	if err := s.load(inspect); err != nil {
 		return nil, errors.Join(fmt.Errorf("storage: %w", err), lock.Close())
 	}
@@ -166,7 +186,7 @@ func (s *Store) load(inspect func([]byte) (Receipt, error)) error {
 	if err := syscall.Flock(int(s.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("the state is in use: %w", err)
 	}
-	for _, name := range []string{packagesDir, heldDir, receiptsDir, auditDir, tempDir} {
+	for _, name := range []string{packagesDir, heldDir, heldByDir, receiptsDir, auditDir, tempDir} {
 		path := filepath.Join(s.dir, name)
 		if err := os.Mkdir(path, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("make %s: %w", name, err)
@@ -183,12 +203,16 @@ func (s *Store) load(inspect func([]byte) (Receipt, error)) error {
 	if err := fileio.SyncDir(s.dir); err != nil {
 		return err
 	}
-	audits, err := sequence(filepath.Join(s.dir, auditDir), auditSuffix)
+	audits, promoted, err := sequence(filepath.Join(s.dir, auditDir), auditSuffix, Promoted.auditSuffix())
 	if err != nil {
 		return err
 	}
 	s.audits = audits
-	count, err := sequence(filepath.Join(s.dir, receiptsDir), receiptSuffix)
+	s.used.audits[Direct], s.used.audits[Promoted] = audits-promoted, promoted
+	if err := s.loadHeld(); err != nil {
+		return err
+	}
+	count, _, err := sequence(filepath.Join(s.dir, receiptsDir), receiptSuffix, "")
 	if err != nil {
 		return err
 	}
@@ -213,7 +237,7 @@ func (s *Store) load(inspect func([]byte) (Receipt, error)) error {
 			}
 			s.collected[r.TransferID] = collection{receipt: envelope, manifest: r.Manifest}
 		}
-		s.keep(r.TransferID, envelope)
+		s.keep(statement{r.Role, r.TransferID, r.Manifest, r.Outcome}, envelope)
 	}
 	// Only a state that was accepted is cleared of what was left half written.
 	return removeEntries(filepath.Join(s.dir, tempDir), "")
@@ -238,7 +262,10 @@ func (s *Store) Close() error {
 // it was.
 //
 // For Collected and Duplicate it also returns the COLLECTED receipt of the id.
-// Nothing is claimed when it returns an error.
+// Nothing is claimed when it returns an error. That is ErrLimit for a package in
+// conflict that a limit of its role keeps from being held. A receipt that says
+// again what Limits.SameReceipts receipts say already is not kept, and the
+// outcome is the same.
 func (s *Store) Commit(p Package, sign func(Outcome) (envelope []byte, err error)) (Outcome, []byte, error) {
 	if !p.usable() || sign == nil {
 		return 0, nil, errors.New("storage: commit: bad arguments")
@@ -264,6 +291,11 @@ func (s *Store) Commit(p Package, sign func(Outcome) (envelope []byte, err error
 			outcome = Conflict
 		}
 	}
+	if outcome == Conflict {
+		if err := s.mayHold(p); err != nil {
+			return 0, nil, err
+		}
+	}
 	envelope, err := sign(outcome)
 	if err != nil {
 		return 0, nil, fmt.Errorf("storage: receipt: %w", err)
@@ -274,12 +306,12 @@ func (s *Store) Commit(p Package, sign func(Outcome) (envelope []byte, err error
 		// next attempt writes over it.
 		err = s.write(s.packagePath(p.TransferID), p.Bytes, true)
 	case Conflict:
-		err = s.write(s.heldPath(p.Digest), p.Bytes, true)
+		err = s.hold(p)
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("storage: package: %w", err)
 	}
-	if err := s.append(p.TransferID, envelope); err != nil {
+	if err := s.append(statement{p.Role, p.TransferID, p.Manifest, outcome}, envelope); err != nil {
 		return 0, nil, err
 	}
 	switch outcome {
@@ -293,7 +325,8 @@ func (s *Store) Commit(p Package, sign func(Outcome) (envelope []byte, err error
 }
 
 // Hold stores a package apart, never as collected, with the receipt that says
-// it is quarantined.
+// it is quarantined for a Mismatch. It is ErrLimit, and nothing is stored, if a
+// limit of the role is reached.
 func (s *Store) Hold(p Package, envelope []byte) error {
 	if !p.usable() {
 		return errors.New("storage: hold: bad arguments")
@@ -303,10 +336,13 @@ func (s *Store) Hold(p Package, envelope []byte) error {
 	if s.broken {
 		return ErrBroken
 	}
-	if err := s.write(s.heldPath(p.Digest), p.Bytes, true); err != nil {
+	if err := s.mayHold(p); err != nil {
+		return err
+	}
+	if err := s.hold(p); err != nil {
 		return fmt.Errorf("storage: held package: %w", err)
 	}
-	return s.append(p.TransferID, envelope)
+	return s.append(statement{p.Role, p.TransferID, p.Manifest, Mismatch}, envelope)
 }
 
 // Receipts returns every receipt in the order signed, or those of one id if id
@@ -326,9 +362,10 @@ func (s *Store) Receipts(id string) ([][]byte, error) {
 	return out, nil
 }
 
-// Audit appends one audit record. build is given the record's sequence number,
-// which starts at 1 and increases by one.
-func (s *Store) Audit(build func(sequence uint64) ([]byte, error)) error {
+// Audit appends one audit record of what the role did. build is given the
+// record's sequence number, which starts at 1 and increases by one. It is
+// ErrLimit, and nothing is stored, if the role has as many as are kept.
+func (s *Store) Audit(role Role, build func(sequence uint64) ([]byte, error)) error {
 	if build == nil {
 		return errors.New("storage: audit: no record")
 	}
@@ -336,6 +373,9 @@ func (s *Store) Audit(build func(sequence uint64) ([]byte, error)) error {
 	defer s.mu.Unlock()
 	if s.broken {
 		return ErrBroken
+	}
+	if s.used.audits[role] >= s.Limits.Audits {
+		return ErrLimit
 	}
 	next := s.audits + 1
 	data, err := build(next)
@@ -345,34 +385,37 @@ func (s *Store) Audit(build func(sequence uint64) ([]byte, error)) error {
 	if len(data) == 0 || len(data) > maxRecord {
 		return fmt.Errorf("storage: audit record of %d bytes", len(data))
 	}
-	if err := s.write(s.recordPath(auditDir, next, auditSuffix), data, false); err != nil {
+	if err := s.write(s.recordPath(auditDir, next, role.auditSuffix()), data, false); err != nil {
 		return fmt.Errorf("storage: audit record: %w", err)
 	}
 	s.audits = next
+	s.used.audits[role]++
 	return nil
 }
 
 // append commits a receipt under the next number. One that has the very bytes
-// of an earlier receipt is already there. The caller holds the lock.
-func (s *Store) append(id string, envelope []byte) error {
+// of an earlier receipt is already there, and one that says what enough others
+// say is not kept. The caller holds the lock.
+func (s *Store) append(what statement, envelope []byte) error {
 	if len(envelope) == 0 || len(envelope) > maxRecord {
 		return fmt.Errorf("storage: receipt of %d bytes", len(envelope))
 	}
-	if s.signed[string(envelope)] {
+	if s.signed[string(envelope)] || s.said(what) {
 		return nil
 	}
 	path := s.recordPath(receiptsDir, uint64(len(s.receipts))+1, receiptSuffix)
 	if err := s.write(path, envelope, false); err != nil {
 		return fmt.Errorf("storage: receipt: %w", err)
 	}
-	s.keep(id, envelope)
+	s.keep(what, envelope)
 	return nil
 }
 
-func (s *Store) keep(id string, envelope []byte) {
+func (s *Store) keep(what statement, envelope []byte) {
 	owned := bytes.Clone(envelope)
-	s.receipts = append(s.receipts, record{transferID: id, envelope: owned})
+	s.receipts = append(s.receipts, record{transferID: what.transferID, envelope: owned})
 	s.signed[string(owned)] = true
+	s.used.statements[what]++
 }
 
 // write gives data the name path durably. Without replace the name must be
@@ -418,21 +461,30 @@ func (s *Store) recordPath(dir string, n uint64, suffix string) string {
 }
 
 // sequence returns the number of records of a directory, which holds nothing
-// but records numbered from 1 without a gap.
-func sequence(dir, suffix string) (uint64, error) {
+// but records numbered from 1 without a gap, and how many of them end in other
+// instead of suffix. An empty other is no suffix.
+func sequence(dir, suffix, other string) (count, others uint64, err error) {
 	names, err := list(dir)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	slices.Sort(names)
 	for i, name := range names {
-		number, ok := strings.CutSuffix(name, suffix)
+		number, ok := name, false
+		if other != "" {
+			number, ok = strings.CutSuffix(name, other)
+		}
+		if ok {
+			others++
+		} else {
+			number, ok = strings.CutSuffix(name, suffix)
+		}
 		n, err := strconv.ParseUint(number, 10, 64)
 		if !ok || len(number) != sequenceDigits || err != nil || n != uint64(i)+1 {
-			return 0, fmt.Errorf("%s: the records are not numbered from 1 without a gap", filepath.Base(dir))
+			return 0, 0, fmt.Errorf("%s: the records are not numbered from 1 without a gap", filepath.Base(dir))
 		}
 	}
-	return uint64(len(names)), nil
+	return uint64(len(names)), others, nil
 }
 
 func list(dir string) ([]string, error) {

@@ -85,7 +85,8 @@ func prepare(a arguments, sys system) (setup, error) {
 	if err := directory(a.spool, spoolUnavailable); err != nil {
 		return setup{}, err
 	}
-	apart := routing.Directories(a.spool)
+	spool := routing.Directories(a.spool)
+	apart := spool
 	if a.command == commandSend {
 		if err := directory(a.ingest, ingestUnavailable); err != nil {
 			return setup{}, err
@@ -95,8 +96,15 @@ func prepare(a arguments, sys system) (setup, error) {
 	// Beyond the table of section 10.2 (provisional, docs/requests/T-050.md):
 	// nothing SOURCE keeps may land in the spool, where the adapter alone puts a
 	// package, or in the ingest directory, which SOURCE only reads.
-	if err := stateApart(a.state, apart); err != nil {
+	if err := keepApart("the state directory", a.state, apart, stateUnavailable); err != nil {
 		return setup{}, err
+	}
+	// Nor may what is in the spool, a package of a HIGH transfer say, be taken
+	// for a file to send.
+	if a.command == commandSend {
+		if err := keepApart("the ingest directory", a.ingest, spool, ingestUnavailable); err != nil {
+			return setup{}, err
+		}
 	}
 	return s, nil
 }
@@ -200,18 +208,18 @@ func directory(path string, refusal wire.Code) error {
 	return nil
 }
 
-// stateApart refuses, with STATE_UNAVAILABLE, a state directory that is one of
-// the others, lies under one or holds one, as the system resolves their names:
+// keepApart refuses, with the code, a directory that is one of the others, lies
+// under one or holds one, as the system resolves their names:
 // links followed, and ".." taken from where they lead. A name among the others
 // that leads to no directory shares nothing. Where it cannot be told, that is a
 // fault. Nothing is created.
 //
 // It follows directories upwards. It does not see that a directory under one of
 // them is mounted somewhere else as well, and it speaks of this moment only.
-func stateApart(state string, others []string) error {
-	own, err := os.Stat(state)
+func keepApart(what, path string, others []string, refusal wire.Code) error {
+	own, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("look at the state directory: %w", err)
+		return fmt.Errorf("look at %s: %w", what, err)
 	}
 	for _, other := range others {
 		info, err := os.Stat(other)
@@ -224,7 +232,7 @@ func stateApart(state string, others []string) error {
 		if !info.IsDir() {
 			continue
 		}
-		under, err := within(state, info)
+		under, err := within(path, info)
 		if err != nil {
 			return err
 		}
@@ -233,7 +241,7 @@ func stateApart(state string, others []string) error {
 			return err
 		}
 		if under || holds {
-			return wire.Refusef(stateUnavailable, "the state directory is not apart from %q", other)
+			return wire.Refusef(refusal, "%s is not apart from %q", what, other)
 		}
 	}
 	return nil

@@ -20,10 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
@@ -74,6 +77,10 @@ const (
 	drainTimeout = 5 * time.Second
 	// answerTimeout is how long writing an answer may take.
 	answerTimeout = time.Minute
+	// unheldRecords is how many audit records are made of packages of one
+	// transfer id that a limit kept from being held, for each role and code. A
+	// sender keeps such a package and sends it again in every run.
+	unheldRecords = 4
 )
 
 // Config is what a receiver is made of. All of it is trusted: it comes from the
@@ -115,6 +122,28 @@ type receiver struct {
 	Config
 	// The upload slots of each role. LOW-DROP takes no promotion.
 	directSlots, promotionSlots chan struct{}
+	// What the limits of each role kept from being stored since the start.
+	directOver, promotionOver over
+	// unheldSeen counts the audit records made of packages that were not held,
+	// since the start.
+	unheldMu   sync.Mutex
+	unheldSeen map[unheldKey]int
+}
+
+type unheldKey struct {
+	event, code string
+	id          receipts.ID
+}
+
+// over counts what a limit of the store kept out.
+type over struct{ held, audits atomic.Uint64 }
+
+// count adds one and reports the number each time it has doubled, so that a
+// flood does not fill the log instead of the store.
+func (s *receiver) count(n *atomic.Uint64, what string) {
+	if now := n.Add(1); bits.OnesCount64(now) == 1 {
+		s.Report(fmt.Errorf("api: %s, by a limit of the store: %d since the start", what, now))
+	}
 }
 
 // New returns the handler of a receiver. It refuses a configuration that is not
@@ -137,6 +166,7 @@ func New(c Config) (http.Handler, error) {
 	}
 	return &receiver{
 		Config: c, directSlots: make(chan struct{}, share), promotionSlots: make(chan struct{}, share),
+		unheldSeen: map[unheldKey]int{},
 	}, nil
 }
 
@@ -289,13 +319,13 @@ func (s *receiver) prepare(pkg []byte, m receipts.Manifest, promotion *crypto.Di
 	if err != nil {
 		return upload{}, fmt.Errorf("api: time: %w", err)
 	}
-	ingest := receipts.Direct
+	ingest, role := receipts.Direct, storage.Direct
 	if promotion != nil {
-		ingest = receipts.Promoted
+		ingest, role = receipts.Promoted, storage.Promoted
 	}
 	return upload{
 		stored: storage.Package{
-			TransferID: m.TransferID.String(), Bytes: pkg,
+			TransferID: m.TransferID.String(), Role: role, Bytes: pkg,
 			Digest: hex.EncodeToString(digest[:]), Manifest: hex.EncodeToString(m.Digest[:]),
 		},
 		manifest: m,
@@ -384,12 +414,18 @@ func (s *receiver) direct(body []byte) (answer, error) {
 		if err == nil {
 			err = s.Store.Hold(u.stored, envelope)
 		}
+		if errors.Is(err, storage.ErrLimit) {
+			return s.unheld(manifest.TransferID, http.StatusUnprocessableEntity, code)
+		}
 		if err != nil {
 			return answer{}, fmt.Errorf("api: quarantine: %w", err)
 		}
 		return quarantined(code), nil
 	}
 	outcome, err := s.commit(u) // step 8
+	if errors.Is(err, storage.ErrLimit) {
+		return s.unheld(manifest.TransferID, http.StatusConflict, conflict)
+	}
 	if err != nil {
 		return answer{}, err
 	}
@@ -439,7 +475,17 @@ func (s *receiver) promoted(body []byte) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	if _, err := s.commit(u); err != nil {
+	_, err = s.commit(u)
+	if errors.Is(err, storage.ErrLimit) {
+		// Not RECEIVED, since nothing of it is kept, and not CONFLICT, which
+		// LOW is not told: promotion keeps it queued.
+		s.count(&s.promotionOver.held, "a promoted package in conflict was not held")
+		if _, err := s.repeated(receipts.EventPromotionFailed, m.TransferID, http.StatusConflict, conflict); err != nil {
+			return answer{}, err
+		}
+		return refusal(http.StatusServiceUnavailable, busy), nil
+	}
+	if err != nil {
 		return answer{}, err
 	}
 	return answer{status: http.StatusOK, body: map[string]any{
@@ -447,19 +493,53 @@ func (s *receiver) promoted(body []byte) (answer, error) {
 	}}, nil
 }
 
+// unheld refuses a direct upload that would be quarantined if a limit of the
+// store did not keep it out. The answer is a plain refusal and not the one of a
+// quarantine, so the gateway keeps the package queued.
+func (s *receiver) unheld(id receipts.ID, status int, code string) (answer, error) {
+	s.count(&s.directOver.held, "a package was not held")
+	return s.repeated(receipts.EventTransferFailed, id, status, code)
+}
+
+// repeated is rejected for a package that was not held. Only the first
+// unheldRecords are recorded; the caller has counted them all. Without that, one
+// package sent again each minute would use up the role's audit records.
+func (s *receiver) repeated(event string, id receipts.ID, status int, code string) (answer, error) {
+	s.unheldMu.Lock()
+	defer s.unheldMu.Unlock()
+	key := unheldKey{event: event, code: code, id: id}
+	if s.unheldSeen[key] >= unheldRecords {
+		return refusal(status, code), nil
+	}
+	a, err := s.rejected(event, &id, status, code)
+	if err == nil {
+		s.unheldSeen[key]++
+	}
+	return a, err
+}
+
 // rejected records the audit event of an upload that is not taken, and returns
-// its refusal. Nothing of the upload is kept.
+// its refusal. Nothing of the upload is kept. Where the role has as many records
+// as are kept, the refusal is the same and is only counted.
 func (s *receiver) rejected(event string, id *receipts.ID, status int, code string) (answer, error) {
 	now, err := s.Now()
 	if err != nil {
 		return answer{}, fmt.Errorf("api: time: %w", err)
 	}
-	err = s.Store.Audit(func(sequence uint64) ([]byte, error) {
+	role, count := storage.Direct, &s.directOver.audits
+	if event == receipts.EventPromotionFailed {
+		role, count = storage.Promoted, &s.promotionOver.audits
+	}
+	err = s.Store.Audit(role, func(sequence uint64) ([]byte, error) {
 		return receipts.EncodeLocalEvent(receipts.LocalEvent{
 			Appliance: s.ApplianceID, Sequence: sequence, OccurredAt: now, Event: event,
 			TransferID: id, Reason: code,
 		}, s.Random)
 	})
+	if errors.Is(err, storage.ErrLimit) {
+		s.count(count, "a refused "+role.String()+" upload was not recorded")
+		return refusal(status, code), nil
+	}
 	if err != nil {
 		return answer{}, fmt.Errorf("api: audit: %w", err)
 	}

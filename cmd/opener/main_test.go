@@ -144,6 +144,70 @@ func TestRefusedWritesNothing(t *testing.T) {
 	}
 }
 
+// A directory that can be written in and not read could not be synced after
+// --out was made in it, so it is refused before anything is written.
+func TestAParentThatCannotBeReadIsRefused(t *testing.T) {
+	b := newBench(t, asMade)
+	if err := os.Chmod(b.path("to"), 0o300); err != nil { //nolint:gosec // A directory of the owner alone.
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	status := run(b.args, &stdout, &stderr)
+	if err := os.Chmod(b.path("to"), 0o700); err != nil { //nolint:gosec // A directory of the owner alone.
+		t.Fatal(err)
+	}
+	if status != exitRefused || stdout.String() != `{"code":"OUTPUT_UNAVAILABLE"}`+"\n" {
+		t.Errorf("status %d, %q: %s", status, &stdout, &stderr)
+	}
+	if got := names(t, b.path("to")); len(got) != 0 {
+		t.Errorf("in to/: %q", got)
+	}
+}
+
+// closed is a standard output that nothing can be written to.
+type closed struct{}
+
+func (closed) Write([]byte) (int, error) { return 0, os.ErrClosed }
+
+// A fault after --out was made is a fault, and says that --out is there.
+func TestAFaultAfterTheRenameSaysSo(t *testing.T) {
+	b := newBench(t, asMade)
+	wantInPlace := func(name, said string) {
+		t.Helper()
+		if !strings.Contains(said, "--out is in place and complete") {
+			t.Errorf("%s: the fault says %q", name, said)
+		}
+		if got := names(t, b.path("to/"+name)); !slices.Equal(got, []string{authorizationName, contentName}) {
+			t.Errorf("in %s: %q", name, got)
+		}
+	}
+	// The directory cannot be synced.
+	out, err := checkOutput(b.path("to/unsynced"), b.path("export"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = out.write(retrieval.Opened{Content: b.content, Authorization: []byte("a")})
+	if err == nil {
+		t.Fatal("a name that is not synced is no fault")
+	}
+	wantInPlace("unsynced", err.Error())
+	// The line cannot be written.
+	var stderr bytes.Buffer
+	if status := run(b.args, closed{}, &stderr); status != exitFault {
+		t.Errorf("status %d", status)
+	}
+	wantInPlace("opened", stderr.String())
+	// A refusal that cannot be written made nothing, and does not say it did.
+	stderr.Reset()
+	if status := run(b.with(b.path("missing/opened")), closed{}, &stderr); status != exitFault ||
+		strings.Contains(stderr.String(), "in place") {
+		t.Errorf("a refusal: status %d: %s", status, &stderr)
+	}
+}
+
 // A pipe nobody writes to does not keep the run waiting.
 func TestAFileThatIsNotRegularIsRefused(t *testing.T) {
 	b := newBench(t, asMade)
