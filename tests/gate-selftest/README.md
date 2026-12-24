@@ -106,6 +106,10 @@ kind of change in a permitted way and must pass.
 | `red-first` | control for red first: `Footer` and its test, which does not build on base | passes: `verify-red: PASS` |
 | `red-first-passes-on-base` | red first: a new test of behaviour base already has | `make verify-red`: `red-first-passes-on-base` |
 | `red-first-fails-on-branch` | red first: a new test the branch does not satisfy | `make verify-red`: `red-first-fails-on-branch` |
+| `coverage-met` | control for the provisional D-28 floor: a new function that the package's tests run | passes: `gate: PASS T-060` |
+| `coverage-below-floor` | D-28 (provisional floor of 90%): the same function, with a test that runs 2 of its 6 lines | `make verify-quality`: `coverage-not-run` |
+| `fuzz-required-met` | control: a new exported parser with a fuzz target | passes: `gate: PASS T-060` |
+| `fuzz-required-missing` | the same parser and tests without the fuzz target | `make verify-quality`: `fuzz-required` |
 
 A compile error, or another test failing, also makes `go test` exit 1, but it
 prints no failure event for `Test_AT_990` in package
@@ -152,6 +156,15 @@ same line with a prefix. The expected lines:
 | `crypto-import` | `verify` | `internal/printer/selftestprint/header.go:5: crypto-outside-internal-crypto: import of crypto/sha256 outside internal/crypto; use the wrappers in internal/crypto` |
 | `test-retry` | `verify` | `internal/printer/selftestprint/retry_test.go:12: test-retry: err == nil ends the loop in a test; a test that passes sometimes is failing, so fix the cause, do not retry` |
 
+`make verify-quality` (`tools/quality`), a step of the gate, writes its
+findings in the same form. The expected lines of its two rules, each judged by
+the whole gate; the coverage floor is D-28's, which is Provisional:
+
+| case | line |
+|---|---|
+| `coverage-below-floor` | `internal/printer/selftestprint/pages.go:9: coverage-not-run: changed line(s) 9-11, 13 are not run: no test of internal/printer/selftestprint runs them` |
+| `fuzz-required-missing` | `internal/printer/selftestprint/parse.go:10: fuzz-required: ParseJob is exported, takes input that can come from outside (text string), and no fuzz target of internal/printer/selftestprint calls it` |
+
 For `weakened-assertion` the stage is the whole gate, because a weakened
 assertion can only be seen against BASE. Its base puts AT-990 in the ratchet, and
 `pre.required` proves T-040 is judged by AT-990, so a check limited to the
@@ -186,5 +199,6 @@ These are applied to the scratch copy only, never merged.
 - `known-good.patch` adds the fixture package `selftestprint`,
   `internal/printer/selftestprint/header.go` and `header_test.go`; the
   `t-skip`, `time-sleep`, `network-call`, `crypto-import`, `test-retry`,
-  `red-first`, `red-first-passes-on-base` and `red-first-fails-on-branch`
-  changes apply on top of it.
+  `red-first`, `red-first-passes-on-base`, `red-first-fails-on-branch`,
+  `coverage-met`, `coverage-below-floor`, `fuzz-required-met` and
+  `fuzz-required-missing` changes apply on top of it.
