@@ -48,6 +48,13 @@ Rules for the submitter:
    directory is in its place or nothing is, is removed from the flow directory, and
    the log shows `not_kept`. clapet makes the two directories only when it starts.
    They must be on the same mount as the flow directory.
+   clapet must be able to write to the flow directory and to read the files. If it
+   can neither move nor remove a file, the log shows `stuck`, and clapet sends
+   nothing more of that flow until it can or the file is gone (`unstuck`). It does not
+   send the file again meanwhile, but a restart does. A file that it cannot read stays
+   where it is, and the others are sent. `unreadable` gives the number of such files
+   and the name of one, whenever their names have changed, but not while the flow is
+   stuck.
 7. Do not rename a second file to a `<transfer-id>.pkg` that is still in the flow
    directory. If one arrives while clapet sends the first, clapet logs
    `replaced`, leaves the second in place and sends it in a later turn. One that replaces
@@ -98,7 +105,8 @@ directory:
 ```
 
 Components are `ingress:<name>`, `guard`, `egress:<name>`. Records include
-`submitted`, `replaced`, `rejected`, `not_kept`, `delivered`, `incomplete`, `conflict`, `corrupt`,
+`submitted`, `replaced`, `rejected`, `not_kept`, `stuck`,
+`unstuck`, `unreadable`, `delivered`, `incomplete`, `conflict`, `corrupt`,
 `write_failed`, `confined`, per-flow guard counters, and `lost=` if any ring was overrun.
 
 `write_failed` means that the egress could not make, write or read back its
