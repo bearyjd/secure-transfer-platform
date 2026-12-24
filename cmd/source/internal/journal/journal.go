@@ -428,7 +428,8 @@ func (j *Journal) Create(r Record, pkg []byte) (err error) {
 }
 
 // Save replaces the record of a transfer that has one. When it returns nil, the
-// new record is durable. It changes no package.
+// new record is durable, and so is the name of the transfer's directory, which a
+// run that ended in Create may have left unsynced. It changes no package.
 func (j *Journal) Save(r Record) error {
 	data, err := encode(r)
 	if err != nil {
@@ -464,6 +465,9 @@ func (j *Journal) Save(r Record) error {
 	}
 	if err := j.sync(name); err != nil {
 		return fmt.Errorf("save a record of %s: %w", name, err)
+	}
+	if err := j.lock.Sync(); err != nil {
+		return fmt.Errorf("save a record of %s: sync the state: %w", name, err)
 	}
 	return nil
 }

@@ -18,7 +18,9 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto/mtls"
+	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts/receiptstest"
+	"github.com/bearyjd/secure-transfer-platform/internal/storage"
 )
 
 // record returns a record 10 of the role with the key as its own of the purpose
@@ -420,5 +422,53 @@ func TestListenAddress(t *testing.T) {
 		if err := checkAddress(bad); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
+	}
+}
+
+// What the store counts for its limits is read back from the receipts: whose
+// upload each is of, and what it says.
+func TestInspectReceipts(t *testing.T) {
+	key := receiptstest.Key(t)
+	keys, err := ownReceiptKeys(receipts.High, receiptstest.Trust(receiptstest.HighDrop, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect := inspectReceipts(keys)
+	id := receiptstest.ID(1)
+	for _, promoted := range []bool{false, true} {
+		for _, c := range []struct {
+			outcome, reason string
+			want            storage.Outcome
+		}{
+			{receipts.Collected, "", storage.Collected},
+			{receipts.Duplicate, "", storage.Duplicate},
+			{receipts.Quarantined, "CONFLICT", storage.Conflict},
+			{receipts.Quarantined, "INCONSISTENT", storage.Mismatch},
+			{receipts.Quarantined, "WRONG_ROUTE", 0},
+		} {
+			r := receipts.Receipt{
+				TransferID: id, Receiver: receiptstest.HighDrop, Collection: receipts.High, Ingest: receipts.Direct,
+				OriginalRoute: receipts.High, ManifestDigest: crypto.Digest{0xab}, ReceivedAt: receiptstest.Now,
+				Outcome: c.outcome, Reason: c.reason,
+			}
+			want := storage.Receipt{
+				TransferID: id.String(), Collected: c.outcome == receipts.Collected,
+				Manifest: "ab" + strings.Repeat("0", 62), Outcome: c.want,
+			}
+			if promoted {
+				r.Ingest, r.OriginalRoute, r.PromotionDigest = receipts.Promoted, receipts.Low, &crypto.Digest{1}
+				want.Role = storage.Promoted
+			}
+			envelope, err := receipts.SignReceipt(r, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := inspect(envelope); err != nil || got != want {
+				t.Errorf("%s %s: %+v, %v; want %+v", c.outcome, c.reason, got, err, want)
+			}
+		}
+	}
+	if _, err := inspect([]byte("no receipt")); err == nil {
+		t.Error("what is no receipt was read")
 	}
 }

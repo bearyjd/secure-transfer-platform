@@ -326,7 +326,7 @@ func TestAuditSequence(t *testing.T) {
 	build := func(n uint64) ([]byte, error) { got = append(got, n); return []byte("event"), nil }
 	for range 2 {
 		s := open(t, dir)
-		if err := errors.Join(s.Audit(build), s.Audit(build), s.Close()); err != nil {
+		if err := errors.Join(s.Audit(Direct, build), s.Audit(Direct, build), s.Close()); err != nil {
 			t.Fatal(err)
 		}
 	}

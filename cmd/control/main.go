@@ -58,7 +58,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
@@ -166,7 +165,8 @@ func run(args []string, env environment) int {
 		return answer(env, done, line)
 	}
 	status := exitFault
-	message := "control: " + printable(err.Error())
+	// Names in messages (docs/ACCEPTANCE.md section 9).
+	message := "control: " + wire.Printable(err.Error())
 	var no *refusal
 	var misused *usageError
 	switch {
@@ -247,25 +247,8 @@ func answer(env environment, status int, line any) int {
 	}
 	if err != nil {
 		// The status says it is a fault, whether or not this can be written.
-		_, _ = fmt.Fprintln(env.stderr, "control: answer:", printable(err.Error()))
+		_, _ = fmt.Fprintln(env.stderr, "control: answer:", wire.Printable(err.Error()))
 		return exitFault
 	}
 	return status
-}
-
-// printable is text with every byte that is not printable ASCII written as
-// \xNN, so that a name from a file system, which anyone who can write there
-// chooses, cannot move a terminal's cursor, clear a line or begin a line of
-// its own (docs/ACCEPTANCE.md section 9, names in messages). It is applied to
-// every message, wherever the name came from.
-func printable(text string) string {
-	var out strings.Builder
-	for i := range len(text) {
-		if c := text[i]; c >= 0x20 && c < 0x7f {
-			out.WriteByte(c)
-		} else {
-			fmt.Fprintf(&out, "\\x%02x", c)
-		}
-	}
-	return out.String()
 }

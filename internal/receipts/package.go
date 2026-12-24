@@ -57,7 +57,7 @@ func (*CiphertextMismatch) Error() string {
 // configured transfer limit, which is the caller's check.
 func OpenPackage(data []byte, manifestKeys wire.KeySet) (Package, error) {
 	if len(data) <= wire.ParserCeiling {
-		if err := boundItems(data); err != nil {
+		if err := wire.BoundItems(data); err != nil {
 			return Package{}, fmt.Errorf("package: %w", err)
 		}
 	}

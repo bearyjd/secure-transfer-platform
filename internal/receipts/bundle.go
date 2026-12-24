@@ -36,7 +36,7 @@ func ParseBundle(data []byte) (Bundle, error) {
 		return Bundle{}, wire.Refusef(BadBundle, "bundle: %w", why)
 	}
 	if len(data) <= BundleLimit {
-		if err := boundItems(data); err != nil {
+		if err := wire.BoundItems(data); err != nil {
 			return bad(err)
 		}
 	}

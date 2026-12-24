@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,14 +24,22 @@ const (
 
 	// temporaryName begins the name beside --out under which it is made.
 	temporaryName = ".stp-opener-"
+
+	// inPlace is said of a fault that comes after --out was made.
+	inPlace = "--out is in place and complete, with the decrypted content"
 )
 
 // output is where --out is to be made: the directory that holds it, with every
 // link resolved, and its name there.
-type output struct{ parent, name string }
+type output struct {
+	parent, name string
+	// dir is the parent, held open to sync the new name through.
+	dir *os.File
+}
 
 // checkOutput runs steps 4 and 5: out names nothing, the directory that is to
-// hold it exists, and it does not lie in the export.
+// hold it exists and can be read, and it does not lie in the export. The caller
+// closes the directory in the result.
 func checkOutput(out, export string) (output, error) {
 	trimmed := strings.TrimRight(out, "/")
 	if trimmed == "" {
@@ -67,7 +76,12 @@ func checkOutput(out, export string) (output, error) {
 	if inside {
 		return unavailable("it lies in --export")
 	}
-	return output{parent: parent, name: name}, nil
+	// Without this the run could write everything and then not sync the name.
+	held, err := os.Open(parent)
+	if err != nil {
+		return unavailable(err)
+	}
+	return output{parent: parent, name: name, dir: held}, nil
 }
 
 // within says whether the directory at inner is the one at outer or lies below
@@ -100,8 +114,9 @@ func within(inner, outer string) (bool, error) {
 }
 
 // write makes --out with the content and the authorization, whole, by one
-// rename. A fault removes what was made; a kill may leave it under its
-// temporary name, with plaintext in it.
+// rename. A fault before the rename removes what was made; a kill may leave it
+// under its temporary name, with plaintext in it. A fault after the rename
+// leaves --out whole, and the error says so.
 func (o output) write(opened retrieval.Opened) (err error) {
 	temp, err := os.MkdirTemp(o.parent, temporaryName+"*")
 	if err != nil {
@@ -126,7 +141,10 @@ func (o output) write(opened retrieval.Opened) (err error) {
 	if err := os.Rename(temp, filepath.Join(o.parent, o.name)); err != nil {
 		return err
 	}
-	return fileio.SyncDir(o.parent)
+	if err := o.dir.Sync(); err != nil {
+		return fmt.Errorf("%s, but it may not last a power loss: %w", inPlace, err)
+	}
+	return nil
 }
 
 // writeSynced makes a new file of mode 0600, whatever the umask, and syncs it.

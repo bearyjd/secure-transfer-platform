@@ -196,6 +196,23 @@ func TestSaveAdvances(t *testing.T) {
 	}
 }
 
+// A run that ended between the rename in Create and the sync after it leaves a
+// record whose name may not be on storage. The next Save syncs the state
+// directory too, and says so if it cannot, because a package is written to the
+// spool after it.
+func TestSaveSyncsTheStateDirectory(t *testing.T) {
+	j := open(t, t.TempDir())
+	pkg := []byte("a package")
+	r := sample(t, 1, pkg)
+	check(t, j.Create(r, pkg))
+	r.Attempts++
+	// A directory that is closed cannot be synced.
+	check(t, j.lock.Close())
+	if err := j.Save(r); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("saved with the state directory not synced: %v", err)
+	}
+}
+
 // A record never loses what it knows and never becomes another transfer's.
 func TestSaveForgetsNothing(t *testing.T) {
 	j := open(t, t.TempDir())
