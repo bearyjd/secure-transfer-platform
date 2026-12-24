@@ -11,6 +11,7 @@ documents below and the comment at the top of the file in question.
 | `CHANGELOG.md` | What is on `main`, under Unreleased, by area; there has been no release |
 | `AGENTS.md` | Rules for agents working in this repository |
 | `LICENSE` | The GNU AGPL-3.0 text; the licence is AGPL-3.0-or-later (D-25, `docs/adr/0011-license-agpl.md`) |
+| `THIRD-PARTY-NOTICES.md` | Licence and notice texts of the third-party code in the appliance images; no person has reviewed it |
 | `docs/ARCHITECTURE.md` | Integrated architecture |
 | `docs/PROTOCOL.md` | Shared records and their encoding |
 | `docs/ACCEPTANCE.md` | Acceptance interface: the contract between the tests under `tests/acceptance/` and the code they judge |
@@ -22,8 +23,8 @@ documents below and the comment at the top of the file in question.
 | `docs/THREAT-MODEL.md` | Threat model |
 | `docs/CDS-INTEGRATION.md` | How the platform uses the clapet contract, `clapet/docs/CDS-INTEGRATION.md` |
 | `docs/HANDOFF.md` | The application handoff as supplied by the owner; a source of requirements |
-| `docs/requests/` | Request files: `T-NNN.md` by task, `D-19.md`, `D-39.md`, `D-40.md` and `F1.md` |
-| `docs/reviews/` | Review documents; today `T-011-mtls-agent-review.md`, an agent review |
+| `docs/requests/` | Request files: `T-NNN.md` by task, `D-NN.md` by decision record, and `F1.md` |
+| `docs/reviews/` | `T-011-mtls-agent-review.md`, an agent review, and `CRYPTO-REVIEW-DOSSIER.md` with `dossiers/`, agent-written preparation for a person's review |
 | `docs/spikes/` | `factory.md`, the write-up of spike T-200, and `factory/` |
 | `hardware/BOM.md` | Bill of materials |
 
@@ -95,6 +96,7 @@ Each line is taken from the package's doc comment, which says more.
 | Path | What |
 | --- | --- |
 | `tests/acceptance/` | The acceptance tests: `Test_AT_NN` functions (`doc.go`) |
+| `tests/acceptance/multihost` | Acceptance tests of roles on separate loopback addresses (T-266, provisional) |
 | `tests/acceptance/judge` | Runs a program from outside and decides whether it kept the common rules of ACCEPTANCE section 2 |
 | `tests/acceptance/records` | Writes the shared records the tests give to programs under test |
 | `tests/acceptance/contract` | Reads and verifies the shared records of PROTOCOL, for the acceptance tests and their fake programs |
@@ -113,13 +115,14 @@ Each line is taken from the package's doc comment, which says more.
 ## Gate and tools
 
 `scripts/gate.sh TASK_ID BASE_REF` is the gate (PROCESS section 4).
-`.github/workflows/gate.yml` and `.github/CODEOWNERS` are in `.github/`.
+`.github/` holds `CODEOWNERS` and two workflows: `gate.yml`, the gate, and
+`playbooks.yml`, which validates the playbooks when `.paseo/` changes.
 
 The `Makefile` lists its targets at its top, as follows:
 
 | Target | The Makefile's note |
 | --- | --- |
-| `make verify` | format, vet, lint, vulnerability scan, tests, golden vector cross-check |
+| `make verify` | format, vet, lint, vulnerability scan, tests, golden vector cross-check, the Python tests of the playbooks' scripts |
 | `make verify-acceptance IDS="AT-01 AT-02"` | |
 | `make verify-repeat BASE=origin/main` | |
 | `make verify-judged BASE=origin/main IDS="AT-01 AT-02"` | |
@@ -135,7 +138,7 @@ The `Makefile` lists its targets at its top, as follows:
 
 | Path | What its header says |
 | --- | --- |
-| `tools/plan.py` | Check the plan, and check a change against the task that claims it (`test_plan.py`: its tests) |
+| `tools/plan.py` | Check the plan, and check a change against the task that claims it (`test_plan.py`, `test_roadmap.py` and `test_bundle_scope.py`: its tests) |
 | `tools/refdecode.py` | Reference decoder for the shared records: cross-checks the golden vectors (`test_refdecode.py`: its tests) |
 | `tools/rulecheck/` | Command: mechanizes AGENTS.md rules 3 to 7 |
 | `tools/verifyred/` | Command: checks that the tests a change adds are red first |
@@ -169,15 +172,17 @@ composed playbooks have no recorded run on a Paseo daemon.
 | --- | --- |
 | `factory.yaml` | One wave: `harness`, `plan`, `build`, `integrate`. `milestone.yaml` is a hidden earlier name that runs it |
 | `harness.yaml` | Validates the playbooks and runs `make gate-selftest` |
-| `task.yaml` | One task, composed of `spec_tests.yaml`, `units.yaml`, `quality.yaml`, `gate.yaml`, `review.yaml`, a person's approval and `deliver.yaml` |
+| `route_task.yaml` | Reads from the plan which way a task is built, then runs `task` or `task_without_go` |
+| `task_without_go.yaml` | One task without Go: one implementation step, then the quality checks, gate, review, approval and delivery |
+| `task.yaml` | One task with Go, composed of `spec_tests.yaml`, `units.yaml`, `quality.yaml`, `gate.yaml`, `review.yaml`, a person's approval and `deliver.yaml` |
 | `escape_fix.yaml` | One escaped defect: the lower-level test, then the fix |
-| `metrics.yaml` | The after-task of `task` and `escape_fix` |
+| `metrics.yaml` | The after-task of `route_task`, `task` and `escape_fix` |
 | `canary.yaml` | Runs the canary (`scripts/canary.py`); PROCESS section 12 has no row for it |
 | `roles/` | `tests-writer`, `unit-implementer`, `regression-tests-writer`, `implementer`, `reviewer`, `integrator` |
 | `scripts/` | The script steps |
 | `validate/` | The pinned plugin commit and the program that runs its loader |
 | `defaults/main.yaml` | Default provider |
-| `tests/` | Tests of the scripts and `harness.test.ts`; neither `make verify` nor CI runs them |
+| `tests/` | Tests of the scripts, which `make verify` runs, and `harness.test.ts`, which neither it nor CI runs |
 | `toy_*.yaml`, `spike_*.yaml` | Hidden stand-ins for tests |
 
 ## Cross-domain device (`clapet/`)
@@ -192,7 +197,7 @@ each part.
 | `clapet/target/microkit/` | seL4 image (Microkit) |
 | `clapet/tools/` | `policyc.py`, the policy compiler, and `sysgen.py` |
 | `clapet/policy/` | `example.toml` |
-| `clapet/tests/` | `test_core.c`, `test_readonly.c`, `test_policyc.py`, `e2e.py`, `model_ring.py`, `sel4_check.py` |
+| `clapet/tests/` | `test_core.c`, `test_readonly.c`, `test_egress.c`, `test_policyc.py`, `e2e.py`, `model_ring.py`, `sel4_check.py` |
 | `clapet/docs/` | `CDS-INTEGRATION.md` (integration contract), `DESIGN.md` (software design), `ASSURANCE.md` (what is and is not guaranteed) |
 
 ## Deployment and test environment
@@ -201,8 +206,9 @@ each part.
 | --- | --- |
 | [`deploy/podman/`](../deploy/podman/README.md) | Single-host appliance: every service and `clapet-sim` as a container of its own, on one machine, with rootless podman. `appliance.py` makes and runs it (with `export` and `open` for a collected package and `control retire`), `demo.py` is the milestone demonstration in containers followed by retry, retire, export and open, `demotool/` is a command for `demo.py`, `KEYS-AND-CONFIG.md` is a design note on keys and configuration, `tests/` holds the Python tests of the definition, which `definition_test.go` runs |
 | [`deploy/systemd/`](../deploy/systemd/README.md) | systemd user units of the single-host appliance |
-| [`deploy/hosts/`](../deploy/hosts/topology.py) | Roles on several hosts, PROVISIONAL ([MULTIHOST.md](MULTIHOST.md)): `topology.py` loads and validates a topology file, `examples/` holds the single-host default and a three-host example, `certs/` makes development certificates and pins for a topology, `tests/` holds the loader's Python tests |
+| [`deploy/hosts/`](../deploy/hosts/topology.py) | Roles on several hosts, PROVISIONAL ([MULTIHOST.md](MULTIHOST.md)): `topology.py` loads and validates a topology file, `examples/` holds the single-host default and a three-host example, `certs/` makes development certificates and pins for a topology, `tests/` holds the loader's Python tests, which `definition_test.go` runs |
 | [`deploy/systemd/hosts/`](../deploy/systemd/hosts/README.md) | `generate.py` writes one host's systemd user units from a topology; `definition_test.go` runs the Python tests under `tests/` |
+| [`deploy/release/`](../deploy/release/README.md) | Versioned service images: `build.py` builds them locally with Docker or Podman and publishes nothing; `definition_test.go` runs the Python tests under `tests/` |
 | [`deploy/lab/`](../deploy/lab/README.md) | Lab runner for devices: `runner.py` runs a seeded synthetic workload through the single-host appliance on each device of an inventory and keeps a history per device; `hostlib.py` is the `Host` interface (local or ssh), `device.py`, `inventory.py` and `probe.py` are its parts; `definition_test.go` runs the Python tests under `tests/` |
 | [`deploy/virtual/`](../deploy/virtual/README.md) | Local bench: the first slice of the virtual test environment (`bench.py`; its Python tests are in `tests/`) |
 | [`deploy/digitalocean/`](../deploy/digitalocean/README.md) | Virtual test environment on DigitalOcean: `up.sh`, `test.sh`, `l4.sh` with `l4/` (`suite.py`, `probe.py`), `down.sh` and the expiry reaper `reaper.py`. `l4.sh` has run from `main` once; the record is not in the repository and it is not L4 evidence ([roadmap](ROADMAP.md)). `definition_test.go` runs the Python tests under `tests/` |
