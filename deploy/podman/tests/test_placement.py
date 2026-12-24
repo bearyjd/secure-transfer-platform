@@ -521,5 +521,42 @@ class InitFlagTests(Deployment):
         self.assertIn(hashlib.sha256(pins).hexdigest(), err)
 
 
+class OneHostWithDrops(Deployment):
+    """One host with every role and `drops`: a drop would share a routed network
+    with its clients, so it is not made."""
+
+    def setUp(self):
+        super().setUp()
+        self.value["hosts"] = [{"name": "all", "roles": ROLES, "clock_source": "a note"}]
+        self.write_topology()
+
+    def test_it_is_not_joined(self):
+        bundle = self.bundle("all")
+        with self.assertRaisesRegex(definition.Refused, "routed network"):
+            definition.join(self.root("all"), self.file, "all", bundle)
+        self.assertEqual(self.podman.calls, [])
+        self.assertEqual(os.listdir(self.root("all")), ["images.json"])
+
+    def test_it_is_not_provisioned(self):
+        self.bundle("all")
+        machine = self.root("machine")
+        with self.assertRaisesRegex(definition.Refused, "routed network"):
+            definition.provision(machine, self.file, self.work / "bundles")
+        self.assertEqual(os.listdir(machine), ["images.json"])
+        self.assertEqual(self.checked, [])
+
+    def test_one_made_before_gets_no_network_and_starts_nothing(self):
+        placement = definition.place(self.topology, "all")
+        networks = {side: definition.parse_network("stp-test-all", side, {"subnet": f"10.89.{n}.0/24"})
+                    for n, side in enumerate(definition.SIDES)}
+        appliance = definition.Appliance(self.root("all"), "stp-test", networks, IMAGE_IDS, placement)
+        with self.assertRaisesRegex(definition.Refused, "routed network"):
+            definition.create_networks(appliance)
+        self.assertEqual(self.podman.calls, [])
+        with mock.patch.object(definition, "load", lambda _: appliance):
+            self.assertEqual(self.run_command(appliance.root, "run drop-high"), (None, 2))
+        self.assertIn("routed network", self.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

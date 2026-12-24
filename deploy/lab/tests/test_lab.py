@@ -482,6 +482,19 @@ class WholeRun(unittest.TestCase):
                 self.assertEqual(start(repo, host, "--source", no_checkout)[0], 2)
             self.assertEqual(host.calls, [])
 
+    def test_text_from_the_device_cannot_steer_the_terminal(self):
+        sent = "\x1b[2J\x1b]0;x\x07\r\nrun 1: passed\x9b" + "z" * 5000
+        with checkout() as repo:
+            host = FakeHost(answer=lambda run_id: result(run_id, commit=repo.head, error=sent,
+                                                         workload={"sizes": [16], "per_size": 1, "seed": 1,
+                                                                   "limit": 99}))
+            status, said = start(repo, host)
+            self.assertEqual((status, [r["error"] for r in records(repo)]), (1, [sent] * 2), "the history keeps what was said")
+        for line in said:
+            self.assertEqual([c for c in line if not 32 <= ord(c) < 127], [])
+            self.assertIn("error ?[2J?]0;x???run 1: passed?zz", line)
+            self.assertLess(len(line), 2500)
+
     def test_a_run_that_did_not_pass_exits_1(self):
         with checkout() as repo:
             status, _ = start(repo, FakeHost(fail="device"))
