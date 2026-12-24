@@ -239,7 +239,7 @@ int main(int argc, char **argv)
             break;
     }
     for (unsigned i = 0; i < n_pids; i++)
-        kill(pids[i], SIGTERM);
+        kill(pids[i], SIGKILL); /* one that is still starting could miss SIGTERM */
     while (waitpid(-1, 0, 0) > 0)
         ;
     return stopping ? 0 : 1;

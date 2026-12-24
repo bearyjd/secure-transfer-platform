@@ -7,6 +7,8 @@
  *   <dir>/<flow-name>/sent/                 moved here once fully written to the ring,
  *                                           unless another file has taken its name
  *   <dir>/<flow-name>/rejected/             moved here if it cannot be sent
+ * The flow's directory, sent/ and rejected/ must be directories, not links, and
+ * no flow's sent/ or rejected/ may be the directory of a flow.
  * "sent" means submitted to the one-way path. It never means delivered.
  *
  * Flows take turns cell by cell, so a backlog in one does not hold up another.
@@ -43,6 +45,9 @@ struct source {
     uint64_t next_ns, interval_ns; /* when the next cell is due; pace of the flow */
 };
 
+static struct source sources[CLAPET_MAX_FLOWS];
+static uint32_t n_sources;
+
 static uint64_t now_ns(void)
 {
     struct timespec ts;
@@ -56,19 +61,45 @@ static void sleep_until(uint64_t ns)
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, 0);
 }
 
-static void move_to(int dfd, const char *name, const char *sub)
+static int same_file(const struct stat *a, const struct stat *b)
 {
-    char dst[512];
-    struct stat a, b;
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
 
-    snprintf(dst, sizeof dst, "%s/%s", sub, name);
-    /* If both names are links to one file, rename does nothing and succeeds. The
-     * file is there already, so only its name in the spool goes. */
-    if ((fstatat(dfd, name, &a, AT_SYMLINK_NOFOLLOW) == 0 &&
-         fstatat(dfd, dst, &b, AT_SYMLINK_NOFOLLOW) == 0 &&
-         a.st_dev == b.st_dev && a.st_ino == b.st_ino) ||
-        renameat(dfd, name, dfd, dst) < 0)
-        unlinkat(dfd, name, 0);
+/* Opens sent/ or rejected/ of the flow. Neither a link there nor the directory
+ * of a flow will do: that flow would send the file as its own. */
+static int open_sub(const struct source *s, const char *sub)
+{
+    struct stat a, b;
+    int fd = openat(s->dfd, sub, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int ok = fd >= 0 && fstat(fd, &a) == 0;
+
+    for (uint32_t i = 0; ok && i < n_sources; i++)
+        ok = fstat(sources[i].dfd, &b) == 0 && !same_file(&a, &b);
+    if (!ok && fd >= 0)
+        close(fd);
+    return ok ? fd : -1;
+}
+
+/* Moves a file from the flow's directory to sub, or removes it if that fails. */
+static void move_to(const struct source *s, const char *name, const char *sub,
+                    struct clapet_ring *log)
+{
+    struct stat a, b;
+    int moved = 0, to = open_sub(s, sub);
+
+    if (to >= 0) {
+        /* If both names are links to one file, rename does nothing and succeeds.
+         * The file is there already, so only its name in the spool goes. */
+        if (fstatat(s->dfd, name, &a, AT_SYMLINK_NOFOLLOW) == 0 &&
+            fstatat(to, name, &b, AT_SYMLINK_NOFOLLOW) == 0 && same_file(&a, &b))
+            moved = unlinkat(s->dfd, name, 0) == 0;
+        else
+            moved = renameat(s->dfd, name, to, name) == 0;
+        close(to);
+    }
+    if (!moved && unlinkat(s->dfd, name, 0) == 0)
+        sim_log(log, "not_kept flow=%s name=%.80s dir=%s", s->flow->name, name, sub);
 }
 
 /* Makes this the file the flow sends. If it cannot be sent, s->data stays a
@@ -81,7 +112,7 @@ static void open_file(struct source *s, const char *name, struct clapet_ring *lo
 
     if (sim_uuid_parse(name, s->id) < 0) {
         sim_log(log, "rejected flow=%s name=%.80s reason=bad_name", f->name, name);
-        move_to(dfd, name, "rejected");
+        move_to(s, name, "rejected", log);
         return;
     }
     int fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -91,7 +122,7 @@ static void open_file(struct source *s, const char *name, struct clapet_ring *lo
         (uint64_t)st.st_size > f->max_size) {
         close(fd);
         sim_log(log, "rejected flow=%s id=%.36s reason=size", f->name, name);
-        move_to(dfd, name, "rejected");
+        move_to(s, name, "rejected", log);
         return;
     }
     uint64_t total = (uint64_t)st.st_size;
@@ -140,7 +171,7 @@ static void close_file(struct source *s, struct clapet_ring *log)
      * sent, so it stays for the next scan. */
     if (fstatat(s->dfd, s->name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
         if (st.st_dev == s->dev && st.st_ino == s->ino)
-            move_to(s->dfd, s->name, "sent");
+            move_to(s, s->name, "sent", log);
         else
             sim_log(log, "replaced flow=%s id=%.36s", s->flow->name, s->name);
     }
@@ -175,7 +206,7 @@ static int next_file(struct source *s, struct clapet_ring *log)
             continue;
         if (!S_ISREG(st.st_mode) || n != 40 || strcmp(e->d_name + 36, ".pkg")) {
             sim_log(log, "rejected flow=%s name=%.80s reason=bad_name", s->flow->name, e->d_name);
-            move_to(s->dfd, e->d_name, "rejected");
+            move_to(s, e->d_name, "rejected", log);
             return 1;
         }
         open_file(s, e->d_name, log);
@@ -186,12 +217,17 @@ static int next_file(struct source *s, struct clapet_ring *log)
     return 0;
 }
 
+/* To stderr: the audit log may be stopped before it has read a record. */
+static int not_started(const char *flow)
+{
+    fprintf(stderr, "clapet-sim: not started: no directory for flow %s, or it is a link\n", flow);
+    return 1;
+}
+
 int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
                  struct clapet_ring *log)
 {
     const struct clapet_policy *p = &clapet_policy;
-    static struct source sources[CLAPET_MAX_FLOWS];
-    uint32_t n = 0;
     uint64_t link_ns = 0, link_interval_ns = UINT64_MAX; /* the ring's next turn; its pace */
     char path[4096];
 
@@ -202,14 +238,15 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
         for (int s = 0; s < 3; s++) {
             snprintf(path, sizeof path, "%s/%s%s", dir, p->flows[i].name, subs[s]);
             if (sim_mkdir_p(path) < 0)
-                return 1;
+                return not_started(p->flows[i].name);
         }
         snprintf(path, sizeof path, "%s/%s", dir, p->flows[i].name);
-        struct source *s = &sources[n++];
+        struct source *s = &sources[n_sources];
         s->flow = &p->flows[i];
-        s->dfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        s->dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (s->dfd < 0)
-            return 1;
+            return not_started(s->flow->name);
+        n_sources++;
         /* Stay under the guard's rate limit; the guard enforces it regardless.
          * All flows together stay at the pace of the fastest, so the ring laps
          * no sooner than with one flow sending. */
@@ -222,7 +259,7 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
         struct source *turn = 0;
         int scanned = 0, found = 0;
 
-        for (uint32_t i = 0; i < n; i++) {
+        for (uint32_t i = 0; i < n_sources; i++) {
             struct source *s = &sources[i];
             if (s->data || now_ns() < s->rescan_ns)
                 continue;
@@ -237,7 +274,7 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
         if (scanned && link_ns < now_ns())
             link_ns = now_ns();
 
-        for (uint32_t i = 0; i < n; i++)
+        for (uint32_t i = 0; i < n_sources; i++)
             if (sources[i].data && (!turn || sources[i].next_ns < turn->next_ns))
                 turn = &sources[i];
         if (!turn) {

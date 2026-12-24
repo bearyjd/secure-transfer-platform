@@ -42,6 +42,12 @@ Rules for the submitter:
    or too large. The reason is in the audit log.
 6. The submitter may delete files from `sent/` and `rejected/` at will.
    clapet itself replaces a file there when it moves another of the same name in.
+   Do not remove or replace the two directories themselves, and do not make them or
+   the flow directory links. clapet does not start if a flow directory is a link. A
+   file that it cannot move to `sent/` or `rejected/`, because a link or a flow
+   directory is in its place or nothing is, is removed from the flow directory, and
+   the log shows `not_kept`. clapet makes the two directories only when it starts.
+   They must be on the same mount as the flow directory.
 7. Do not rename a second file to a `<transfer-id>.pkg` that is still in the flow
    directory. If one arrives while clapet sends the first, clapet logs
    `replaced`, leaves the second in place and sends it in a later turn. One that replaces
@@ -92,7 +98,7 @@ directory:
 ```
 
 Components are `ingress:<name>`, `guard`, `egress:<name>`. Records include
-`submitted`, `replaced`, `rejected`, `delivered`, `incomplete`, `conflict`, `corrupt`,
+`submitted`, `replaced`, `rejected`, `not_kept`, `delivered`, `incomplete`, `conflict`, `corrupt`,
 `write_failed`, `confined`, per-flow guard counters, and `lost=` if any ring was overrun.
 
 `write_failed` means that the egress could not make, write or read back its

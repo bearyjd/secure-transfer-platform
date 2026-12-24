@@ -202,6 +202,25 @@ def main():
                 print("---- audit log ----")
                 print(sim.log_path.read_text(errors="replace")[-4000:])
 
+    print("a flow directory that is a link")
+    ended = []
+    for _ in range(8):  # the components start in a different order each time
+        with tempfile.TemporaryDirectory(prefix="clapet-e2e-") as tmp:
+            root = pathlib.Path(tmp)
+            (root / "source/route-high").mkdir(parents=True)
+            os.symlink("route-high", root / "source/route-low")
+            with open(root / "log", "w+b") as log:
+                proc = subprocess.Popen([BIN, "--in", f"source={root}/source", "--out", f"high={root}/high",
+                                         "--out", f"low={root}/low"], stdout=log, stderr=log, start_new_session=True)
+                try:
+                    code = proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    code = "still running"
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+            ended.append((code, b"not started: no directory for flow route-low" in (root / "log").read_bytes()))
+    check(ended == [(1, True)] * 8, f"does not start, ends and says why: {ended}")
+
     print(f"e2e: {'FAILED ' + str(len(failures)) if failures else 'ok'}")
     return 1 if failures else 0
 
