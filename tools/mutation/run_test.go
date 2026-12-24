@@ -370,7 +370,8 @@ func TestRunnerAddsWhatTheGoCommandSaysOnStandardError(t *testing.T) {
 
 func TestManyKeepsTheOrderAndTheNumberOfJobs(t *testing.T) {
 	var now, most atomic.Int32
-	// The first two calls wait for each other, so two do run at one time.
+	// Each of the first two calls waits for the other, and both are counted
+	// before they do, so two are seen to run at one time.
 	both := make(chan struct{})
 	got, err := runner{jobs: 2}.many(context.Background(), 20, func(_ context.Context, i int) (ran, error) {
 		n := now.Add(1)
@@ -383,9 +384,9 @@ func TestManyKeepsTheOrderAndTheNumberOfJobs(t *testing.T) {
 		}
 		switch i {
 		case 0:
-			<-both
+			both <- struct{}{}
 		case 1:
-			close(both)
+			<-both
 		}
 		return ran{printed: strconv.Itoa(i)}, nil
 	})
