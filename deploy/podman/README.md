@@ -6,7 +6,8 @@ with synthetic keys and synthetic data only. Choices made here that nobody has
 decided yet are in [docs/requests/T-120.md](../../docs/requests/T-120.md).
 
 Needs Linux, rootless podman 5, Python 3.11 or newer, and `make` for the Go
-modules. The only image pulled is the toolchain's base, pinned by digest.
+modules. The kernel must be 5.19 or later with Landlock switched on: without it
+`clapet-sim` does not start and its image does not build. The only image pulled is the toolchain's base, pinned by digest.
 A host of a [topology](#roles-on-more-than-one-host) that runs a gateway,
 promotion or CONTROL's sync may also need `nft` (the `nftables` package).
 

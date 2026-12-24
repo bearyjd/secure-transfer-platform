@@ -659,6 +659,18 @@ def side_internal(placement, side):
     return placement is None or side not in routed_sides(placement.host)
 
 
+def check_drop_isolation(placement):
+    """Refuses a host on which a drop would be on a routed network: it would
+    have a way out, and a way from HIGH to LOW where it is HIGH-DROP. The loader
+    lets one host hold every role and give `drops` (docs/MULTIHOST.md section
+    2); this appliance does not make that one (PROVISIONAL)."""
+    for side in routed_sides(placement.host):
+        role = f"{side.upper()}-DROP"
+        if role in placement.host.roles:
+            raise Refused(f"the host {placement.host.name!r} holds {role} and a client of it: the drop would be "
+                          "on a routed network. Leave `drops` out, or give each drop a host of its own")
+
+
 def read_file(path):
     """A certificate, key, record or topology file: regular and small."""
     try:
@@ -811,6 +823,8 @@ def network_exists(name):
 
 def create_networks(appliance):
     """Makes a network that is missing, and refuses one that is not as recorded."""
+    if appliance.placement is not None:
+        check_drop_isolation(appliance.placement)
     for side, network in appliance.networks.items():
         internal = side_internal(appliance.placement, side)
         if not network_exists(network.name):
@@ -988,6 +1002,8 @@ def provision(root, topology_path, bundles, limit=DEFAULT_LIMIT):
     topology = load_topology(topology_path)
     if not topology.drops:
         raise Refused("the topology gives no drops: init alone makes that appliance")
+    for host in topology.hosts:
+        check_drop_isolation(Placement(topology, host))
     images = parse_images(read_json(root / "images.json"))
     wanted = []  # (file to write, its file of the provisioning directory)
     for host in topology.hosts:
@@ -1054,6 +1070,7 @@ def join(root, topology_path, host_name, bundle):
     placement = place(topology, host_name)
     if not topology.drops:
         raise Refused("the topology gives no drops: init takes no bundle")
+    check_drop_isolation(placement)
     data = read_file(topology_path)
     carried = read_file(bundle / "topology.json")
     if hashlib.sha256(data).hexdigest() != topology.sha256 or carried != data:
@@ -1218,6 +1235,8 @@ def main(argv=None):
         elif args.command in ("run", "control", "source", "export", "open"):
             appliance = load(args.root)
             if args.command == "run":
+                if appliance.placement is not None:
+                    check_drop_isolation(appliance.placement)
                 allow(appliance, ROLE_OF[args.service])
                 spec, name = service(appliance, args.service), args.service
             elif args.command == "export":
