@@ -41,6 +41,7 @@ Rules for the submitter:
 5. A file in `rejected/` was not sent: bad name, not a regular file, empty,
    or too large. The reason is in the audit log.
 6. The submitter may delete files from `sent/` and `rejected/` at will.
+   clapet itself replaces a file there when it moves another of the same name in.
 7. Do not rename a second file to a `<transfer-id>.pkg` that is still in the flow
    directory. If one arrives while clapet sends the first, clapet logs
    `replaced`, leaves the second in place and sends it in a later turn. One that replaces

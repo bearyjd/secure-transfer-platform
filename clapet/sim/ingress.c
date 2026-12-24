@@ -59,8 +59,15 @@ static void sleep_until(uint64_t ns)
 static void move_to(int dfd, const char *name, const char *sub)
 {
     char dst[512];
+    struct stat a, b;
+
     snprintf(dst, sizeof dst, "%s/%s", sub, name);
-    if (renameat(dfd, name, dfd, dst) < 0)
+    /* If both names are links to one file, rename does nothing and succeeds. The
+     * file is there already, so only its name in the spool goes. */
+    if ((fstatat(dfd, name, &a, AT_SYMLINK_NOFOLLOW) == 0 &&
+         fstatat(dfd, dst, &b, AT_SYMLINK_NOFOLLOW) == 0 &&
+         a.st_dev == b.st_dev && a.st_ino == b.st_ino) ||
+        renameat(dfd, name, dfd, dst) < 0)
         unlinkat(dfd, name, 0);
 }
 

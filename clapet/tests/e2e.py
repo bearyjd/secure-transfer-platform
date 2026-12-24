@@ -144,6 +144,19 @@ def main():
             check(wait_for(lambda: (root / "source/route-high/sent" / f"{tr}.pkg").exists()
                            and not (root / "source/route-high" / f"{tr}.pkg").exists()), "second file moved to sent/")
 
+            print("a file that is already in sent/ or rejected/ is linked back into the spool")
+            spool = root / "source/route-high"
+            th = sim.submit("route-high", b"linked")
+            check(wait_for(lambda: (spool / "sent" / f"{th}.pkg").exists()), "file moved to sent/")
+            os.link(spool / "sent" / f"{th}.pkg", spool / f"{th}.pkg")
+            check(wait_for(lambda: not (spool / f"{th}.pkg").exists()), "link to a sent file leaves the spool")
+            check((spool / "sent" / f"{th}.pkg").read_bytes() == b"linked", "the file is still in sent/")
+            check(wait_for(lambda: sim.log_path.read_text(errors="replace").count(
+                f"submitted flow=route-high id={th}") == 2), "it was sent once more")
+            os.link(rej / "not-a-uuid.pkg", spool / "not-a-uuid.pkg")
+            check(wait_for(lambda: not (spool / "not-a-uuid.pkg").exists()), "link to a rejected file leaves the spool")
+            check((rej / "not-a-uuid.pkg").read_bytes() == b"data", "the file is still in rejected/")
+
             print("two flows at once")
             low_sent = root / "source/route-low/sent"
             backlog = [sim.submit("route-low", os.urandom(6_000_000)) for _ in range(3)]
