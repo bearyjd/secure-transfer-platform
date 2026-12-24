@@ -9,6 +9,9 @@
  *   <dir>/<flow-name>/rejected/             moved here if it cannot be sent
  * The flow's directory, sent/ and rejected/ must be directories, not links, and
  * no flow's sent/ or rejected/ may be the directory of a flow.
+ * A file that can be neither moved nor removed stops its flow until it can be, or
+ * until it is gone. It is not sent again meanwhile. A file that cannot be read
+ * stays where it is.
  * "sent" means submitted to the one-way path. It never means delivered.
  *
  * Flows take turns cell by cell, so a backlog in one does not hold up another.
@@ -42,6 +45,16 @@ struct source {
     uint8_t id[16], digest[32];
     uint64_t total;
     uint32_t count, pass, index;
+    int pin;              /* open file while data or stuck is set: keeps its inode number */
+    const char *stuck;    /* "sent" or "rejected": where stuck_name could not be moved */
+    char stuck_name[256];
+    struct {
+        uint32_t files;
+        uint64_t sum; /* over the names, to notice a change */
+        char name[81];
+        int err;
+    } unread;         /* files that this scan could not read */
+    uint64_t unread_logged; /* unread.sum of the last record */
     uint64_t next_ns, interval_ns; /* when the next cell is due; pace of the flow */
 };
 
@@ -81,8 +94,24 @@ static int open_sub(const struct source *s, const char *sub)
     return ok ? fd : -1;
 }
 
-/* Moves a file from the flow's directory to sub, or removes it if that fails. */
-static void move_to(const struct source *s, const char *name, const char *sub,
+static void set_stuck(struct source *s, const char *name, const char *sub, int err,
+                      struct clapet_ring *log)
+{
+    if (s->stuck)
+        return; /* logged already */
+    if (!s->data) {
+        s->pin = openat(s->dfd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+        if (s->pin < 0)
+            return; /* gone */
+    }
+    s->stuck = sub;
+    snprintf(s->stuck_name, sizeof s->stuck_name, "%s", name);
+    sim_log(log, "stuck flow=%s name=%.80s dir=%s errno=%d", s->flow->name, name, sub, err);
+}
+
+/* Moves a file from the flow's directory to sub, or removes it if that fails. If
+ * that fails too, the flow is stuck. */
+static void move_to(struct source *s, const char *name, const char *sub,
                     struct clapet_ring *log)
 {
     struct stat a, b;
@@ -98,8 +127,63 @@ static void move_to(const struct source *s, const char *name, const char *sub,
             moved = renameat(s->dfd, name, to, name) == 0;
         close(to);
     }
-    if (!moved && unlinkat(s->dfd, name, 0) == 0)
+    if (moved)
+        return;
+    if (unlinkat(s->dfd, name, 0) == 0)
         sim_log(log, "not_kept flow=%s name=%.80s dir=%s", s->flow->name, name, sub);
+    else if (errno != ENOENT)
+        set_stuck(s, name, sub, errno, log);
+}
+
+/* Tries again to move the file the flow is stuck on. Returns 1 if the flow can go
+ * on: the file is moved or gone, or another one has taken its name. */
+static int unstick(struct source *s, struct clapet_ring *log)
+{
+    struct stat a, b;
+
+    for (int tried = 0; tried < 2; tried++) {
+        if (fstat(s->pin, &a) < 0)
+            return 0;
+        if (fstatat(s->dfd, s->stuck_name, &b, AT_SYMLINK_NOFOLLOW) < 0) {
+            if (errno != ENOENT)
+                return 0;
+            break;
+        }
+        if (!same_file(&a, &b))
+            break;
+        if (tried)
+            return 0;
+        move_to(s, s->stuck_name, s->stuck, log);
+    }
+    sim_log(log, "unstuck flow=%s name=%.80s", s->flow->name, s->stuck_name);
+    close(s->pin);
+    s->stuck = 0;
+    return 1;
+}
+
+static void add_unread(struct source *s, const char *name, int err)
+{
+    uint64_t h = 14695981039346656037u; /* FNV-1a */
+
+    if (err == ENOENT)
+        return; /* taken back by the submitter */
+    for (const char *c = name; *c; c++)
+        h = (h ^ (uint8_t)*c) * 1099511628211u;
+    s->unread.files++;
+    s->unread.sum += h;
+    s->unread.err = err;
+    snprintf(s->unread.name, sizeof s->unread.name, "%.80s", name);
+}
+
+/* At the end of a scan. One record for all files, and only if they have changed,
+ * so that they cannot fill the log. */
+static void log_unread(struct source *s, struct clapet_ring *log)
+{
+    if (s->unread.files && s->unread.sum != s->unread_logged)
+        sim_log(log, "unreadable flow=%s files=%u name=%s errno=%d", s->flow->name,
+                s->unread.files, s->unread.name, s->unread.err);
+    s->unread_logged = s->unread.files ? s->unread.sum : 0;
+    memset(&s->unread, 0, sizeof s->unread);
 }
 
 /* Makes this the file the flow sends. If it cannot be sent, s->data stays a
@@ -116,8 +200,10 @@ static void open_file(struct source *s, const char *name, struct clapet_ring *lo
         return;
     }
     int fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0)
+    if (fd < 0) {
+        add_unread(s, name, errno);
         return;
+    }
     if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
         (uint64_t)st.st_size > f->max_size) {
         close(fd);
@@ -127,9 +213,11 @@ static void open_file(struct source *s, const char *name, struct clapet_ring *lo
     }
     uint64_t total = (uint64_t)st.st_size;
     const uint8_t *data = mmap(0, total, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (data == MAP_FAILED)
+    if (data == MAP_FAILED) {
+        add_unread(s, name, errno);
+        close(fd);
         return;
+    }
 
     struct clapet_sha256 sha;
     clapet_sha256_init(&sha);
@@ -140,6 +228,7 @@ static void open_file(struct source *s, const char *name, struct clapet_ring *lo
     s->dev = st.st_dev;
     s->ino = st.st_ino;
     s->data = data;
+    s->pin = fd;
     s->total = total;
     s->count = (uint32_t)clapet_chunk_count(total);
     s->pass = s->index = 0;
@@ -174,9 +263,13 @@ static void close_file(struct source *s, struct clapet_ring *log)
             move_to(s, s->name, "sent", log);
         else
             sim_log(log, "replaced flow=%s id=%.36s", s->flow->name, s->name);
+    } else if (errno != ENOENT) {
+        set_stuck(s, s->name, "sent", errno, log);
     }
-    /* Only now: the mapping keeps the inode number from being used again. */
+    /* Only now: the open file keeps the inode number from being used again. */
     munmap((void *)s->data, s->total);
+    if (!s->stuck)
+        close(s->pin);
     s->data = 0;
 }
 
@@ -202,7 +295,12 @@ static int next_file(struct source *s, struct clapet_ring *log)
 
         if (e->d_name[0] == '.' || (n > 4 && !strcmp(e->d_name + n - 4, ".tmp")))
             continue; /* a writer's temporary file */
-        if (fstatat(s->dfd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0 || S_ISDIR(st.st_mode))
+        if (fstatat(s->dfd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+            if (strcmp(e->d_name, "sent") && strcmp(e->d_name, "rejected"))
+                add_unread(s, e->d_name, errno);
+            continue;
+        }
+        if (S_ISDIR(st.st_mode))
             continue;
         if (!S_ISREG(st.st_mode) || n != 40 || strcmp(e->d_name + 36, ".pkg")) {
             sim_log(log, "rejected flow=%s name=%.80s reason=bad_name", s->flow->name, e->d_name);
@@ -214,7 +312,14 @@ static int next_file(struct source *s, struct clapet_ring *log)
     }
     closedir(s->dir);
     s->dir = 0;
+    log_unread(s, log);
     return 0;
+}
+
+/* As next_file, but nothing is looked for while the flow is stuck. */
+static int look(struct source *s, struct clapet_ring *log)
+{
+    return (!s->stuck || unstick(s, log)) && next_file(s, log);
 }
 
 /* To stderr: the audit log may be stopped before it has read a record. */
@@ -264,7 +369,7 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
             if (s->data || now_ns() < s->rescan_ns)
                 continue;
             scanned = 1;
-            if (next_file(s, log))
+            if (look(s, log))
                 found = 1;
             else
                 s->rescan_ns = now_ns() + RESCAN_NS;

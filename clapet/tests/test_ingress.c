@@ -6,6 +6,7 @@
  */
 #include "sim.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -19,21 +20,67 @@ static int failures;
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
 
 static char last_log[512];
+static int records;
 
 static void test_log(struct clapet_ring *log, const char *fmt, ...)
 {
     va_list ap;
 
     (void)log;
+    records++;
     va_start(ap, fmt);
     vsnprintf(last_log, sizeof last_log, fmt, ap);
     va_end(ap);
 }
 
+/* The faults of a directory or file without permission, for any user, root too. */
+static int no_write, no_read, no_search;
+
+static int test_unlinkat(int dfd, const char *name, int flags)
+{
+    if (no_write) {
+        errno = EACCES;
+        return -1;
+    }
+    return unlinkat(dfd, name, flags);
+}
+
+static int test_renameat(int from, const char *a, int to, const char *b)
+{
+    if (no_write) {
+        errno = EACCES;
+        return -1;
+    }
+    return renameat(from, a, to, b);
+}
+
+static int test_openat(int dfd, const char *name, int flags)
+{
+    if (no_read && !(flags & O_PATH)) {
+        errno = EACCES;
+        return -1;
+    }
+    return openat(dfd, name, flags);
+}
+
+static int test_fstatat(int dfd, const char *name, struct stat *st, int flags)
+{
+    if (no_search) {
+        errno = EACCES;
+        return -1;
+    }
+    return fstatat(dfd, name, st, flags);
+}
+
 #define sim_log test_log
+#define fstatat test_fstatat
+#define unlinkat test_unlinkat
+#define renameat test_renameat
+#define openat test_openat
 #include "../sim/ingress.c"
 
 #define NAME "00000000-0000-4000-8000-000000000001.pkg"
+#define OTHER "00000000-0000-4000-8000-000000000002.pkg"
 
 static int write_file(const char *path, const char *text)
 {
@@ -143,6 +190,121 @@ static void test_move(const char *sub)
     close_flows();
 }
 
+static int open_files(void)
+{
+    int n = 0;
+    for (int fd = 0; fd < 256; fd++)
+        n += fcntl(fd, F_GETFD) >= 0;
+    return n;
+}
+
+/* A scan up to its end; returns how many files were found ready to send. */
+static int scan(struct source *s)
+{
+    int ready = 0;
+
+    while (next_file(s, 0))
+        if (s->data) {
+            ready++;
+            close_file(s, 0);
+        }
+    return ready;
+}
+
+static void test_stuck(void)
+{
+    static const struct clapet_flow flow = { .name = "high", .max_size = 100, .repeat = 1 };
+    struct source *s = &sources[0];
+    int files = open_files();
+
+    open_flows();
+    s->flow = &flow;
+    CHECK(mkdir("high/sent", 0700) == 0 && mkdir("high/rejected", 0700) == 0);
+
+    /* A file that has been sent stays, is logged once, and is moved later. */
+    CHECK(write_file("high/" NAME, "first") == 0);
+    no_write = 1;
+    CHECK(scan(s) == 1 && s->stuck);
+    CHECK(!strcmp(last_log, "stuck flow=high name=" NAME " dir=sent errno=13"));
+    records = 0;
+    CHECK(!unstick(s, 0) && !unstick(s, 0) && records == 0 && holds("high/" NAME, "first"));
+    /* Nothing else of the flow is sent meanwhile. */
+    CHECK(write_file("high/" OTHER, "other") == 0);
+    CHECK(!look(s, 0) && !look(s, 0) && !s->data && records == 0);
+    CHECK(unlink("high/" OTHER) == 0);
+    no_write = 0;
+    CHECK(unstick(s, 0) && !s->stuck && holds("high/sent/" NAME, "first") && absent("high/" NAME));
+    CHECK(!strcmp(last_log, "unstuck flow=high name=" NAME) && scan(s) == 0);
+
+    /* Another file under the same name has not been sent: it is not moved. */
+    CHECK(write_file("high/" NAME, "second") == 0);
+    no_write = 1;
+    CHECK(scan(s) == 1 && s->stuck);
+    CHECK(write_file("high/new.tmp", "third") == 0 && rename("high/new.tmp", "high/" NAME) == 0);
+    CHECK(unstick(s, 0) && !s->stuck && holds("high/" NAME, "third"));
+    no_write = 0;
+    CHECK(scan(s) == 1 && holds("high/sent/" NAME, "third"));
+
+    /* The submitter takes the file back. */
+    CHECK(write_file("high/" NAME, "fourth") == 0);
+    no_write = 1;
+    CHECK(scan(s) == 1 && s->stuck && unlink("high/" NAME) == 0 && unstick(s, 0) && !s->stuck);
+
+    /* The directory cannot be searched when the file has been sent. */
+    no_write = 0;
+    CHECK(write_file("high/" NAME, "fifth") == 0 && next_file(s, 0) == 1 && s->data);
+    no_search = 1;
+    close_file(s, 0);
+    CHECK(s->stuck && !look(s, 0));
+    no_search = 0;
+    CHECK(unstick(s, 0) && holds("high/sent/" NAME, "fifth") && scan(s) == 0);
+    no_write = 1;
+
+    /* A file that is refused, here a link that leads nowhere. */
+    CHECK(symlink("nowhere", "high/bad") == 0);
+    CHECK(next_file(s, 0) == 1 && s->stuck);
+    CHECK(!strcmp(last_log, "stuck flow=high name=bad dir=rejected errno=13"));
+    records = 0;
+    CHECK(!unstick(s, 0) && records == 0);
+    no_write = 0;
+    CHECK(unstick(s, 0) && absent("high/bad") && !absent("high/rejected/bad"));
+    if (s->dir)
+        closedir(s->dir);
+    close_flows();
+    CHECK(open_files() == files);
+}
+
+static void test_unreadable(void)
+{
+    static const struct clapet_flow flow = { .name = "high", .max_size = 100, .repeat = 1 };
+    struct source *s = &sources[0];
+
+    open_flows();
+    s->flow = &flow;
+    CHECK(mkdir("high/sent", 0700) == 0 && write_file("high/" NAME, "first") == 0);
+    records = 0;
+    no_read = 1;
+    CHECK(scan(s) == 0 && scan(s) == 0 && records == 1 && holds("high/" NAME, "first"));
+    CHECK(!strcmp(last_log, "unreadable flow=high files=1 name=" NAME " errno=13"));
+    /* One more, and one less. */
+    CHECK(link("high/" NAME, "high/" OTHER) == 0);
+    CHECK(scan(s) == 0 && scan(s) == 0 && records == 2 && strstr(last_log, " files=2 "));
+    CHECK(unlink("high/" OTHER) == 0);
+    CHECK(scan(s) == 0 && scan(s) == 0 && records == 3 && strstr(last_log, " files=1 "));
+    no_read = 0;
+    CHECK(scan(s) == 1 && holds("high/sent/" NAME, "first"));
+    /* A file that is gone before it is opened is not one of them. */
+    add_unread(s, NAME, ENOENT);
+    CHECK(s->unread.files == 0);
+    /* The same fault later is a new one. */
+    CHECK(rename("high/sent/" NAME, "high/" NAME) == 0);
+    records = 0;
+    no_read = 1;
+    CHECK(scan(s) == 0 && scan(s) == 0 && records == 1);
+    no_read = 0;
+    close_flows();
+}
+
 /* role_ingress does not return once it has started, so only refusals are tried. */
 static void test_start(void)
 {
@@ -176,6 +338,8 @@ int main(void)
     }
     test_move("sent");
     test_move("rejected");
+    test_stuck();
+    test_unreadable();
     test_start();
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     CHECK(chdir("/") == 0 && system(cmd) == 0);
