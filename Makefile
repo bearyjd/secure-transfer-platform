@@ -352,6 +352,12 @@ vulndb-fresh:
 PLAYBOOK_TESTS := .paseo/plugins/playbooks/tests
 
 # `go list` failing fails the gate. An empty module is reported, not hidden.
+# The Python test files run last, all at one time. They share the read-only
+# checkout and the container's /tmp, where each makes directories of its own.
+# Each file is named before it is waited for, so a hang shows where. Each exit
+# status is collected by process id (128 + N: killed by signal N), all files
+# run even when one fails, and the last line names those that failed. The logs'
+# directory goes with the container.
 verify: in-image vulndb-fresh
 	$(MAKE) -C clapet test BUILD=/tmp/clapet-build
 	python3 -I tools/plan.py check
@@ -375,18 +381,23 @@ verify: in-image vulndb-fresh
 		echo "verify: Test_AT_NN functions in tests/acceptance are not run here; verify-acceptance runs the required ids"; \
 		go test -race -count=1 -skip '$(ACCEPTANCE_TESTS)' $$acc; \
 	fi
-	python3 -I tools/test_plan.py
-	python3 -I tools/test_roadmap.py
-	python3 -I tools/test_bundle_scope.py
-	python3 -I tools/test_refdecode.py
-	python3 -I tools/test_unit_input.py
-	python3 -I tools/test_quality_input.py
-	python3 -I tools/test_mutation_make.py
-	@for t in $(PLAYBOOK_TESTS)/test_*.py; do \
-		if [ ! -f "$$t" ]; then echo "verify: no Python tests in $(PLAYBOOK_TESTS)"; exit 1; fi; \
-		echo "python3 -I $$t"; \
-		python3 -I "$$t" || exit 1; \
-	done
+	@echo "== Python tests, side by side"; \
+	set -- tools/test_plan.py tools/test_roadmap.py tools/test_bundle_scope.py tools/test_refdecode.py \
+		tools/test_unit_input.py tools/test_quality_input.py tools/test_mutation_make.py \
+		$(PLAYBOOK_TESTS)/test_*.py; \
+	for t; do if [ ! -f "$$t" ]; then echo "verify: no Python test file $$t"; exit 1; fi; done; \
+	logs=$$(mktemp -d) || exit 1; \
+	pids=; n=0; \
+	for t; do n=$$((n + 1)); python3 -I "$$t" >"$$logs/$$n" 2>&1 & pids="$$pids $$!"; done; \
+	n=0; failed=; \
+	for pid in $$pids; do \
+		n=$$((n + 1)); status=0; echo "python3 -I $$1"; wait "$$pid" || status=$$?; \
+		cat "$$logs/$$n" || failed="$$failed $$1(output lost)"; \
+		if [ "$$status" -ne 0 ]; then failed="$$failed $$1(exit $$status)"; echo "verify: FAIL: $$1 exited $$status"; fi; \
+		shift; \
+	done; \
+	if [ "$$#" -ne 0 ]; then echo "verify: FAIL: no result for $$*"; exit 1; fi; \
+	if [ -n "$$failed" ]; then echo "verify: FAIL: Python tests:$$failed"; exit 1; fi
 
 # Run the named acceptance tests (space-separated ids such as "AT-01 AT-02").
 # Test functions are named Test_AT_NN. Every named id must run and pass: the
