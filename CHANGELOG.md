@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #PR279). Which point
+date with `origin/main` through #183). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -106,7 +106,7 @@ containers on one host, and have run on temporary servers with synthetic data
   equal copies; the limits are unchanged, and readers of a program's own state
   that refuse links stay apart. The receiver and the opener
   now refuse a file argument that is not a regular file, a pipe among them, and
-  code that only tests used is gone. T-279, #PR279.
+  code that only tests used is gone. T-279, #183.
 
 ### Retrieval: export a package and open it, offline
 
@@ -170,7 +170,7 @@ valid signed receipt.
 - Gateway `run-once`, receiver `serve`, promotion, CONTROL's `sync` and the
   demonstration tool's `receipts` refuse a `GODEBUG` setting whose name starts
   with `tls` or `x509`; `docs/requests/T-011.md` says what that does not see.
-  T-279, #PR279.
+  T-279, #183.
 - **No person has reviewed this code.** The T-011 review in
   `docs/reviews/` is an agent review and says it is not one.
 
