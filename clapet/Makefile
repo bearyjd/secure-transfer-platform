@@ -25,7 +25,7 @@ $(GEN): $(POLICY) tools/policyc.py
 	$(PYTHON) tools/policyc.py $(POLICY) $@
 
 $(BUILD)/clapet-sim: $(CORE_SRC) $(SIM_SRC) $(GEN) sim/sim.h $(wildcard core/include/clapet/*.h)
-	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ $(CORE_SRC) $(SIM_SRC) $(GEN)
+	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ $(CORE_SRC) $(SIM_SRC) $(GEN) -lpthread
 
 $(BUILD)/test_core: tests/test_core.c $(CORE_SRC) $(GEN) $(wildcard core/include/clapet/*.h)
 	$(CC) $(CFLAGS) -Icore/include -o $@ tests/test_core.c $(CORE_SRC) $(GEN) -lpthread
@@ -34,12 +34,20 @@ $(BUILD)/test_readonly: tests/test_readonly.c sim/util.c $(CORE_SRC) $(GEN)
 	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ tests/test_readonly.c sim/util.c $(CORE_SRC) $(GEN)
 
 $(BUILD)/test_egress: tests/test_egress.c sim/egress.c sim/util.c sim/sim.h $(CORE_SRC) $(GEN) $(wildcard core/include/clapet/*.h)
-	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ tests/test_egress.c sim/util.c $(CORE_SRC) $(GEN)
+	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ tests/test_egress.c sim/util.c $(CORE_SRC) $(GEN) -lpthread
 
-test: $(BUILD)/clapet-sim $(BUILD)/test_core $(BUILD)/test_readonly $(BUILD)/test_egress
+$(BUILD)/test_backlog: tests/test_backlog.c sim/egress.c sim/util.c sim/sim.h $(CORE_SRC) $(GEN) $(wildcard core/include/clapet/*.h)
+	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ tests/test_backlog.c sim/util.c $(CORE_SRC) $(GEN) -lpthread
+
+$(BUILD)/test_confine: tests/test_confine.c sim/main.c sim/util.c sim/sim.h $(CORE_SRC) $(GEN) $(wildcard core/include/clapet/*.h)
+	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ tests/test_confine.c sim/util.c $(CORE_SRC) $(GEN)
+
+test: $(BUILD)/clapet-sim $(BUILD)/test_core $(BUILD)/test_readonly $(BUILD)/test_egress $(BUILD)/test_backlog $(BUILD)/test_confine
 	$(BUILD)/test_core
 	$(BUILD)/test_readonly
 	$(BUILD)/test_egress
+	$(BUILD)/test_backlog
+	$(BUILD)/test_confine
 	$(PYTHON) tests/model_ring.py
 	$(PYTHON) -m unittest -q tests/test_policyc.py
 	$(PYTHON) tests/e2e.py $(BUILD)/clapet-sim

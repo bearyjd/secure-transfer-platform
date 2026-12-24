@@ -97,7 +97,7 @@ def main():
             check(not sim.delivered("high", tb).exists(), "LOW transfer absent from high")
             check(wait_for(lambda: (root / "source/route-high/sent" / f"{ta}.pkg").exists()),
                   "submitted file moved to sent/")
-            check(sim.logged(f"delivered id={ta}") and sim.logged(sha(a)), "delivery logged with hash")
+            check(wait_for(lambda: sim.logged(f"delivered id={ta}") and sim.logged(sha(a))), "delivery logged with hash")
 
             tiny = sim.submit("route-high", b"x")
             exact = sim.submit("route-high", os.urandom(1944 * 3))
@@ -134,6 +134,33 @@ def main():
             sim.submit("route-high", os.urandom(5000), tid=ta)
             check(wait_for(lambda: sim.logged(f"conflict id={ta}")), "same id, different content: conflict logged")
             check(sim.delivered("high", ta).read_bytes() == a, "original delivery not overwritten")
+
+            print("a second file takes the name of the one being sent")
+            tr = sim.submit("route-high", os.urandom(6_000_000))
+            check(wait_for(lambda: (root / "high/.partial" / f"{tr}.part").exists()), "first file in progress")
+            sim.submit("route-high", os.urandom(5001), tid=tr)
+            check(wait_for(lambda: sim.logged(f"submitted flow=route-high id={tr} bytes=6000000")), "first file sent")
+            check(wait_for(lambda: sim.logged(f"submitted flow=route-high id={tr} bytes=5001")), "second file sent after it")
+            check(wait_for(lambda: (root / "source/route-high/sent" / f"{tr}.pkg").exists()
+                           and not (root / "source/route-high" / f"{tr}.pkg").exists()), "second file moved to sent/")
+
+            print("two flows at once")
+            low_sent = root / "source/route-low/sent"
+            backlog = [sim.submit("route-low", os.urandom(6_000_000)) for _ in range(3)]
+            check(wait_for(lambda: list((root / "low/.partial").iterdir())), "LOW backlog in progress")
+            urgent = sim.submit("route-high", os.urandom(1000))
+            large = os.urandom(3_000_000)
+            tl = sim.submit("route-high", large)
+            check(wait_for(lambda: sim.delivered("high", urgent).exists()), "small HIGH transfer delivered")
+            check(wait_for(lambda: sim.delivered("high", tl).exists()), "large HIGH transfer delivered")
+            check(not all((low_sent / f"{t}.pkg").exists() for t in backlog),
+                  "both HIGH transfers delivered before the LOW backlog was sent")
+            check(sim.delivered("high", tl).read_bytes() == large, "HIGH content sent in turns is byte-identical")
+            check(wait_for(lambda: all(sim.delivered("low", t).exists() for t in backlog)), "LOW backlog delivered")
+            check(wait_for(lambda: all((low_sent / f"{t}.pkg").exists() for t in backlog)), "LOW backlog in sent/")
+            time.sleep(1.5)                               # the guard reports once a second
+            check(all(line.endswith("drop_rate=0") for line in sim.log_path.read_text().splitlines()
+                      if " guard flow=" in line), "guard dropped nothing for its rate")
 
             print("restart recovery")
             c = os.urandom(12_000_000)

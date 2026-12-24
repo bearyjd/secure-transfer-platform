@@ -4,9 +4,14 @@
  *
  * Spool contract (see docs/CDS-INTEGRATION.md):
  *   <dir>/<flow-name>/<transfer-uuid>.pkg   written elsewhere, then renamed in
- *   <dir>/<flow-name>/sent/                 moved here once fully written to the ring
+ *   <dir>/<flow-name>/sent/                 moved here once fully written to the ring,
+ *                                           unless another file has taken its name
  *   <dir>/<flow-name>/rejected/             moved here if it cannot be sent
  * "sent" means submitted to the one-way path. It never means delivered.
+ *
+ * Flows take turns cell by cell, so a backlog in one does not hold up another.
+ * Within a flow, files go one after the other, all passes of one before the
+ * next.
  */
 #include "sim.h"
 
@@ -20,15 +25,35 @@
 #include <time.h>
 #include <unistd.h>
 
-static void pace(struct timespec *next, uint64_t interval_ns)
+#define RESCAN_NS 100000000u
+
+/* One flow of this interface and the file it is sending, if any. */
+struct source {
+    const struct clapet_flow *flow;
+    int dfd;
+    DIR *dir;            /* open while a scan is under way */
+    uint64_t rescan_ns;  /* not before this */
+    const uint8_t *data; /* of the file; a null pointer if there is none */
+    char name[41];
+    dev_t dev; /* with ino: which file has been opened under name */
+    ino_t ino;
+    uint8_t id[16], digest[32];
+    uint64_t total;
+    uint32_t count, pass, index;
+    uint64_t next_ns, interval_ns; /* when the next cell is due; pace of the flow */
+};
+
+static uint64_t now_ns(void)
 {
-    next->tv_nsec += (long)(interval_ns % 1000000000u);
-    next->tv_sec += (time_t)(interval_ns / 1000000000u);
-    if (next->tv_nsec >= 1000000000L) {
-        next->tv_nsec -= 1000000000L;
-        next->tv_sec++;
-    }
-    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, next, 0);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+static void sleep_until(uint64_t ns)
+{
+    struct timespec ts = { (time_t)(ns / 1000000000u), (long)(ns % 1000000000u) };
+    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, 0);
 }
 
 static void move_to(int dfd, const char *name, const char *sub)
@@ -39,14 +64,15 @@ static void move_to(int dfd, const char *name, const char *sub)
         unlinkat(dfd, name, 0);
 }
 
-static void send_file(const struct clapet_flow *f, int dfd, const char *name,
-                      struct clapet_ring *out, struct clapet_ring *log)
+/* Makes this the file the flow sends. If it cannot be sent, s->data stays a
+ * null pointer. */
+static void open_file(struct source *s, const char *name, struct clapet_ring *log)
 {
-    uint8_t id[16], digest[32], payload[CLAPET_CELL_PAYLOAD];
-    char hex[65];
+    const struct clapet_flow *f = s->flow;
+    int dfd = s->dfd;
     struct stat st;
 
-    if (sim_uuid_parse(name, id) < 0) {
+    if (sim_uuid_parse(name, s->id) < 0) {
         sim_log(log, "rejected flow=%s name=%.80s reason=bad_name", f->name, name);
         move_to(dfd, name, "rejected");
         return;
@@ -70,70 +96,99 @@ static void send_file(const struct clapet_flow *f, int dfd, const char *name,
     struct clapet_sha256 sha;
     clapet_sha256_init(&sha);
     clapet_sha256_update(&sha, data, total);
-    clapet_sha256_final(&sha, digest);
+    clapet_sha256_final(&sha, s->digest);
 
-    /* Stay under the guard's rate limit; the guard enforces it regardless. */
-    uint64_t interval_ns = 1000000000u / ((uint64_t)f->rate * 8u / 10u + 1u);
-    uint32_t count = (uint32_t)clapet_chunk_count(total);
-    struct timespec next;
-    clock_gettime(CLOCK_MONOTONIC, &next);
-
-    for (uint32_t pass = 0; pass < f->repeat; pass++) {
-        for (uint32_t i = 0; i < count; i++) {
-            uint32_t dl = clapet_chunk_data_len(total, i);
-            uint32_t len = clapet_chunk_build(payload, id, total, i, digest,
-                                              data + (uint64_t)i * CLAPET_CHUNK_DATA, dl);
-            clapet_ring_put(out, CLAPET_KIND_DATA, f->id, payload, len);
-            pace(&next, interval_ns);
-        }
-    }
-    munmap((void *)data, total);
-    sim_hex(digest, 32, hex);
-    sim_log(log, "submitted flow=%s id=%.36s bytes=%llu chunks=%u repeat=%u sha256=%s",
-            f->name, name, (unsigned long long)total, count, f->repeat, hex);
-    move_to(dfd, name, "sent");
+    snprintf(s->name, sizeof s->name, "%s", name);
+    s->dev = st.st_dev;
+    s->ino = st.st_ino;
+    s->data = data;
+    s->total = total;
+    s->count = (uint32_t)clapet_chunk_count(total);
+    s->pass = s->index = 0;
 }
 
-static void scan(const struct clapet_flow *f, int dfd, struct clapet_ring *out,
-                 struct clapet_ring *log)
+static void send_cell(struct source *s, struct clapet_ring *out)
 {
-    int fd2 = dup(dfd);
-    DIR *d = fd2 < 0 ? 0 : fdopendir(fd2);
+    uint8_t payload[CLAPET_CELL_PAYLOAD];
+    uint32_t dl = clapet_chunk_data_len(s->total, s->index);
+    uint32_t len = clapet_chunk_build(payload, s->id, s->total, s->index, s->digest,
+                                      s->data + (uint64_t)s->index * CLAPET_CHUNK_DATA, dl);
+
+    clapet_ring_put(out, CLAPET_KIND_DATA, s->flow->id, payload, len);
+    if (++s->index == s->count) {
+        s->index = 0;
+        s->pass++;
+    }
+}
+
+static void close_file(struct source *s, struct clapet_ring *log)
+{
+    char hex[65];
+    struct stat st;
+
+    sim_hex(s->digest, 32, hex);
+    sim_log(log, "submitted flow=%s id=%.36s bytes=%llu chunks=%u repeat=%u sha256=%s",
+            s->flow->name, s->name, (unsigned long long)s->total, s->count, s->flow->repeat, hex);
+    /* Another file may have been renamed to this name meanwhile. It has not been
+     * sent, so it stays for the next scan. */
+    if (fstatat(s->dfd, s->name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (st.st_dev == s->dev && st.st_ino == s->ino)
+            move_to(s->dfd, s->name, "sent");
+        else
+            sim_log(log, "replaced flow=%s id=%.36s", s->flow->name, s->name);
+    }
+    /* Only now: the mapping keeps the inode number from being used again. */
+    munmap((void *)s->data, s->total);
+    s->data = 0;
+}
+
+/* Goes on with the scan of the flow's directory up to the next file, which is
+ * opened or rejected. Returns 0 if there was none: the scan is over. */
+static int next_file(struct source *s, struct clapet_ring *log)
+{
     struct dirent *e;
 
-    if (!d) {
-        if (fd2 >= 0)
-            close(fd2);
-        return;
+    if (!s->dir) {
+        int fd2 = dup(s->dfd);
+        s->dir = fd2 < 0 ? 0 : fdopendir(fd2);
+        if (!s->dir) {
+            if (fd2 >= 0)
+                close(fd2);
+            return 0;
+        }
+        rewinddir(s->dir);
     }
-    rewinddir(d);
-    while ((e = readdir(d)) != 0) {
+    while ((e = readdir(s->dir)) != 0) {
         size_t n = strlen(e->d_name);
         struct stat st;
 
         if (e->d_name[0] == '.' || (n > 4 && !strcmp(e->d_name + n - 4, ".tmp")))
             continue; /* a writer's temporary file */
-        if (fstatat(dfd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0 || S_ISDIR(st.st_mode))
+        if (fstatat(s->dfd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0 || S_ISDIR(st.st_mode))
             continue;
         if (!S_ISREG(st.st_mode) || n != 40 || strcmp(e->d_name + 36, ".pkg")) {
-            sim_log(log, "rejected flow=%s name=%.80s reason=bad_name", f->name, e->d_name);
-            move_to(dfd, e->d_name, "rejected");
-            continue;
+            sim_log(log, "rejected flow=%s name=%.80s reason=bad_name", s->flow->name, e->d_name);
+            move_to(s->dfd, e->d_name, "rejected");
+            return 1;
         }
-        send_file(f, dfd, e->d_name, out, log);
+        open_file(s, e->d_name, log);
+        return 1;
     }
-    closedir(d);
+    closedir(s->dir);
+    s->dir = 0;
+    return 0;
 }
 
 int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
                  struct clapet_ring *log)
 {
     const struct clapet_policy *p = &clapet_policy;
-    int dfds[CLAPET_MAX_FLOWS];
+    static struct source sources[CLAPET_MAX_FLOWS];
+    uint32_t n = 0;
+    uint64_t link_ns = 0, link_interval_ns = UINT64_MAX; /* the ring's next turn; its pace */
     char path[4096];
 
     for (uint32_t i = 0; i < p->n_flows; i++) {
-        dfds[i] = -1;
         if (p->flows[i].ingress != iface)
             continue;
         const char *subs[] = { "", "/sent", "/rejected" };
@@ -143,15 +198,59 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
                 return 1;
         }
         snprintf(path, sizeof path, "%s/%s", dir, p->flows[i].name);
-        dfds[i] = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dfds[i] < 0)
+        struct source *s = &sources[n++];
+        s->flow = &p->flows[i];
+        s->dfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (s->dfd < 0)
             return 1;
+        /* Stay under the guard's rate limit; the guard enforces it regardless.
+         * All flows together stay at the pace of the fastest, so the ring laps
+         * no sooner than with one flow sending. */
+        s->interval_ns = 1000000000u / ((uint64_t)s->flow->rate * 8u / 10u + 1u);
+        if (s->interval_ns < link_interval_ns)
+            link_interval_ns = s->interval_ns;
     }
     sim_log(log, "ready");
     for (;;) {
-        for (uint32_t i = 0; i < p->n_flows; i++)
-            if (dfds[i] >= 0)
-                scan(&p->flows[i], dfds[i], out, log);
-        sim_sleep_us(100000);
+        struct source *turn = 0;
+        int scanned = 0, found = 0;
+
+        for (uint32_t i = 0; i < n; i++) {
+            struct source *s = &sources[i];
+            if (s->data || now_ns() < s->rescan_ns)
+                continue;
+            scanned = 1;
+            if (next_file(s, log))
+                found = 1;
+            else
+                s->rescan_ns = now_ns() + RESCAN_NS;
+        }
+        /* Work on files takes time. Start again from now, or every flow would
+         * send what it is behind in one burst. */
+        if (scanned && link_ns < now_ns())
+            link_ns = now_ns();
+
+        for (uint32_t i = 0; i < n; i++)
+            if (sources[i].data && (!turn || sources[i].next_ns < turn->next_ns))
+                turn = &sources[i];
+        if (!turn) {
+            if (!found)
+                sim_sleep_us(RESCAN_NS / 1000u);
+            continue;
+        }
+        uint64_t due = turn->next_ns > link_ns ? turn->next_ns : link_ns;
+        uint64_t look_ns = now_ns() + RESCAN_NS;
+        if (due > look_ns) { /* a slow flow; look at the others meanwhile */
+            sleep_until(look_ns);
+            continue;
+        }
+        sleep_until(due);
+        send_cell(turn, out);
+        turn->next_ns = due + turn->interval_ns;
+        link_ns = due + link_interval_ns;
+        if (turn->pass == turn->flow->repeat) {
+            close_file(turn, log);
+            link_ns = now_ns() > link_ns ? now_ns() : link_ns;
+        }
     }
 }
