@@ -202,3 +202,16 @@ func wantLines(t testing.TB, output string, lines ...string) {
 		}
 	}
 }
+
+// closeDir makes dir unreadable until the test ends.
+func closeDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: a directory of the test, so that it can be removed
+			t.Error(err)
+		}
+	})
+}
