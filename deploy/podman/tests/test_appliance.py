@@ -195,7 +195,7 @@ class ContainerTests(unittest.TestCase):
                 options = argv[:argv.index(IMAGE_IDS[spec.image])]
                 for required in ("--rm", "--pull=never", "--read-only", "--read-only-tmpfs=false",
                                  "--cap-drop=all", "--security-opt=no-new-privileges",
-                                 "--http-proxy=false", "--user=65532:65532"):
+                                 "--pids-limit=256", "--http-proxy=false", "--user=65532:65532"):
                     self.assertIn(required, options)
                 for word in options:
                     self.assertIsNone(re.match(
@@ -506,7 +506,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual([list(call) for call in calls], [[
             "run", "--rm", "--pull=never", "--network=none", "--name", "stp-test-certificates",
             "--label", "stp.appliance=stp-test", "--read-only", "--read-only-tmpfs=false",
-            "--cap-drop=all", "--security-opt=no-new-privileges", "--http-proxy=false",
+            "--cap-drop=all", "--security-opt=no-new-privileges", "--pids-limit=256", "--http-proxy=false",
             "--userns=keep-id:uid=65532,gid=65532", "--user=65532:65532",
             "--tmpfs", "/tmp:rw,mode=1777", "--env", "HOME=/tmp",
             "--volume", "/srv/stp/.provision/tls:/out:z",

@@ -198,7 +198,11 @@ func TestReadTreeRefusesWhatItCannotRead(t *testing.T) {
 	file := filepath.Join(link, "go.mod")
 	large := t.TempDir()
 	writeFiles(t, large, map[string]string{"go.mod": goMod, "p.go": strings.Repeat("/", maxSource+1)})
+	closed := t.TempDir()
+	writeFiles(t, closed, map[string]string{"go.mod": goMod, "p/p.go": "package p\n"})
+	closeDir(t, filepath.Join(closed, "p"))
 	for name, c := range map[string]struct{ root, why string }{
+		"cannot be read":  {closed, "permission denied"},
 		"no go.mod":       {empty, "has no go.mod"},
 		"a link":          {link, "p.go is not a regular file"},
 		"not a directory": {file, "is not a directory"},
@@ -243,6 +247,7 @@ func TestCodeText(t *testing.T) {
 		{"var x = 1", "var y = 1"},
 		{"var x = a < b", "var x = a <= b"},
 		{"var x = ab", "var x = a.b"},
+		{"func f() { return x }", "func f() { returnx }"},
 	} {
 		if codeText([]byte(c[0])) == codeText([]byte(c[1])) {
 			t.Errorf("%q and %q are the same", c[0], c[1])
