@@ -750,3 +750,25 @@ depends = ["T-120", "T-269"]
 paths = ["THIRD-PARTY-NOTICES.md", "deploy/podman/Containerfile", "deploy/podman/Containerfile.containerignore", "deploy/podman/README.md", "deploy/podman/tests/test_notices.py", "CHANGELOG.md", "docs/ROADMAP.md"]
 acceptance = []
 done = "THIRD-PARTY-NOTICES.md names, with version and the licence and notice texts copied from its source, every module go.mod requires, the Go standard library and runtime of the pinned toolchain, and the C library and compiler runtime linked statically into clapet-sim; the pull request says where each text was read. In each of the nine final stages of deploy/podman/Containerfile the one existing COPY line also copies LICENSE and THIRD-PARTY-NOTICES.md to /, so deploy/podman/tests/test_appliance.py passes unchanged; the comment that an image holds its program and nothing else is corrected. A new deploy/podman/tests/test_notices.py fails when a final stage's COPY line lacks either file, when a build stage or the build context does not supply them, or when a go.mod module and version or the toolchain version is not in the notices. After appliance.py build --demo, an export of a container created from each of the nine images holds its program and both files, byte for byte as in the repository; the pull request records that run. The notices claim no legal sufficiency: a person reads them before any image is distributed. The docs/ROADMAP.md item stays for binaries and other images."
+
+# From the cloud runs of 2026-12-23: a transfer was lost at the egress while the
+# disk was full, and no log record named the disk.
+[[task]]
+id = "T-278"
+title = "clapet-sim: log a write that fails at the egress"
+role = "lead"
+depends = ["T-120"]
+paths = ["clapet/sim/egress.c", "clapet/tests/test_egress.c", "clapet/Makefile", "clapet/docs/CDS-INTEGRATION.md"]
+acceptance = []
+done = "When clapet-sim's egress cannot make, write or read back the partial file of a transfer, it prints a write_failed record on the audit log with the transfer id, the step that failed, whether the disk was full and the error number: once for a transfer in progress, however many of its chunks fail, and at most once a second for chunks in a row of one whose partial file cannot be made. What is released, refused, repeated or timed out does not change, and nothing is reported to the ingress side. A new clapet/tests/test_egress.c, which make test runs, makes each of these calls fail without needing a full disk, and fails without the change; it also shows that a repeat can still complete such a transfer. No existing test is changed. clapet/docs/CDS-INTEGRATION.md names the record and says that it is not final."
+
+# From the optimization rounds of 2026-12-23: less code, and less work for the
+# same result, with the security model as it is.
+[[task]]
+id = "T-279"
+title = "Go programs: one bounded file reader, no test-only code, and the TLS setting check where TLS is used"
+role = "implementer"
+depends = ["T-011", "T-120"]
+paths = ["cmd/control/", "cmd/gateway/", "cmd/opener/", "cmd/promotion/", "cmd/receiver/", "cmd/source/", "cmd/transferctl/", "internal/audit/", "internal/authorization/check/", "internal/fileio/", "internal/routing/", "internal/storage/", "deploy/podman/demotool/", "docs/CODEMAP.md", "docs/requests/T-011.md", "docs/reviews/dossiers/crypto-mtls.md"]
+acceptance = []
+done = "The equal copies of the bounded file reader and of the directory sync are one package, internal/fileio, which refuses what is not a regular file and has a fuzz test; every limit, and whether a caller refuses or cuts a longer file, stays as it was. Readers and syncs of a program's own state that refuse links stay apart, as they are, and so does demotool's reader. Functions that only tests called are out of the production code. Promotion computes the digest of a whole package only when it sends it; the checks of the package stay. Gateway run-once, receiver serve, promotion, control sync and demotool receipts refuse a GODEBUG setting whose name starts with tls or x509 before they read a configuration file or a key; the first four report CONFIG_INVALID, and a test of each fails without the check. No cryptography, signature or size check, route rule or container restriction changes, nothing under tests/acceptance/ changes, the pull request names every other test it changes or removes and why, and there is less Go code outside test files than before."
