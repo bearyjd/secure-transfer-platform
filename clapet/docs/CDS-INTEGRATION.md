@@ -86,7 +86,14 @@ directory:
 
 Components are `ingress:<name>`, `guard`, `egress:<name>`. Records include
 `submitted`, `rejected`, `delivered`, `incomplete`, `conflict`, `corrupt`,
-per-flow guard counters, and `lost=` if any ring was overrun. Treat the log
+`write_failed`, per-flow guard counters, and `lost=` if any ring was overrun.
+
+`write_failed` means that the egress could not make, write or read back its
+partial file. `reason=disk_full` is a full disk or quota, or a write that stopped
+part way. The record is not final: a repeat may still complete the transfer, and
+it does not say whether the transfer was released. The submitter is not told.
+
+Treat the log
 as the egress side's information: it includes egress events, so it must not
 be made readable to the ingress side.
 

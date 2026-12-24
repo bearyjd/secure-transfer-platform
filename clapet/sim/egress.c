@@ -23,7 +23,7 @@
 #define DONE 1024
 
 struct slot {
-    int used, fd;
+    int used, fd, write_failed; /* write_failed: a record was logged */
     uint8_t id[16], sha[32];
     uint64_t total;
     uint32_t count, got, flow_id;
@@ -63,6 +63,17 @@ static void drop_slot(struct slot *s, const char *why)
     memset(s, 0, sizeof *s);
 }
 
+/* A record for the operator. It is not final: ingress repeats every transfer,
+ * and a repeat may still complete this one. */
+static void log_write_failed(const uint8_t id[16], const char *step, int err)
+{
+    char u[37];
+
+    sim_uuid_format(id, u);
+    sim_log(logr, "write_failed id=%s step=%s reason=%s errno=%d", u, step,
+            err == ENOSPC || err == EDQUOT ? "disk_full" : "io_error", err);
+}
+
 static int hash_fd(int fd, uint64_t total, uint8_t out[32])
 {
     static uint8_t buf[1 << 16];
@@ -73,8 +84,11 @@ static int hash_fd(int fd, uint64_t total, uint8_t out[32])
     while (off < total) {
         size_t want = total - off < sizeof buf ? (size_t)(total - off) : sizeof buf;
         ssize_t n = pread(fd, buf, want, (off_t)off);
-        if (n <= 0)
+        if (n <= 0) {
+            if (n == 0)
+                errno = EIO; /* the file is shorter than it was made */
             return -1;
+        }
         clapet_sha256_update(&sha, buf, (size_t)n);
         off += (uint64_t)n;
     }
@@ -108,8 +122,12 @@ static void finish(struct slot *s)
     part_name(s->id, part);
     snprintf(dst, sizeof dst, "%s.pkg", u);
 
-    if (fsync(s->fd) < 0 || hash_fd(s->fd, s->total, digest) < 0 ||
-        memcmp(digest, s->sha, 32)) {
+    if (fsync(s->fd) < 0 || hash_fd(s->fd, s->total, digest) < 0) {
+        log_write_failed(s->id, "verify", errno);
+        drop_slot(s, "incomplete reason=write_failed");
+        return;
+    }
+    if (memcmp(digest, s->sha, 32)) {
         drop_slot(s, "corrupt");
         return;
     }
@@ -151,6 +169,9 @@ static int learn_delivered(const uint8_t id[16])
 
 static struct slot *open_slot(const struct clapet_chunk_hdr *h, uint32_t flow_id, uint64_t now)
 {
+    static uint8_t failed_id[16];
+    static uint64_t failed_ms;
+    static int failed;
     struct slot *s = 0, *oldest = &slots[0];
     char name[48];
 
@@ -170,8 +191,16 @@ static struct slot *open_slot(const struct clapet_chunk_hdr *h, uint32_t flow_id
     unlinkat(pfd, name, 0);
     int fd = openat(pfd, name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0640);
     if (fd < 0 || ftruncate(fd, (off_t)h->total_len) < 0) {
+        int err = errno;
         if (fd >= 0)
             close(fd);
+        /* Every chunk of the transfer comes here. */
+        if (!failed || memcmp(failed_id, h->transfer_id, 16) || now - failed_ms > 1000) {
+            failed = 1;
+            failed_ms = now;
+            memcpy(failed_id, h->transfer_id, 16);
+            log_write_failed(h->transfer_id, "create", err);
+        }
         return 0;
     }
     s->bitmap = calloc((h->count + 7u) / 8u, 1);
@@ -239,9 +268,17 @@ static void on_chunk(const struct clapet_msg *m, uint32_t iface, uint64_t now)
     if (s->bitmap[h.index / 8] & (1u << (h.index % 8)))
         return;
     uint32_t dl = m->len - CLAPET_CHUNK_HEADER;
-    if (pwrite(s->fd, m->payload + CLAPET_CHUNK_HEADER, dl,
-               (off_t)((uint64_t)h.index * CLAPET_CHUNK_DATA)) != (ssize_t)dl)
+    ssize_t written = pwrite(s->fd, m->payload + CLAPET_CHUNK_HEADER, dl,
+                             (off_t)((uint64_t)h.index * CLAPET_CHUNK_DATA));
+    if (written != (ssize_t)dl) {
+        /* A write that stops part way says no more than that it had no room. */
+        int err = written < 0 ? errno : ENOSPC;
+        if (!s->write_failed) {
+            s->write_failed = 1;
+            log_write_failed(s->id, "write", err);
+        }
         return;
+    }
     s->bitmap[h.index / 8] |= (uint8_t)(1u << (h.index % 8));
     if (++s->got == s->count)
         finish(s);
