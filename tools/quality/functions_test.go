@@ -34,6 +34,9 @@ func TestCodeTextIgnoresCommentsAndLayoutOnly(t *testing.T) {
 	if code("a\n(b)") == code("a(b)") {
 		t.Error("two statements read as one call")
 	}
+	if code("return x") == code("returnx") {
+		t.Error("two words read as one")
+	}
 	if code(`"a b"`) == code(`"a  b"`) {
 		t.Error("the text of a string is lost")
 	}
