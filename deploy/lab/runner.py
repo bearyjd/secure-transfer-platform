@@ -48,6 +48,12 @@ class Failed(Exception):
     """The run did not give a result that can be believed."""
 
 
+def clean(text, limit=2000):
+    """Text that may come from the device, made safe to print: ASCII without
+    control characters, of limited length."""
+    return "".join(c if 32 <= ord(c) < 127 else "?" for c in str(text))[:limit]
+
+
 def git(source, *args):
     try:
         done = subprocess.run(["git", "-C", str(source), *args], stdin=subprocess.DEVNULL,
@@ -291,9 +297,10 @@ def main(argv=None, *, make_host=inventory.host, say=print):
                 results.append(record["status"])
                 delivered = sum(t["delivered"] for t in record["transfers"])
                 say(f"run {index + 1}: {record['status']}, delivered {delivered}/{len(record['transfers'])}, "
-                    f"workload seconds {record['workload_seconds']}, error {record['error']}; {path}")
+                    f"workload seconds {record['workload_seconds']}, "
+                    f"error {None if record['error'] is None else clean(record['error'])}; {path}")
     except (Refused, inventory.Refused, hostlib.HostError, OSError) as exc:
-        print(f"lab runner: {exc}", file=sys.stderr)
+        print(f"lab runner: {clean(exc)}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130

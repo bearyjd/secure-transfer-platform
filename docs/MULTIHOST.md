@@ -108,6 +108,9 @@ now, records each network's subnet in `appliance.json` and derives each drop's
 address from it. So the default names no address. With no topology file
 `init --name` names the appliance, as today; with one, `name` does. A file with one host may also give `drops`; a file
 with more than one must.
+`appliance.py` does not make a one-host file with `drops` (PROVISIONAL): each
+drop would share a routed network with its clients (section 3), so HIGH-DROP
+would have a way out. The loader still accepts the file.
 
 The roles of one host need not be all of them. A host runs the containers of its
 own roles and no other, and is given their configuration directories and no

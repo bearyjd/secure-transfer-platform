@@ -105,6 +105,14 @@ The authoritative run is in CI, using the gate files from the base branch,
 not the ones in the agent's branch. An agent running the gate locally is a
 convenience, not the decision.
 
+That does not hold for the workflows themselves. GitHub takes the files under
+`.github/workflows/` from the pull request, so a change to `gate.yml` chooses
+how it is judged, whatever task its title names: it can replace every step of
+the check called `gate` and leave the check green. Nothing in the repository
+can prevent that. The only control is a code owner's review of `/.github/`
+(CODEOWNERS), which holds only while the branch's protection requires it; a
+green check says nothing about such a change.
+
 ## 5. The ratchet
 
 The gate requires the union of three sets, minus every L4 and L6 id
