@@ -33,6 +33,8 @@ mv /tmp/spool/source/route-high/.$id.tmp /tmp/spool/source/route-high/$id.pkg
 ls /tmp/spool/high/        # $id.pkg appears once complete and verified
 ```
 
+It needs Linux 5.19 or later with Landlock switched on, and does not start without.
+
 The spool directories are the whole interface. See
 [docs/CDS-INTEGRATION.md](docs/CDS-INTEGRATION.md).
 

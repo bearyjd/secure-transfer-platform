@@ -40,6 +40,12 @@ void sim_uuid_format(const uint8_t id[16], char out[37]);
 void sim_hex(const uint8_t *p, unsigned n, char *out); /* out holds 2n+1 bytes */
 int sim_mkdir_p(const char *path);
 
+int sim_landlock(void); /* its version, or -1 if none that can confine a component */
+
+/* What a component may do with files after sim_confine_files. */
+enum sim_files { SIM_FILES_NONE, SIM_FILES_MOVE, SIM_FILES_WRITE };
+int sim_confine_files(const char *dir, enum sim_files may);
+
 int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
                  struct clapet_ring *log);
 int role_guard(const struct clapet_ring **in, struct clapet_ring **out,

@@ -13,14 +13,20 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define SLOTS 32
 #define DONE 1024
+#ifndef BACKLOG
+#define BACKLOG 32768u /* cells, 64 MiB: about ten seconds at 3,200 cells a second */
+#endif
 
 struct slot {
     int used, fd, write_failed; /* write_failed: a record was logged */
@@ -298,13 +304,136 @@ static void clear_partials(void)
     closedir(d);
 }
 
+/*
+ * Finishing a file waits for the disk, and the ring does not wait for anyone.
+ * So one thread does nothing but copy cells from the ring to private memory,
+ * and the other does all the rest. Nothing here is visible outside this
+ * process: the sender cannot tell a full backlog from an empty one.
+ */
+struct held {
+    struct held *next;
+    uint64_t ms; /* when it was read; never earlier than the cell before it */
+    struct clapet_msg msg;
+};
+
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t filled;
+    struct held *first, *last, *free;
+    struct held *pool;
+    unsigned fresh;            /* cells of the pool used so far */
+    uint64_t lost, dropped;    /* missed in the ring; read with no room left */
+} backlog = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static struct held *backlog_room(void)
+{
+    struct held *h;
+
+    pthread_mutex_lock(&backlog.lock);
+    h = backlog.free;
+    if (h)
+        backlog.free = h->next;
+    else if (backlog.fresh < BACKLOG)
+        h = &backlog.pool[backlog.fresh++];
+    pthread_mutex_unlock(&backlog.lock);
+    return h;
+}
+
+static void *read_ring(void *arg)
+{
+    static struct held spare; /* takes the cells there is no room for */
+    const struct clapet_ring *in = arg;
+    struct clapet_reader rd = { 0, 0 };
+    struct held *h = 0;
+
+    for (;;) {
+        int progress = 0;
+
+        for (int burst = 0; burst < 256; burst++) {
+            if (!h)
+                h = backlog_room();
+            struct held *to = h ? h : &spare;
+            enum clapet_ring_result r = clapet_ring_get(in, &rd, &to->msg);
+            if (r == CLAPET_RING_EMPTY)
+                break;
+            progress = 1;
+            pthread_mutex_lock(&backlog.lock);
+            backlog.lost = rd.lost;
+            if (r == CLAPET_RING_OK && !h) {
+                backlog.dropped++;
+            } else if (r == CLAPET_RING_OK) {
+                h->ms = sim_now_ms();
+                h->next = 0;
+                if (backlog.first)
+                    backlog.last->next = h;
+                else
+                    backlog.first = h;
+                backlog.last = h;
+                h = 0;
+                pthread_cond_signal(&backlog.filled);
+            }
+            pthread_mutex_unlock(&backlog.lock);
+        }
+        if (!progress)
+            sim_sleep_us(200);
+    }
+    return 0;
+}
+
+/* The next cell, or a null pointer if none came for a second. *now is the time
+ * the cell was read, so that a transfer does not time out while its cells wait
+ * here. */
+static struct held *backlog_take(uint64_t *now, uint64_t *lost, uint64_t *dropped)
+{
+    struct held *h;
+    struct timespec until;
+
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    until.tv_sec++;
+    pthread_mutex_lock(&backlog.lock);
+    while (!backlog.first &&
+           pthread_cond_timedwait(&backlog.filled, &backlog.lock, &until) == 0)
+        ;
+    h = backlog.first;
+    if (h)
+        backlog.first = h->next;
+    *now = h ? h->ms : sim_now_ms();
+    *lost = backlog.lost;
+    *dropped = backlog.dropped;
+    pthread_mutex_unlock(&backlog.lock);
+    return h;
+}
+
+static void backlog_give_back(struct held *h)
+{
+    pthread_mutex_lock(&backlog.lock);
+    h->next = backlog.free;
+    backlog.free = h;
+    pthread_mutex_unlock(&backlog.lock);
+}
+
+static int backlog_start(const struct clapet_ring *in)
+{
+    pthread_condattr_t attr;
+    pthread_t reader;
+
+    /* Memory is taken as it is first used. */
+    void *pool = mmap(0, BACKLOG * sizeof *backlog.pool, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pool == MAP_FAILED)
+        return -1;
+    backlog.pool = pool;
+    if (pthread_condattr_init(&attr) || pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) ||
+        pthread_cond_init(&backlog.filled, &attr))
+        return -1;
+    return pthread_create(&reader, 0, read_ring, (void *)in) ? -1 : 0;
+}
+
 int role_egress(uint32_t iface, const char *dir, const struct clapet_ring *in,
                 struct clapet_ring *log, unsigned partial_timeout_s)
 {
-    static struct clapet_msg msg;
-    struct clapet_reader rd = { 0, 0 };
     char path[4096];
-    uint64_t last_sweep = sim_now_ms(), reported_lost = 0;
+    uint64_t last_sweep = sim_now_ms(), reported_lost = 0, reported_dropped = 0;
 
     logr = log;
     iface_name = clapet_policy.egress_names[iface];
@@ -320,31 +449,31 @@ int role_egress(uint32_t iface, const char *dir, const struct clapet_ring *in,
     if (dfd < 0 || pfd < 0)
         return 1;
     clear_partials(); /* nothing half-received survives a restart */
+    if (backlog_start(in) < 0)
+        return 1;
     sim_log(log, "ready");
 
     for (;;) {
-        int progress = 0;
-        uint64_t now = sim_now_ms();
+        uint64_t now, lost, dropped;
+        struct held *h = backlog_take(&now, &lost, &dropped);
 
-        for (int burst = 0; burst < 256; burst++) {
-            enum clapet_ring_result r = clapet_ring_get(in, &rd, &msg);
-            if (r == CLAPET_RING_EMPTY)
-                break;
-            progress = 1;
-            if (r == CLAPET_RING_OK)
-                on_chunk(&msg, iface, now);
+        if (h) {
+            on_chunk(&h->msg, iface, now);
+            backlog_give_back(h);
         }
         if (now - last_sweep >= 1000) {
             last_sweep = now;
             for (int i = 0; i < SLOTS; i++)
                 if (slots[i].used && now - slots[i].last_ms > (uint64_t)partial_timeout_s * 1000u)
                     drop_slot(&slots[i], "incomplete reason=timeout");
-            if (rd.lost != reported_lost) {
-                reported_lost = rd.lost;
-                sim_log(log, "ring=%s lost=%llu", iface_name, (unsigned long long)rd.lost);
+            if (lost != reported_lost) {
+                reported_lost = lost;
+                sim_log(log, "ring=%s lost=%llu", iface_name, (unsigned long long)lost);
+            }
+            if (dropped != reported_dropped) {
+                reported_dropped = dropped;
+                sim_log(log, "backlog=%s lost=%llu", iface_name, (unsigned long long)dropped);
             }
         }
-        if (!progress)
-            sim_sleep_us(200);
     }
 }

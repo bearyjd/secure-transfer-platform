@@ -37,22 +37,28 @@ static void close_all_rings(void)
     for (unsigned i = 0; i < n_logs; i++) { close(log_ring[i].rw_fd); close(log_ring[i].ro_fd); }
 }
 
-/* Called in each child once it has made exactly the mappings its role
- * needs. After this the process holds no descriptor for any ring, so it
- * cannot make a new mapping, writable or otherwise. */
-static void confine(void)
-{
-    close_all_rings();
-    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0); /* same-user processes cannot ptrace or read our memory */
-    signal(SIGINT, SIG_DFL);
-    signal(SIGTERM, SIG_DFL);
-}
-
 static void die(const char *what)
 {
     fprintf(stderr, "clapet-sim: %s: %s\n", what, strerror(errno));
     exit(1);
+}
+
+/* Called in each child once it has made exactly the mappings its role
+ * needs. After this the process holds no descriptor for any ring, so it
+ * cannot make a new mapping, writable or otherwise. It also gives up every
+ * file outside dir, or does not run; see docs/ASSURANCE.md. */
+static void confine(const char *dir, enum sim_files may, char record[96])
+{
+    close_all_rings();
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    if (dir && sim_mkdir_p(dir) < 0) die(dir);
+    int abi = sim_confine_files(dir, may);
+    if (abi < 0) die("landlock");
+    snprintf(record, 96, "confined files=yes signals=%s landlock=%d",
+             abi >= 6 ? "yes" : "no", abi);
+    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0); /* same-user processes cannot ptrace or read our memory */
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
 }
 
 static const char *lookup(char **kv, unsigned n, const char *name)
@@ -86,6 +92,7 @@ int main(int argc, char **argv)
     unsigned n_in = 0, n_out = 0, timeout_s = 30;
     static char names[MAX_PROCS][64];
     const char *name_ptrs[MAX_PROCS];
+    char record[96];
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--policy")) {
@@ -119,6 +126,12 @@ int main(int argc, char **argv)
         if (!lookup(outs, n_out, p->egress_names[i])) { usage(); return 2; }
     if (n_in != p->n_ingress || n_out != p->n_egress) { usage(); return 2; }
 
+    if (sim_landlock() < 0) {
+        fprintf(stderr, "clapet-sim: not started: the components cannot be confined to their "
+                        "directories without Landlock version 2 or later: %s\n", strerror(errno));
+        return 1;
+    }
+
     for (uint32_t i = 0; i < p->n_ingress; i++)
         if (sim_ring_create(&in_ring[i], "clapet-in") < 0) die("ring");
     for (uint32_t i = 0; i < p->n_egress; i++)
@@ -145,8 +158,10 @@ int main(int argc, char **argv)
             struct clapet_ring *o = sim_map_rw(in_ring[i].rw_fd);
             struct clapet_ring *l = sim_map_rw(log_ring[slot].rw_fd);
             if (!o || !l) die("map");
-            confine();
-            _exit(role_ingress(i, lookup(ins, n_in, p->ingress_names[i]), o, l));
+            const char *dir = lookup(ins, n_in, p->ingress_names[i]);
+            confine(dir, SIM_FILES_MOVE, record);
+            sim_log(l, "%s", record);
+            _exit(role_ingress(i, dir, o, l));
         }
         pids[n_pids++] = pid;
     }
@@ -166,7 +181,8 @@ int main(int argc, char **argv)
                 if (!(go[i] = sim_map_rw(out_ring[i].rw_fd))) die("map");
             struct clapet_ring *l = sim_map_rw(log_ring[slot].rw_fd);
             if (!l) die("map");
-            confine();
+            confine(0, SIM_FILES_NONE, record);
+            sim_log(l, "%s", record);
             _exit(role_guard(gi, go, l));
         }
         pids[n_pids++] = pid;
@@ -183,8 +199,10 @@ int main(int argc, char **argv)
             const struct clapet_ring *in = sim_map_ro(out_ring[i].ro_fd);
             struct clapet_ring *l = sim_map_rw(log_ring[slot].rw_fd);
             if (!in || !l) die("map");
-            confine();
-            _exit(role_egress(i, lookup(outs, n_out, p->egress_names[i]), in, l, timeout_s));
+            const char *dir = lookup(outs, n_out, p->egress_names[i]);
+            confine(dir, SIM_FILES_WRITE, record);
+            sim_log(l, "%s", record);
+            _exit(role_egress(i, dir, in, l, timeout_s));
         }
         pids[n_pids++] = pid;
     }
@@ -200,7 +218,8 @@ int main(int argc, char **argv)
                 if (!(logs[i] = sim_map_ro(log_ring[i].ro_fd))) die("map");
                 name_ptrs[i] = names[i];
             }
-            confine();
+            confine(0, SIM_FILES_NONE, record);
+            fprintf(stderr, "clapet-sim: audit %s\n", record); /* it has no log ring */
             _exit(role_audit(logs, name_ptrs, n_logs));
         }
         pids[n_pids++] = pid;
