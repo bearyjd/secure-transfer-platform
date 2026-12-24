@@ -10,4 +10,9 @@
 !clapet
 !deploy/podman/demotool
 clapet/build
+# What its build and its tests do not read.
+clapet/Containerfile
+clapet/README.md
+clapet/docs
+clapet/target
 **/__pycache__

@@ -10,8 +10,8 @@
                                     (non-lead) changes more of go.mod than its require lines. Besides its
                                     paths a task may touch docs/requests/TASK.md and its unit spec,
                                     docs/units/TASK.toml. Standalone T-008 plan changes are limited
-                                    to the two reviewed appends (T-272, T-274, T-275 and T-277; T-273 and
-                                    T-276) or the T-272 bundle checker amendment.
+                                    to the three reviewed appends (T-272, T-274, T-275 and T-277; T-273
+                                    and T-276; T-278 and T-279) or the T-272 bundle checker amendment.
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py cloud                     print the L4 ids, which the offline gate does not prove
@@ -317,6 +317,17 @@ ROADMAP_2 = {
         "deploy/podman/Containerfile.containerignore", "deploy/podman/README.md",
         "deploy/podman/tests/test_notices.py", "CHANGELOG.md", "docs/ROADMAP.md"]),
 }
+# The third batch, approved by the owner on 2026-12-23.
+ROADMAP_3 = {
+    "T-278": ("lead", ["T-120"], [
+        "clapet/sim/egress.c", "clapet/tests/test_egress.c", "clapet/Makefile",
+        "clapet/docs/CDS-INTEGRATION.md"]),
+    "T-279": ("implementer", ["T-011", "T-120"], [
+        "cmd/control/", "cmd/gateway/", "cmd/opener/", "cmd/promotion/", "cmd/receiver/",
+        "cmd/source/", "cmd/transferctl/", "internal/audit/", "internal/authorization/check/",
+        "internal/fileio/", "internal/routing/", "internal/storage/", "deploy/podman/demotool/",
+        "docs/CODEMAP.md", "docs/requests/T-011.md", "docs/reviews/dossiers/crypto-mtls.md"]),
+}
 
 
 def bundle_amendment(before, after, old, new):
@@ -375,9 +386,9 @@ def roadmap_changes(task_id, base, files):
         return reject("existing task definitions and protections must stay unchanged")
     # One whole batch at a time: never a part of one, nor two together.
     ids = [t.get("id") for t in added]
-    batch = next((b for b in (ROADMAP, ROADMAP_2) if ids == list(b)), None)
+    batch = next((b for b in (ROADMAP, ROADMAP_2, ROADMAP_3) if ids == list(b)), None)
     if batch is None:
-        return reject("expected exactly T-272, T-274, T-275 and T-277, or T-273 and T-276, in order")
+        return reject("expected exactly T-272, T-274, T-275 and T-277, or T-273 and T-276, or T-278 and T-279, in order")
     for t in added:
         tid = t["id"]
         if (set(t) != {"id", "title", "role", "depends", "paths", "acceptance", "done"}

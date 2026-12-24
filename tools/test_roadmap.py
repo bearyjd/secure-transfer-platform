@@ -192,5 +192,67 @@ class SecondBatch(unittest.TestCase):
         self.scope(False)
 
 
+T278 = task("T-278", "lead", ["clapet/sim/egress.c", "clapet/tests/test_egress.c", "clapet/Makefile",
+                              "clapet/docs/CDS-INTEGRATION.md"], ["T-120"])
+T279 = task("T-279", "implementer", [
+    "cmd/control/", "cmd/gateway/", "cmd/opener/", "cmd/promotion/", "cmd/receiver/", "cmd/source/",
+    "cmd/transferctl/", "internal/audit/", "internal/authorization/check/", "internal/fileio/",
+    "internal/routing/", "internal/storage/", "deploy/podman/demotool/", "docs/CODEMAP.md",
+    "docs/requests/T-011.md", "docs/reviews/dossiers/crypto-mtls.md"], ["T-011", "T-120"])
+BATCH_3 = T278 + T279
+
+
+class ThirdBatch(unittest.TestCase):
+    base_text = BASE_2
+    setUp = Roadmap.setUp
+    git = Roadmap.git
+    commit = Roadmap.commit
+    scope = Roadmap.scope
+    write = SecondBatch.write
+
+    def test_accepted_as_a_standalone_t008_change(self):
+        self.write(BASE_2 + BATCH_3)
+        self.scope(True)
+        for tid in ("T-003", "T-278", "T-279"):
+            self.scope(False, tid)
+
+    def test_refused(self):
+        for name, text in {
+            "another id": BASE_2 + BATCH_3.replace('"T-279"', '"T-280"'),
+            "first role": BASE_2 + T278.replace('"lead"', '"infra"') + T279,
+            "second role": BASE_2 + T278 + T279.replace('"implementer"', '"lead"'),
+            "first depends": BASE_2 + T278.replace("'T-120'", "'T-040'") + T279,
+            "second depends": BASE_2 + T278 + T279.replace("'T-011', ", ""),
+            "wider first path": BASE_2 + T278.replace("clapet/sim/egress.c", "clapet/") + T279,
+            "wider second path": BASE_2 + T278 + T279.replace("cmd/control/", "cmd/"),
+            "added path": BASE_2 + T278 + T279.replace("'docs/CODEMAP.md'", "'docs/CODEMAP.md', 'internal/crypto/'"),
+            "missing path": BASE_2 + T278.replace("'clapet/Makefile', ", "") + T279,
+            "only the first": BASE_2 + T278,
+            "only the second": BASE_2 + T279,
+            "order": BASE_2 + T279 + T278,
+            "extra entry": BASE_2 + BATCH_3 + task("T-280", "lead", ["tools/"]),
+            "two batches": BASE_2 + T273 + T276 + BATCH_3,
+            "acceptance": BASE_2 + T278.replace("acceptance = []", 'acceptance = ["AT-01"]') + T279,
+            "unknown field": BASE_2 + BATCH_3 + "extra = true\n",
+            "existing task": BASE_2.replace("README.md", "tools/") + BATCH_3,
+            "protections": BASE_2.replace('"tools/"', '"other/"') + BATCH_3,
+        }.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(text, BASE_2 + BATCH_3)
+                self.write(text)
+                self.scope(False)
+
+    def test_no_other_file(self):
+        (self.repo / "README.md").write_text("otherwise allowed")
+        self.write(BASE_2 + BATCH_3)
+        self.scope(False)
+
+    def test_no_replay(self):
+        self.write(BASE_2 + BATCH_3)
+        self.git("tag", "-f", "base")
+        self.write(BASE_2 + BATCH_3 + BATCH_3)
+        self.scope(False)
+
+
 if __name__ == "__main__":
     unittest.main()

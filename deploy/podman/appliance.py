@@ -52,7 +52,12 @@ UNITS = HERE.parent / "systemd"
 LOADER = HERE.parent / "hosts" / "topology.py"
 
 PODMAN = "podman"
+# What transferctl exits with when it is run without a command.
+USAGE = 2
 LABEL = "stp.appliance"
+# What every container is started with, the one that makes the certificates too.
+RESTRICTIONS = ("--read-only", "--read-only-tmpfs=false", "--cap-drop=all",
+                "--security-opt=no-new-privileges", "--pids-limit=256", "--http-proxy=false")
 UID = 65532
 PORT = 8443
 SIDES = ("high", "low")
@@ -463,8 +468,7 @@ def podman_argv(appliance, spec, name, replace=False):
         PODMAN, "run", "--rm", "--pull=never",
         "--name", container_name(appliance, name),
         "--label", f"{LABEL}={appliance.name}",
-        "--read-only", "--read-only-tmpfs=false", "--cap-drop=all",
-        "--security-opt=no-new-privileges", "--pids-limit=256", "--http-proxy=false",
+        *RESTRICTIONS,
         f"--userns=keep-id:uid={UID},gid={UID}", f"--user={UID}:{UID}",
     ]
     if replace:
@@ -483,6 +487,19 @@ def podman_argv(appliance, spec, name, replace=False):
         options = "ro,z" if mount.read_only else "z"
         argv += ["--volume", f"{appliance.root / mount.source}:{mount.target}:{options}"]
     return [*argv, appliance.images[spec.image], *spec.args]
+
+
+def clear_name(appliance, name):
+    """Removes the container that an earlier run of this name left, which a
+    power cut does: podman refuses the name until then. Without --force podman
+    removes no container that is running, so a run under way is not disturbed.
+    One that another command has made and not yet started may be removed: that
+    command then fails before its program has run."""
+    container = container_name(appliance, name)
+    done = podman("rm", "--ignore", container, check=False)
+    if done.returncode != 0:
+        raise Refused(f"the container {container} of another run cannot be removed. If it is running, wait until "
+                      "it ends; if it does not end, remove it with podman rm --force:\n" + (done.stdout + done.stderr).decode(errors="replace")[-2000:])
 
 
 def check_layout(appliance):
@@ -802,6 +819,31 @@ def create_networks(appliance):
             raise Refused(f"network {network.name} does not have the recorded subnet")
 
 
+def check_routed_networks(appliance):
+    """Has podman start one container on each routed network. It asks more of
+    the host than an internal one does: where podman's network program sets its
+    rules with nftables and the host has no `nft`, the network is made and every
+    container on it then fails to start. The container is given no file, and its
+    program, run without a command, only says how it is used: any other exit
+    status does not show that it ran."""
+    for side in appliance.networks:
+        if side_internal(appliance.placement, side):
+            continue
+        spec = Spec("transferctl", (), (), network=side)
+        try:
+            done = podman(*podman_argv(appliance, spec, "network-check")[1:], timeout=120, check=False)
+        except Refused:
+            # podman was stopped and its container may be left, which would keep
+            # the network from being removed.
+            podman("rm", "--force", "--ignore", container_name(appliance, "network-check"), check=False)
+            raise
+        if done.returncode != USAGE:
+            raise Refused(
+                f"podman cannot start a container on the routed network {appliance.networks[side].name} "
+                f"(exit {done.returncode}). If it says that it cannot run nft, install the nftables package:\n"
+                + (done.stdout + done.stderr).decode(errors="replace")[-2000:])
+
+
 def remove_networks(appliance):
     for side, network in appliance.networks.items():
         if network_exists(network.name):
@@ -853,8 +895,7 @@ def base_image():
 def certificates(appliance_name, directory, drops):
     podman(
         "run", "--rm", "--pull=never", "--network=none", "--name", f"{appliance_name}-certificates",
-        "--label", f"{LABEL}={appliance_name}", "--read-only", "--read-only-tmpfs=false",
-        "--cap-drop=all", "--security-opt=no-new-privileges", "--http-proxy=false",
+        "--label", f"{LABEL}={appliance_name}", *RESTRICTIONS,
         f"--userns=keep-id:uid={UID},gid={UID}", f"--user={UID}:{UID}",
         "--tmpfs", "/tmp:rw,mode=1777", "--env", "HOME=/tmp",
         "--volume", f"{directory}:/out:z", base_image(), "sh", "-c", certificate_script(drops))
@@ -1045,6 +1086,7 @@ def join(root, topology_path, host_name, bundle):
         for directory in DATA:
             (root / "data" / directory).mkdir(mode=0o700)
         check_configuration(appliance)
+        check_routed_networks(appliance)
         record = {"version": 2, "name": topology.name, "host": placement.host.name,
                   "topology_sha256": topology.sha256, "pins_sha256": hashlib.sha256(pins).hexdigest(),
                   "networks": {side: {"subnet": networks[side].subnet} for side in sides}}
@@ -1084,14 +1126,15 @@ def render_units(root, templates=UNITS):
     """The unit files with this checkout's and this appliance's paths in them."""
     root = safe_path(root)
     program = safe_path(HERE / "appliance.py")
-    if load(root).placement is not None:
+    appliance = load(root)
+    if appliance.placement is not None:
         raise Refused("these units start every service of one host; this appliance is one host of a topology")
     units = {}
     for template in sorted(templates.iterdir()):
         if template.suffix not in (".service", ".path", ".timer", ".target"):
             continue
         text = template.read_text().replace("@APPLIANCE@", str(program)).replace("@ROOT@", str(root))
-        text = text.replace("@NAME@", load(root).name)
+        text = text.replace("@NAME@", appliance.name)
         if re.search(r"@[A-Z]+@", text):
             raise Refused(f"{template.name} holds a placeholder that is not known")
         units[template.name] = text
@@ -1189,6 +1232,8 @@ def main(argv=None):
                 spec, name = operator(args.command, args.arguments), args.command
             check_layout(appliance)
             command = podman_argv(appliance, spec, name, replace=name in LONG_RUNNING)
+            if name not in LONG_RUNNING:
+                clear_name(appliance, name)
             # podman takes this process's place, so signals and the exit status
             # are its own.
             os.execvp(command[0], command)

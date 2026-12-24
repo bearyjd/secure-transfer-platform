@@ -97,7 +97,7 @@ func TestReadCapped(t *testing.T) {
 	if err := os.Symlink(file, link); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{link, dir, filepath.Join(dir, "gone")} {
+	for _, name := range []string{link, dir, filepath.Join(dir, "gone"), os.DevNull} {
 		if _, err := readCapped(name, 100); err == nil {
 			t.Errorf("read %s", name)
 		}
@@ -144,8 +144,11 @@ func TestReadTreeFailsClosed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(badConstraint, "b.go"), []byte("//go:build &&\n\npackage a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	closed := dir(map[string]string{"go.mod": goMod, "a/a.go": "package a\n"})
+	closeDir(t, filepath.Join(closed, "a"))
 	for name, root := range map[string]string{
-		"gone": filepath.Join(t.TempDir(), "gone"), "a file": filepath.Join(linked, "a.go"), "a link": linked, "a link beside the code": aside,
+		"a directory that cannot be read": closed,
+		"gone":                            filepath.Join(t.TempDir(), "gone"), "a file": filepath.Join(linked, "a.go"), "a link": linked, "a link beside the code": aside,
 		"no go.mod": dir(map[string]string{"a.go": "package a\n"}), "a big file": big,
 		"a file whose constraints cannot be read": badConstraint,
 	} {

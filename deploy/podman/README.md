@@ -7,6 +7,8 @@ decided yet are in [docs/requests/T-120.md](../../docs/requests/T-120.md).
 
 Needs Linux, rootless podman 5, Python 3.11 or newer, and `make` for the Go
 modules. The only image pulled is the toolchain's base, pinned by digest.
+A host of a [topology](#roles-on-more-than-one-host) that runs a gateway,
+promotion or CONTROL's sync may also need `nft` (the `nftables` package).
 
 **Docker: probable, not guaranteed.** Rootless podman 5 is the requirement and
 the one engine this has been run on. Docker has not been tested with any of it,
@@ -171,6 +173,13 @@ host with every role; what differs on a host of a topology is under
 | `drop-low` | low, fixed address | `config/drop-low` ro, `data/drop-low` |
 | `promotion` | high | `config/promotion` ro, `data/drop-low/outbox` ro, `data/promotion` |
 
+Each container has a fixed name, so one command of `source` and one of `control`
+run at a time (`run control-sync` has a name of its own). A second one is refused
+with exit status 2 while the first runs; give it again when that has ended. A
+container that is not running, as a power cut leaves it, is removed first. Of two
+commands started at the same moment, either may fail with podman's own error (125
+or 126) instead: its program did not run, so give it again.
+
 Of CONTROL's and SOURCE's files, a signing seed is in `config/control-issue` and
 `config/source-send` alone, and CONTROL's TLS key at HIGH-DROP in
 `config/control-sync` alone. A role's directory holds only what its command
@@ -333,6 +342,14 @@ that host:
 $A build --root $ROOT
 $A init  --root $ROOT --topology $T --host high-drop-example --bundle <the bundle>
 ```
+
+Install `nftables` first on a host that has a client of a drop: the one with the
+gateways and CONTROL, and LOW-DROP's, for promotion. Their networks are routed
+(below), and podman's network program may need `nft` for those. Debian 13 only
+recommends the package, so an installation without recommended packages lacks
+it. `init` starts one container on each routed network and refuses if podman
+cannot. It looks once: if `nft` is removed later, the runs fail, the transfers
+stay pending, and only that host's journal says why.
 
 `init` refuses, and leaves nothing behind, unless the bundle was made from this
 topology file, holds the directories of this host and in each its own files and
