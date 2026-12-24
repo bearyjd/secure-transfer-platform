@@ -36,16 +36,20 @@ $(BUILD)/test_readonly: tests/test_readonly.c sim/util.c $(CORE_SRC) $(GEN)
 $(BUILD)/test_egress: tests/test_egress.c sim/egress.c sim/util.c sim/sim.h $(CORE_SRC) $(GEN) $(wildcard core/include/clapet/*.h)
 	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ tests/test_egress.c sim/util.c $(CORE_SRC) $(GEN) -lpthread
 
+$(BUILD)/test_ingress: tests/test_ingress.c sim/ingress.c sim/util.c sim/sim.h $(CORE_SRC) $(GEN) $(wildcard core/include/clapet/*.h)
+	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ tests/test_ingress.c sim/util.c $(CORE_SRC) $(GEN) -lpthread
+
 $(BUILD)/test_backlog: tests/test_backlog.c sim/egress.c sim/util.c sim/sim.h $(CORE_SRC) $(GEN) $(wildcard core/include/clapet/*.h)
 	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ tests/test_backlog.c sim/util.c $(CORE_SRC) $(GEN) -lpthread
 
 $(BUILD)/test_confine: tests/test_confine.c sim/main.c sim/util.c sim/sim.h $(CORE_SRC) $(GEN) $(wildcard core/include/clapet/*.h)
 	$(CC) $(CFLAGS) -Icore/include -Isim -o $@ tests/test_confine.c sim/util.c $(CORE_SRC) $(GEN)
 
-test: $(BUILD)/clapet-sim $(BUILD)/test_core $(BUILD)/test_readonly $(BUILD)/test_egress $(BUILD)/test_backlog $(BUILD)/test_confine
+test: $(BUILD)/clapet-sim $(BUILD)/test_core $(BUILD)/test_readonly $(BUILD)/test_egress $(BUILD)/test_ingress $(BUILD)/test_backlog $(BUILD)/test_confine
 	$(BUILD)/test_core
 	$(BUILD)/test_readonly
 	$(BUILD)/test_egress
+	$(BUILD)/test_ingress
 	$(BUILD)/test_backlog
 	$(BUILD)/test_confine
 	$(PYTHON) tests/model_ring.py
