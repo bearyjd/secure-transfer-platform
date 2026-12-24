@@ -17,7 +17,10 @@ import (
 // CONTROL takes no input from SOURCE or the CDS, so what a CDS sender reports can
 // reach it only as something HIGH-DROP serves, which is how it is tried here.
 // The states are provisional (docs/requests/T-005.md, item 16).
-func Test_AT_25(t *testing.T) { at25(t, judge.Build(t, controlPackage)) }
+func Test_AT_25(t *testing.T) {
+	t.Parallel()
+	at25(t, judge.Build(t, controlPackage))
+}
 
 func at25(t testing.TB, prog judge.Program) {
 	nothingButReceipts(t, prog)

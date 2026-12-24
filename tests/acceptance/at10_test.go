@@ -16,7 +16,10 @@ import (
 // created in the other flow or behind a link, nothing is queued, and only a run
 // that is asked sends the transfer, on its own route. Where one route's name
 // leads to the other's flow directory, neither route is written.
-func Test_AT_10(t *testing.T) { at10(t, judge.Build(t, sourcePackage)) }
+func Test_AT_10(t *testing.T) {
+	t.Parallel()
+	at10(t, judge.Build(t, sourcePackage))
+}
 
 func at10(t testing.TB, prog judge.Program) {
 	unavailableHigh(t, prog)

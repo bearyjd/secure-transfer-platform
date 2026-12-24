@@ -14,7 +14,10 @@ import (
 // 12). The two files are the bytes the drop collected and its COLLECTED
 // receipt; nothing else is exported, a refused run makes nothing, and nothing is
 // written under the state.
-func Test_AT_31(t *testing.T) { at31(t, judge.Build(t, receiverPackage)) }
+func Test_AT_31(t *testing.T) {
+	t.Parallel()
+	at31(t, judge.Build(t, receiverPackage))
+}
 
 func at31(t testing.TB, prog judge.Program) {
 	for _, isHigh := range []bool{true, false} {

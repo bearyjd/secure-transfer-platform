@@ -19,7 +19,10 @@ import (
 // to storage. A crash point is the program's own word that it stopped there; the
 // test checks what can be seen afterwards. The crash points are provisional
 // (docs/requests/T-005.md, item 6).
-func Test_AT_17(t *testing.T) { at17(t, judge.Build(t, gatewayPackage)) }
+func Test_AT_17(t *testing.T) {
+	t.Parallel()
+	at17(t, judge.Build(t, gatewayPackage))
+}
 
 func at17(t testing.TB, prog judge.Program) {
 	killedAtPoints(t, prog)

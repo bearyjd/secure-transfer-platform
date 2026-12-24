@@ -15,6 +15,7 @@ import (
 // nothing is written and no content reaches a file, and then the good case is
 // opened.
 func Test_AT_33(t *testing.T) {
+	t.Parallel()
 	opener := judge.Build(t, openerPackage)
 	at33(t, judge.Build(t, sourcePackage), opener)
 }

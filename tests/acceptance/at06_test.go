@@ -19,7 +19,10 @@ import (
 // What separates a replay from an authorized retry is a proposal that nobody has
 // approved (docs/requests/T-006.md, items 1 and 2; D-11), and which keys a
 // retry may go to is a cryptographic choice that needs a person.
-func Test_AT_06(t *testing.T) { at06(t, judge.Build(t, sourcePackage)) }
+func Test_AT_06(t *testing.T) {
+	t.Parallel()
+	at06(t, judge.Build(t, sourcePackage))
+}
 
 func at06(t testing.TB, prog judge.Program) {
 	replayedSends(t, prog)

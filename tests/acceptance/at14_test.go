@@ -18,7 +18,10 @@ import (
 // the receiver's own checks of a manifest and its route, and who may connect.
 // The certificate and TLS rules among them are cryptographic choices that need a
 // person (items 1 and 2).
-func Test_AT_14(t *testing.T) { at14(t, judge.Build(t, receiverPackage)) }
+func Test_AT_14(t *testing.T) {
+	t.Parallel()
+	at14(t, judge.Build(t, receiverPackage))
+}
 
 func at14(t testing.TB, prog judge.Program) {
 	for _, isHigh := range []bool{true, false} {

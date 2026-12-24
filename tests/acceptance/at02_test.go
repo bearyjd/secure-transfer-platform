@@ -14,7 +14,10 @@ import (
 // Test_AT_02: a modified authorization is rejected (docs/ACCEPTANCE.md section
 // 3). Each case states the code of the first step of PROTOCOL.md's
 // verification order that fails.
-func Test_AT_02(t *testing.T) { at02(t, judge.Build(t, authorizationPackage)) }
+func Test_AT_02(t *testing.T) {
+	t.Parallel()
+	at02(t, judge.Build(t, authorizationPackage))
+}
 
 func at02(t testing.TB, prog judge.Program) {
 	b := newAuthzBench(t, prog)
