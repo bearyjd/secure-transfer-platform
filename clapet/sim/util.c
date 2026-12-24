@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -131,4 +132,81 @@ int sim_mkdir_p(const char *path)
     if (mkdir(buf, 0750) < 0 && errno != EEXIST)
         return -1;
     return 0;
+}
+
+/*
+ * Landlock, from the kernel's documented interface. Defined here because the
+ * headers of the build image are older than the kernels this runs on.
+ */
+struct ll_ruleset { uint64_t fs, net, scoped; };
+struct ll_path { uint64_t allowed; int32_t parent_fd; } __attribute__((packed));
+
+enum {
+    LL_CREATE = 444, LL_ADD_RULE = 445, LL_RESTRICT_SELF = 446, /* on every architecture */
+    LL_VERSION = 1, LL_RULE_PATH = 1,
+    LL_WRITE_FILE = 1 << 1, LL_READ_FILE = 1 << 2, LL_READ_DIR = 1 << 3,
+    LL_REMOVE_FILE = 1 << 5, LL_MAKE_DIR = 1 << 7, LL_MAKE_REG = 1 << 8,
+    LL_MAKE_SOCK = 1 << 9, LL_MAKE_FIFO = 1 << 10, LL_MAKE_SYM = 1 << 12,
+    LL_FS_1 = (1 << 13) - 1, LL_REFER = 1 << 13, LL_TRUNCATE = 1 << 14, LL_IOCTL_DEV = 1 << 15,
+    LL_NET_TCP = 3,  /* bind and connect */
+    LL_SCOPED = 3,   /* abstract UNIX sockets and signals */
+};
+
+/* The version of Landlock that this kernel has and the container lets be used.
+ * Version 1 cannot allow a move between directories, which both spool contracts
+ * need, so it counts as none. */
+int sim_landlock(void)
+{
+    int abi = (int)syscall(LL_CREATE, 0, 0, LL_VERSION);
+
+    if (abi == 0 || abi == 1)
+        errno = ENOSYS;
+    return abi < 2 ? -1 : abi;
+}
+
+/*
+ * Gives up, for good, every file outside dir, or every file if may is
+ * SIM_FILES_NONE. Descriptors that are open already are not affected. Call it with
+ * no_new_privs set and before any thread is made. Returns the version of
+ * Landlock in force, or -1 if there is none that can be used or applying it
+ * failed.
+ *
+ * Signals and abstract sockets to processes outside are refused from version 6 on.
+ */
+int sim_confine_files(const char *dir, enum sim_files may)
+{
+    int abi = sim_landlock();
+    struct ll_ruleset rules = { LL_FS_1 | LL_REFER, 0, 0 };
+    /* MOVE: read files, and rename or remove whatever kind of file it is. */
+    uint64_t allowed = LL_READ_FILE | LL_READ_DIR | LL_REMOVE_FILE | LL_MAKE_DIR | LL_MAKE_REG |
+                       LL_REFER;
+
+    if (abi < 0)
+        return -1;
+    if (abi >= 3)
+        rules.fs |= LL_TRUNCATE;
+    if (abi >= 4)
+        rules.net = LL_NET_TCP;
+    if (abi >= 5)
+        rules.fs |= LL_IOCTL_DEV;
+    if (abi >= 6)
+        rules.scoped = LL_SCOPED;
+    if (may == SIM_FILES_MOVE)
+        allowed |= LL_MAKE_SOCK | LL_MAKE_FIFO | LL_MAKE_SYM;
+    if (may == SIM_FILES_WRITE)
+        allowed |= LL_WRITE_FILE | LL_TRUNCATE;
+
+    int fd = (int)syscall(LL_CREATE, &rules, sizeof rules, 0);
+    if (fd < 0)
+        return -1;
+    if (may != SIM_FILES_NONE) {
+        struct ll_path rule = { allowed & rules.fs, open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC) };
+        if (rule.parent_fd < 0 || syscall(LL_ADD_RULE, fd, LL_RULE_PATH, &rule, 0) < 0)
+            return -1;
+        close(rule.parent_fd);
+    }
+    if (syscall(LL_RESTRICT_SELF, fd, 0) < 0)
+        return -1;
+    close(fd);
+    return abi;
 }

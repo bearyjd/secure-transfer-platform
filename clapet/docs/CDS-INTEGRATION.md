@@ -41,6 +41,12 @@ Rules for the submitter:
 5. A file in `rejected/` was not sent: bad name, not a regular file, empty,
    or too large. The reason is in the audit log.
 6. The submitter may delete files from `sent/` and `rejected/` at will.
+7. Do not rename a second file to a `<transfer-id>.pkg` that is still in the flow
+   directory. If one arrives while clapet sends the first, clapet logs
+   `replaced`, leaves the second in place and sends it in a later turn. One that replaces
+   a file not yet looked at, or that arrives at the very moment the first is moved
+   to `sent/`, can take its place without a record. The egress side treats the two
+   as "Same id, different content" below says.
 
 ## Receiving (egress side)
 
@@ -85,8 +91,8 @@ directory:
 ```
 
 Components are `ingress:<name>`, `guard`, `egress:<name>`. Records include
-`submitted`, `rejected`, `delivered`, `incomplete`, `conflict`, `corrupt`,
-`write_failed`, per-flow guard counters, and `lost=` if any ring was overrun.
+`submitted`, `replaced`, `rejected`, `delivered`, `incomplete`, `conflict`, `corrupt`,
+`write_failed`, `confined`, per-flow guard counters, and `lost=` if any ring was overrun.
 
 `write_failed` means that the egress could not make, write or read back its
 partial file. `reason=disk_full` is a full disk or quota, or a write that stopped
@@ -99,10 +105,17 @@ be made readable to the ingress side.
 
 ## Limits in this version
 
+- `clapet-sim` needs a Linux kernel with Landlock version 2 or later (5.19), switched
+  on, and a container that lets it be used. Otherwise it does not start.
+- The ingress spool must be on a file system that keeps the inode number of an
+  open file, as local ones do. On another, a file could be sent again and again.
 - One machine. Ingress and egress applications reach clapet through local
   directories or mounted volumes. There is no network leg yet.
 - Throughput about 6 MB/s per flow with the example policy.
 - Up to 32 transfers in progress per egress interface.
+- A long backlog of small files can be lost in both copies if the egress disk
+  finishes files much more slowly than they arrive. The egress holds 32,768
+  cells in memory; after that the log shows `backlog=<name> lost=<cells>`.
 
 ## Conformance
 

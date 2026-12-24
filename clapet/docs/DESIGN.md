@@ -19,7 +19,10 @@ every component --log ring--> [audit] --> standard output
 
 "Not trusted" means the one-way property must hold even if that component is
 fully compromised. A hostile ingress can only write cells, which the guard
-checks. A hostile egress has no writable path toward ingress.
+checks. A hostile egress has no writable ring toward ingress. The file system
+and signals are a second matter: on Linux that depends on the kernel and on how
+the spools are mounted, and it is not complete (see "Process isolation on Linux"
+and `ASSURANCE.md`).
 
 ## The ring (`core/src/ring.c`)
 
@@ -72,11 +75,28 @@ is why each ingress interface has its own ring and its own ingress process.
 ## Reliability without acknowledgement
 
 - Ingress paces itself below the flow's rate so the guard does not drop.
-- Ingress sends each transfer `repeat` times.
+- Ingress sends each transfer `repeat` times. Within a flow, files go one after
+  the other. Flows of one ingress interface that have files waiting take turns
+  cell by cell, and together keep the pace of the fastest of them, so with two
+  equal flows busy each gets half. A file in one flow waits for no more than the
+  directory scan (every 100 ms) and the reading and hashing of one file of each
+  other flow, not for their backlog.
 - Egress tracks received chunks in a bitmap, ignores repeats, and on the
   last chunk re-reads the file, checks the hash, and renames it into place.
 - A transfer with no progress for the timeout is deleted and logged as
   incomplete. Partial files are also cleared at start-up.
+- Finishing a file waits for the disk. A separate thread of the egress keeps
+  copying cells from the ring to private memory meanwhile, up to 32,768 cells
+  (64 MiB, about ten seconds of traffic at the example policy's pace).
+
+This has a limit. The two copies of a small file cross directly after one
+another, so what loses one can lose the other. If small files arrive faster
+than the disk can finish them for so long that the private memory fills, the
+rest is lost in both copies, and the ingress side still sees every file in
+`sent/`. Nothing can tell the sender to slow down, because that would be a path
+from egress to ingress. The egress log then shows `backlog=<name> lost=<cells>`,
+which names no transfer. Cells still in memory when the egress stops are lost
+too.
 
 ## Policy (`tools/policyc.py`)
 
@@ -96,9 +116,37 @@ then closes every ring descriptor, sets `no_new_privs`, and makes itself
 non-dumpable. A receiver therefore holds a read-only mapping and no
 descriptor from which to make another.
 
-If any component exits, the launcher stops all of them. Restarting the
-device is always safe: nothing half-received survives, and unsent files are
-still in the ingress spool.
+Each child then gives up the file system, with Landlock:
+
+| Component | Files it can still open, make, rename or remove |
+| --- | --- |
+| ingress | Below its spool directory: read, rename and remove, not write |
+| guard, audit | None |
+| egress | Below its output directory: read, write, rename and remove |
+
+From version 6 on, `kill` and similar calls on a process outside itself are
+refused, and so are connections to abstract UNIX sockets there, but not to UNIX sockets
+with a name in a directory. That does not
+protect the other components: all run as one user, so each can still change the
+resource limits, priority and CPU set of the others, and have the kernel kill
+them that way. From version 4 on it cannot bind or connect a TCP socket; UDP is
+not refused.
+
+This needs version 2 or later. If the kernel has none, or the container does not
+let it be used, `clapet-sim` says so and exits with status 1 before it starts any
+component. If applying it fails in a component, that component exits and the
+launcher stops all. A version before 6 does not refuse signals, and clapet starts
+all the same: every component says at its start what it got, as `confined
+files=yes signals=yes landlock=<version>`, or `signals=no`. `ASSURANCE.md` lists
+the paths between components that are known to stay open even then; there may be
+others.
+
+If any component exits, the launcher stops all of them. The ingress side can see
+that, so an egress that exits on purpose has a slow path back (see
+`ASSURANCE.md`). Restarting the
+device never releases a half-received file, and files not yet sent are still in
+the ingress spool. Files already in `sent/` that the egress had not finished are
+lost and must be submitted again.
 
 ## Differences from the earlier design specification
 
@@ -120,4 +168,6 @@ still in the ingress spool.
 3. A real clock, fixed domain schedule and cache flushing on seL4.
 4. Measured boot and attestation.
 5. Erasure coding in place of whole-transfer repeats.
-6. Per-component restart in place of stop-all.
+6. Per-component restart in place of stop-all, so that an egress exit is not
+   visible on the ingress side.
+7. A user and mounts of its own for each component.
