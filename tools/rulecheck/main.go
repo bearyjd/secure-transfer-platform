@@ -31,6 +31,11 @@
 // (rule 7): an import of crypto/..., golang.org/x/crypto or a known library of
 // primitives.
 //
+// And, in every Go file that is not a test file, shipped-build-differs
+// (shipped.go): a build constraint outside a short list, a name that limits
+// what builds it, an import of "C"; and assembly or object files. The gate
+// builds with cgo and the images are built without it.
+//
 // tests/acceptance/ has two exceptions, approved with the acceptance test
 // design (docs/requests/T-040.md): test-network is not reported there, and
 // the standard library's crypto may be imported. A third, so that the tests
@@ -77,6 +82,9 @@
 //     library, or through another program;
 //   - crypto: an unlisted library, cgo, go:linkname, or a helper under
 //     tests/acceptance/ that code elsewhere imports;
+//   - the shipped build: a module that go.mod or a go.work replaces with one in
+//     a directory the walk passes over; and code that asks at run time how it
+//     was built;
 //   - judged tests: changed data (a table, an expected value held in a
 //     variable, a testdata file), a changed stand-in, including which of two
 //     types BASE already has a value is of, a package variable that holds a
@@ -193,6 +201,11 @@ func runCommand(ctx context.Context, args []string, stderr io.Writer, lines *[]s
 			return say(2, "usage: rulecheck lint")
 		}
 		fs, err = lint(ctx, root)
+		if err == nil {
+			var differ []finding
+			differ, err = shippedFindings(ctx, root)
+			fs = append(fs, differ...)
+		}
 	case "judged":
 		flags := flag.NewFlagSet("judged", flag.ContinueOnError)
 		flags.SetOutput(stderr)
