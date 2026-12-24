@@ -4,6 +4,7 @@
 /tools/                   @bearyjd
 /scripts/                 @bearyjd
 /schemas/                 @bearyjd
+/internal/crypto/         @bearyjd
 /tests/acceptance/        @bearyjd
 /tests/fixtures/vectors/  @bearyjd
 /tests/gate-selftest/     @bearyjd

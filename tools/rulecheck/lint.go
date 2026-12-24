@@ -256,6 +256,13 @@ type listPackage struct {
 	XTestGoFiles []string
 	ImportMap    map[string]string
 	Module       *struct{ Main bool }
+
+	// What shippedFindings reads besides; Ignored* are left out of this
+	// build, by a constraint or a name.
+	SFiles            []string
+	SysoFiles         []string
+	IgnoredGoFiles    []string
+	IgnoredOtherFiles []string
 }
 
 // checked reports whether the package listed as id is one of the main
@@ -281,7 +288,8 @@ func sortedKeys(pkgs map[string]*listPackage) []string {
 // does not build fails the listing, and so the check.
 func goList(ctx context.Context, root string) (map[string]*listPackage, error) {
 	args := []string{"list", "-deps", "-test", "-export",
-		"-json=ImportPath,Dir,Export,ForTest,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,ImportMap,Module",
+		"-json=ImportPath,Dir,Export,ForTest,GoFiles,CgoFiles,SFiles,SysoFiles,IgnoredGoFiles," +
+			"IgnoredOtherFiles,TestGoFiles,XTestGoFiles,ImportMap,Module",
 		"./..."}
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = root

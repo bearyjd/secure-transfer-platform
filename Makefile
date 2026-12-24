@@ -120,9 +120,7 @@ verify-acceptance: dev-deps
 # A base ref that does not resolve fails the target.
 verify-repeat: dev-deps
 	@if [ -f go.mod ] && [ -n "$(BASE)" ]; then \
-		files=$$(git diff --name-only "$(BASE)...HEAD" -- '*.go') || exit 1; \
-		pkgs=$$(printf '%s\n' $$files | xargs -r -n1 dirname | sort -u | \
-			while read -r d; do if [ -d "$$d" ]; then echo "./$$d"; fi; done); \
+		pkgs=$$(python3 -I scripts/changed-packages.py "$(BASE)") || exit 1; \
 		if [ -n "$$pkgs" ]; then \
 			echo "verify-repeat:" $$pkgs; \
 			$(DEV_RUN) make verify-repeat PKGS="$$(echo $$pkgs)" REPEAT='$(REPEAT)'; \
@@ -371,6 +369,7 @@ verify: in-image vulndb-fresh
 	set -e; \
 	echo "== vet"; go vet ./...; \
 	echo "== rules: no skip, sleep, retry or network in tests; no crypto outside internal/crypto"; go run ./tools/rulecheck lint; \
+	echo "== vet, as the images are built (deploy/podman/Containerfile)"; CGO_ENABLED=0 go vet ./...; \
 	echo "== lint"; golangci-lint run --config $(GOLANGCI_CONFIG) ./...; \
 	echo "== vulnerabilities"; govulncheck -db $(VULNDB) ./...; \
 	module=$$(go list -m); acc=; rest=; \
@@ -384,6 +383,7 @@ verify: in-image vulndb-fresh
 	@echo "== Python tests, side by side"; \
 	set -- tools/test_plan.py tools/test_roadmap.py tools/test_bundle_scope.py tools/test_refdecode.py \
 		tools/test_unit_input.py tools/test_quality_input.py tools/test_mutation_make.py \
+		tools/test_gate_files.py tools/test_verify_repeat.py \
 		$(PLAYBOOK_TESTS)/test_*.py; \
 	for t; do if [ ! -f "$$t" ]; then echo "verify: no Python test file $$t"; exit 1; fi; done; \
 	logs=$$(mktemp -d) || exit 1; \

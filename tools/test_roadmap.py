@@ -254,5 +254,77 @@ class ThirdBatch(unittest.TestCase):
         self.scope(False)
 
 
+BASE_4 = BASE_2 + "".join(task(tid, "lead", ["doc/"]) for tid in
+                          ("T-050", "T-080", "T-153", "T-260", "T-265", "T-278", "T-279"))
+T281 = task("T-281", "lead", [
+    "cmd/control/", "cmd/opener/", "cmd/receiver/", "cmd/source/",
+    "config/receiver-high.example.yaml", "config/receiver-low.example.yaml", "internal/api/",
+    "internal/authorization/wire/", "internal/manifest/", "internal/receipts/", "internal/storage/",
+    "docs/ACCEPTANCE.md", "docs/THREAT-MODEL.md", "docs/requests/T-080.md"], ["T-050", "T-080", "T-153", "T-279"])
+T282 = task("T-282", "lead", [
+    "clapet/sim/", "clapet/tests/", "clapet/docs/", "clapet/Makefile", "clapet/README.md"], ["T-278"])
+T283 = task("T-283", "lead", [
+    "deploy/lab/runner.py", "deploy/lab/tests/test_lab.py", "deploy/podman/README.md",
+    "deploy/podman/appliance.py", "deploy/podman/tests/test_placement.py", "docs/MULTIHOST.md",
+    "docs/PROCESS.md"], ["T-120", "T-260", "T-265"])
+BATCH_4 = T281 + T282 + T283
+
+
+class FourthBatch(unittest.TestCase):
+    base_text = BASE_4
+    setUp = Roadmap.setUp
+    git = Roadmap.git
+    commit = Roadmap.commit
+    scope = Roadmap.scope
+    write = SecondBatch.write
+
+    def test_accepted_as_a_standalone_t008_change(self):
+        self.write(BASE_4 + BATCH_4)
+        self.scope(True)
+        for tid in ("T-003", "T-281", "T-282", "T-283"):
+            self.scope(False, tid)
+
+    def test_refused(self):
+        for name, text in {
+            "another id": BASE_4 + BATCH_4.replace('"T-283"', '"T-284"'),
+            "first role": BASE_4 + T281.replace('"lead"', '"implementer"') + T282 + T283,
+            "second role": BASE_4 + T281 + T282.replace('"lead"', '"infra"') + T283,
+            "third role": BASE_4 + T281 + T282 + T283.replace('"lead"', '"infra"'),
+            "first depends": BASE_4 + T281.replace("'T-050', ", "") + T282 + T283,
+            "second depends": BASE_4 + T281 + T282.replace("'T-278'", "'T-279'") + T283,
+            "third depends": BASE_4 + T281 + T282 + T283.replace("'T-260', ", ""),
+            "wider first path": BASE_4 + T281.replace("internal/api/", "internal/") + T282 + T283,
+            "wider second path": BASE_4 + T281 + T282.replace("clapet/sim/", "clapet/") + T283,
+            "wider third path": BASE_4 + T281 + T282 + T283.replace("deploy/lab/runner.py", "deploy/lab/"),
+            "added path": BASE_4 + T281 + T282 + T283.replace("'docs/PROCESS.md'", "'docs/PROCESS.md', 'Makefile'"),
+            "missing path": BASE_4 + T281.replace("'docs/ACCEPTANCE.md', ", "") + T282 + T283,
+            "first missing": BASE_4 + T282 + T283,
+            "last missing": BASE_4 + T281 + T282,
+            "order": BASE_4 + T282 + T281 + T283,
+            "extra entry": BASE_4 + BATCH_4 + task("T-284", "lead", ["tools/"]),
+            "two batches": BASE_4 + T273 + T276 + BATCH_4,
+            "acceptance": BASE_4 + T281.replace("acceptance = []", 'acceptance = ["AT-01"]') + T282 + T283,
+            "unknown field": BASE_4 + BATCH_4 + "extra = true\n",
+            "existing task": BASE_4.replace("README.md", "tools/") + BATCH_4,
+            "protections": BASE_4.replace('"tools/"', '"other/"') + BATCH_4,
+        }.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(text, BASE_4 + BATCH_4)
+                self.write(text)
+                self.scope(False)
+
+    def test_no_other_file(self):
+        (self.repo / "README.md").write_text("otherwise allowed")
+        self.write(BASE_4 + BATCH_4)
+        self.scope(False)
+
+    def test_no_replay(self):
+        self.write(BASE_4 + BATCH_4)
+        self.git("tag", "-f", "base")
+        self.write(BASE_4 + BATCH_4 + BATCH_4)
+        self.scope(False)
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,17 @@ linters:
     - noctx
     - nolintlint
     - unconvert
+  exclusions:
+    # A "Code generated ... DO NOT EDIT." header is text anyone can write: it
+    # must not switch the linters off.
+    generated: disable
   settings:
+    gosec:
+      config:
+        global:
+          # gosec's own annotation needs no linter name and no reason, which
+          # nolintlint cannot see: it is ignored, so //nolint is the only way.
+          nosec: true
     nolintlint:
       # A suppressed finding must name the linter and say why.
       require-specific: true

@@ -10,8 +10,9 @@
                                     (non-lead) changes more of go.mod than its require lines. Besides its
                                     paths a task may touch docs/requests/TASK.md and its unit spec,
                                     docs/units/TASK.toml. Standalone T-008 plan changes are limited
-                                    to the three reviewed appends (T-272, T-274, T-275 and T-277; T-273
-                                    and T-276; T-278 and T-279) or the T-272 bundle checker amendment.
+                                    to the four reviewed appends (T-272, T-274, T-275 and T-277; T-273
+                                    and T-276; T-278 and T-279; T-281, T-282 and T-283) or the T-272
+                                    bundle checker amendment.
   plan.py decision-changes BASE_REF fail if the diff from BASE_REF touches anything but decision records
   plan.py required TASK             print the acceptance ids that must pass for TASK to merge
   plan.py cloud                     print the L4 ids, which the offline gate does not prove
@@ -328,6 +329,20 @@ ROADMAP_3 = {
         "internal/fileio/", "internal/routing/", "internal/storage/", "deploy/podman/demotool/",
         "docs/CODEMAP.md", "docs/requests/T-011.md", "docs/reviews/dossiers/crypto-mtls.md"]),
 }
+# The fourth batch. The owner approved publishing its work on 2026-12-24.
+ROADMAP_4 = {
+    "T-281": ("lead", ["T-050", "T-080", "T-153", "T-279"], [
+        "cmd/control/", "cmd/opener/", "cmd/receiver/", "cmd/source/",
+        "config/receiver-high.example.yaml", "config/receiver-low.example.yaml", "internal/api/",
+        "internal/authorization/wire/", "internal/manifest/", "internal/receipts/",
+        "internal/storage/", "docs/ACCEPTANCE.md", "docs/THREAT-MODEL.md", "docs/requests/T-080.md"]),
+    "T-282": ("lead", ["T-278"], [
+        "clapet/sim/", "clapet/tests/", "clapet/docs/", "clapet/Makefile", "clapet/README.md"]),
+    "T-283": ("lead", ["T-120", "T-260", "T-265"], [
+        "deploy/lab/runner.py", "deploy/lab/tests/test_lab.py", "deploy/podman/README.md",
+        "deploy/podman/appliance.py", "deploy/podman/tests/test_placement.py", "docs/MULTIHOST.md",
+        "docs/PROCESS.md"]),
+}
 
 
 def bundle_amendment(before, after, old, new):
@@ -386,9 +401,10 @@ def roadmap_changes(task_id, base, files):
         return reject("existing task definitions and protections must stay unchanged")
     # One whole batch at a time: never a part of one, nor two together.
     ids = [t.get("id") for t in added]
-    batch = next((b for b in (ROADMAP, ROADMAP_2, ROADMAP_3) if ids == list(b)), None)
+    batch = next((b for b in (ROADMAP, ROADMAP_2, ROADMAP_3, ROADMAP_4) if ids == list(b)), None)
     if batch is None:
-        return reject("expected exactly T-272, T-274, T-275 and T-277, or T-273 and T-276, or T-278 and T-279, in order")
+        return reject("expected exactly T-272, T-274, T-275 and T-277, or T-273 and T-276, or T-278 and T-279, "
+                      "or T-281, T-282 and T-283, in order")
     for t in added:
         tid = t["id"]
         if (set(t) != {"id", "title", "role", "depends", "paths", "acceptance", "done"}
