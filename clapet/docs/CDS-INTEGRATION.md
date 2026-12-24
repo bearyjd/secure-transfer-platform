@@ -43,7 +43,7 @@ Rules for the submitter:
 6. The submitter may delete files from `sent/` and `rejected/` at will.
 7. Do not rename a second file to a `<transfer-id>.pkg` that is still in the flow
    directory. If one arrives while clapet sends the first, clapet logs
-   `replaced`, leaves the second in place and sends it next. One that replaces
+   `replaced`, leaves the second in place and sends it in a later turn. One that replaces
    a file not yet looked at, or that arrives at the very moment the first is moved
    to `sent/`, can take its place without a record. The egress side treats the two
    as "Same id, different content" below says.
@@ -107,6 +107,8 @@ be made readable to the ingress side.
 
 - `clapet-sim` needs a Linux kernel with Landlock version 2 or later (5.19), switched
   on, and a container that lets it be used. Otherwise it does not start.
+- The ingress spool must be on a file system that keeps the inode number of an
+  open file, as local ones do. On another, a file could be sent again and again.
 - One machine. Ingress and egress applications reach clapet through local
   directories or mounted volumes. There is no network leg yet.
 - Throughput about 6 MB/s per flow with the example policy.

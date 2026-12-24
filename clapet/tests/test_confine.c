@@ -223,11 +223,13 @@ static void make(const char *dir, const char *name)
 }
 
 /* Starts the launcher where the call that Landlock needs first fails with err,
- * as in a container that forbids it, or answers that the version is 1 if err
- * is 0. Returns its exit status. */
-static int start_without_landlock(char **argv, int err)
+ * as in a container that forbids it, or answers with a version that is too low, 0,
+ * if err is 0. Says whether the launcher refused before it started a component. */
+static int refused_without_landlock(char **argv, int err)
 {
-    int status = -1;
+    static const char want[] = "clapet-sim: not started: ";
+    char said[sizeof want] = "";
+    int status = -1, fd = memfd_create("stderr", MFD_CLOEXEC);
     pid_t pid = fork();
 
     if (pid == 0) {
@@ -239,14 +241,16 @@ static int start_without_landlock(char **argv, int err)
         };
         struct sock_fprog filter = { sizeof code / sizeof *code, code };
 
-        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 ||
+        if (dup2(fd, 2) < 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 ||
             prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) < 0)
             _exit(99);
         _exit(launcher_main(7, argv));
     }
-    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
-        return -1;
-    return WEXITSTATUS(status);
+    if (fd < 0 || pid < 0 || waitpid(pid, &status, 0) != pid ||
+        pread(fd, said, sizeof said - 1, 0) < 0)
+        return 0;
+    close(fd);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 1 && !strcmp(said, want);
 }
 
 int main(void)
@@ -283,9 +287,9 @@ int main(void)
     if (failures)
         return 1;
 
-    CHECK(start_without_landlock(argv, ENOSYS) == 1);
-    CHECK(start_without_landlock(argv, EPERM) == 1);
-    CHECK(start_without_landlock(argv, 0) == 1);
+    CHECK(refused_without_landlock(argv, ENOSYS));
+    CHECK(refused_without_landlock(argv, EPERM));
+    CHECK(refused_without_landlock(argv, 0));
     CHECK(atomic_load(&shared->ingress_pid) == 0 && atomic_load(&shared->done) == 0); /* none ran */
     CHECK(abi >= 2); /* this system can confine the components */
     if (failures)

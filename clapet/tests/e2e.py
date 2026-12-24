@@ -136,10 +136,10 @@ def main():
             check(sim.delivered("high", ta).read_bytes() == a, "original delivery not overwritten")
 
             print("a second file takes the name of the one being sent")
-            tr = sim.submit("route-high", os.urandom(6_000_000))
+            tr = sim.submit("route-high", os.urandom(24_000_000))  # several seconds, for a loaded machine
             check(wait_for(lambda: (root / "high/.partial" / f"{tr}.part").exists()), "first file in progress")
             sim.submit("route-high", os.urandom(5001), tid=tr)
-            check(wait_for(lambda: sim.logged(f"submitted flow=route-high id={tr} bytes=6000000")), "first file sent")
+            check(wait_for(lambda: sim.logged(f"submitted flow=route-high id={tr} bytes=24000000"), 60), "first file sent")
             check(wait_for(lambda: sim.logged(f"submitted flow=route-high id={tr} bytes=5001")), "second file sent after it")
             check(wait_for(lambda: (root / "source/route-high/sent" / f"{tr}.pkg").exists()
                            and not (root / "source/route-high" / f"{tr}.pkg").exists()), "second file moved to sent/")
