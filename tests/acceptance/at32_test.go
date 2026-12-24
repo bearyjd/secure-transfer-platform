@@ -12,6 +12,7 @@ import (
 // Test_AT_32: a collected package is opened and the content is the one SOURCE
 // sealed, with its authorization (docs/ACCEPTANCE.md section 13).
 func Test_AT_32(t *testing.T) {
+	t.Parallel()
 	opener := judge.Build(t, openerPackage)
 	at32(t, judge.Build(t, sourcePackage), opener)
 }

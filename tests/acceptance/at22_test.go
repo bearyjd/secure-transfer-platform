@@ -26,7 +26,10 @@ import (
 // show: a file made, changed or removed where it watches, a file in the working
 // directory or HOME, and a content in clear under --state, --spool, HOME or
 // TMPDIR.
-func Test_AT_22(t *testing.T) { at22(t, judge.Build(t, sourcePackage)) }
+func Test_AT_22(t *testing.T) {
+	t.Parallel()
+	at22(t, judge.Build(t, sourcePackage))
+}
 
 func at22(t testing.TB, prog judge.Program) {
 	contentIsBytes(t, prog)

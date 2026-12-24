@@ -17,7 +17,10 @@ import (
 // What a retry is, and what it sends, are proposals that nobody has approved
 // (docs/requests/T-006.md, items 1, 2 and 4; D-11); the second is a
 // cryptographic choice that needs a person.
-func Test_AT_07(t *testing.T) { at07(t, judge.Build(t, sourcePackage)) }
+func Test_AT_07(t *testing.T) {
+	t.Parallel()
+	at07(t, judge.Build(t, sourcePackage))
+}
 
 func at07(t testing.TB, prog judge.Program) {
 	retriedTransfers(t, prog)

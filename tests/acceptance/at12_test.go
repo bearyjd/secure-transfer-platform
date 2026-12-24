@@ -15,7 +15,10 @@ import (
 
 // Test_AT_12: an incomplete package is never marked complete
 // (docs/ACCEPTANCE.md section 4, against the real clapet-sim).
-func Test_AT_12(t *testing.T) { at12(t, judge.Build(t, adapterPackage)) }
+func Test_AT_12(t *testing.T) {
+	t.Parallel()
+	at12(t, judge.Build(t, adapterPackage))
+}
 
 func at12(t testing.TB, prog judge.Program) {
 	completeTransfers(t, prog)

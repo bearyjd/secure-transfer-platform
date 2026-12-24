@@ -18,7 +18,10 @@ import (
 //
 // Which valid receipts are refused and CONTROL's states are provisional
 // (docs/requests/T-005.md, items 15, 16 and 18).
-func Test_AT_18(t *testing.T) { at18(t, judge.Build(t, controlPackage)) }
+func Test_AT_18(t *testing.T) {
+	t.Parallel()
+	at18(t, judge.Build(t, controlPackage))
+}
 
 func at18(t testing.TB, prog judge.Program) {
 	receiptsRefused(t, prog)

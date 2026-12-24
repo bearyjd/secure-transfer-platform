@@ -26,6 +26,7 @@ import (
 // The outbox, eligibility, the bundle's form and what an answer means are
 // provisional (docs/requests/T-005.md, items 5 and 10 to 13).
 func Test_AT_19(t *testing.T) {
+	t.Parallel()
 	at19(t, judge.Build(t, promotionPackage), judge.Build(t, receiverPackage))
 }
 

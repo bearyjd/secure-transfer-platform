@@ -18,7 +18,10 @@ import (
 // (docs/ACCEPTANCE.md section 3). Who is authorized is what the appliance's
 // configuration says (provisional, docs/requests/T-004.md item 3), so a
 // configuration that cannot be used authorizes nobody.
-func Test_AT_05(t *testing.T) { at05(t, judge.Build(t, authorizationPackage)) }
+func Test_AT_05(t *testing.T) {
+	t.Parallel()
+	at05(t, judge.Build(t, authorizationPackage))
+}
 
 func at05(t testing.TB, prog judge.Program) {
 	b := newAuthzBench(t, prog)

@@ -13,7 +13,10 @@ import (
 
 // Test_AT_03: an authorization with an invalid signature is rejected
 // (docs/ACCEPTANCE.md section 3).
-func Test_AT_03(t *testing.T) { at03(t, judge.Build(t, authorizationPackage)) }
+func Test_AT_03(t *testing.T) {
+	t.Parallel()
+	at03(t, judge.Build(t, authorizationPackage))
+}
 
 func at03(t testing.TB, prog judge.Program) {
 	b := newAuthzBench(t, prog)

@@ -18,7 +18,10 @@ import (
 // (docs/requests/T-005.md, item 9). No test can show that a receiver keeps no
 // byte of what it refuses: only the receipts, the outbox and the free id are
 // seen.
-func Test_AT_27(t *testing.T) { at27(t, judge.Build(t, receiverPackage)) }
+func Test_AT_27(t *testing.T) {
+	t.Parallel()
+	at27(t, judge.Build(t, receiverPackage))
+}
 
 func at27(t testing.TB, prog judge.Program) {
 	for _, isHigh := range []bool{true, false} {
