@@ -61,6 +61,7 @@ class FakePodman:
     def __init__(self):
         self.calls, self.networks = [], {}
         self.run = (2, b"usage")  # what `podman run` exits with, and says
+        self.removed = (0, b"")  # and `podman rm`
 
     def __call__(self, *args, check=True, **_):
         self.calls.append(args)
@@ -79,6 +80,8 @@ class FakePodman:
             del self.networks[args[2]]
         elif args[0] == "run":
             code, err = self.run
+        elif args[0] == "rm":
+            code, err = self.removed
         return mock.Mock(returncode=code, stdout=out, stderr=err)
 
 
@@ -160,6 +163,32 @@ class HostTests(Deployment):
                     else:
                         self.assertEqual((started, status), (None, 2))
                         self.assertIn("is not a role of the host", self.stderr)
+
+    def test_a_container_that_an_earlier_run_left_is_removed_first(self):
+        for host in ("transfer", "high-drop", "low-drop"):
+            appliance = self.join(host)
+            for command, role in COMMANDS.items():
+                if role not in self.hosts[host].roles:
+                    continue
+                with self.subTest(host=host, command=command):
+                    self.podman.calls.clear()
+                    started, status = self.run_command(appliance.root, command)
+                    self.assertEqual(status, 0, self.stderr)
+                    if "--replace" in started:
+                        self.assertEqual(self.podman.calls, [])
+                        continue
+                    # Not forced: a run under way keeps its container.
+                    name = started[started.index("--name") + 1]
+                    self.assertEqual(self.podman.calls, [("rm", "--ignore", name)])
+
+    def test_a_run_under_way_is_not_disturbed(self):
+        appliance = self.join("transfer")
+        self.podman.removed = (2, b"cannot remove container as it is running")
+        for command in ("control status", "source status", "run gateway-high"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(appliance.root, command), (None, 2))
+                self.assertIn("wait until it ends", self.stderr)
+                self.assertIn("as it is running", self.stderr)
 
     def test_a_host_is_given_its_directories_and_networks_and_no_other(self):
         sides = {"transfer": {"high", "low"}, "high-drop": {"high"}, "low-drop": {"high", "low"}}
