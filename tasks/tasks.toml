@@ -772,3 +772,32 @@ depends = ["T-011", "T-120"]
 paths = ["cmd/control/", "cmd/gateway/", "cmd/opener/", "cmd/promotion/", "cmd/receiver/", "cmd/source/", "cmd/transferctl/", "internal/audit/", "internal/authorization/check/", "internal/fileio/", "internal/routing/", "internal/storage/", "deploy/podman/demotool/", "docs/CODEMAP.md", "docs/requests/T-011.md", "docs/reviews/dossiers/crypto-mtls.md"]
 acceptance = []
 done = "The equal copies of the bounded file reader and of the directory sync are one package, internal/fileio, which refuses what is not a regular file and has a fuzz test; every limit, and whether a caller refuses or cuts a longer file, stays as it was. Readers and syncs of a program's own state that refuse links stay apart, as they are, and so does demotool's reader. Functions that only tests called are out of the production code. Promotion computes the digest of a whole package only when it sends it; the checks of the package stay. Gateway run-once, receiver serve, promotion, control sync and demotool receipts refuse a GODEBUG setting whose name starts with tls or x509 before they read a configuration file or a key; the first four report CONFIG_INVALID, and a test of each fails without the check. No cryptography, signature or size check, route rule or container restriction changes, nothing under tests/acceptance/ changes, the pull request names every other test it changes or removes and why, and there is less Go code outside test files than before."
+
+# From the review of 2026-12-23: limits and checks the programs, the simulator
+# and the deployment tools lacked.
+[[task]]
+id = "T-281"
+title = "Go programs: limits on what an uploader can make a receiver keep, bounded decoding, and stricter handling of directories and messages"
+role = "lead"
+depends = ["T-050", "T-080", "T-153", "T-279"]
+paths = ["cmd/control/", "cmd/opener/", "cmd/receiver/", "cmd/source/", "config/receiver-high.example.yaml", "config/receiver-low.example.yaml", "internal/api/", "internal/authorization/wire/", "internal/manifest/", "internal/receipts/", "internal/storage/", "docs/ACCEPTANCE.md", "docs/THREAT-MODEL.md", "docs/requests/T-080.md"]
+acceptance = []
+done = "A receiver limits, for each of its two upload roles apart, the bytes of the packages it holds apart, how many of them it holds under one transfer id, the receipts that say the same of one package, and the audit records; it removes nothing to stay within a limit, counts again from its state at start, and never refuses a good package because of one. The values are provisional and docs/requests/T-080.md says what each does when it is reached. The contents of a sealed package are refused above the same number of CBOR items as the package itself, before they are decoded. SOURCE refuses an ingest directory that is not apart from the spool, syncs its state directory whenever it saves a record, and escapes names in its messages as CONTROL does. The opener refuses an output directory it could not sync, and a fault after its rename says that the output is in place. docs/ACCEPTANCE.md names the checks of the ingest and output directories and the fault after the rename, marked provisional, and docs/THREAT-MODEL.md names that fault. Neither names the limits of the receiver: docs/requests/T-080.md says where docs/ACCEPTANCE.md section 7.4 no longer holds because of them, which is left to a later change of the contract. No cryptography, signature check, route rule or container restriction changes, and nothing under tests/acceptance/ changes."
+
+[[task]]
+id = "T-282"
+title = "clapet-sim: confine each component to its directory, keep receiving while the disk is slow, and let flows take turns"
+role = "lead"
+depends = ["T-278"]
+paths = ["clapet/sim/", "clapet/tests/", "clapet/docs/", "clapet/Makefile", "clapet/README.md"]
+acceptance = []
+done = "Each component of clapet-sim gives up, with Landlock, every file outside the directory it needs, and clapet-sim does not start where Landlock version 2 or later cannot be used; a test starts hostile components and tries what they must not do. The egress goes on reading its ring while it finishes files, up to a bound that the documents name. Flows of one ingress take turns cell by cell. A file that takes the name of the one being sent stays in the spool and is sent in a later turn, but for one that arrives at the very moment the first is moved away. The end-to-end test waits for the log record of a delivery instead of looking once, and no check of it is removed. clapet/docs/ says what the confinement does not cover. Nothing is reported from egress to ingress, and the policy, the ring and the guard do not change."
+
+[[task]]
+id = "T-283"
+title = "Deployment tools: refuse a host where a drop would share a routed network, and clean device text before it is printed"
+role = "lead"
+depends = ["T-120", "T-260", "T-265"]
+paths = ["deploy/lab/runner.py", "deploy/lab/tests/test_lab.py", "deploy/podman/README.md", "deploy/podman/appliance.py", "deploy/podman/tests/test_placement.py", "docs/MULTIHOST.md", "docs/PROCESS.md"]
+acceptance = []
+done = "appliance.py refuses to make, join or run a host on which a drop would be on a routed network, and docs/MULTIHOST.md says so, marked provisional. The lab runner prints no control characters of text that comes from a device, and a test shows it. deploy/podman/README.md names the kernel feature that clapet-sim needs. docs/PROCESS.md says that a change to a workflow is judged by its own copy of it. No other container restriction or network changes."
