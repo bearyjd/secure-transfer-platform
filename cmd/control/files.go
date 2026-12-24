@@ -3,39 +3,15 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 )
 
 const outputExists wire.Code = "OUTPUT_EXISTS"
-
-// readFile returns the content of a regular file, or of the file a link leads
-// to, up to one byte more than limit.
-func readFile(path string, limit int) (data []byte, err error) {
-	// Without O_NONBLOCK, opening a pipe nobody writes to would not return.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // Reading the files named is the purpose.
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if closeErr := f.Close(); closeErr != nil && err == nil {
-			data, err = nil, closeErr
-		}
-	}()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	return io.ReadAll(io.LimitReader(f, int64(limit)+1))
-}
 
 // checkNewFile refuses, with OUTPUT_EXISTS, a path that names anything: a link
 // that leads nowhere included. A path that cannot be looked at is a fault.
@@ -80,7 +56,7 @@ func (n newFile) finish(data []byte) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = syncDir(parent(n.path))
+		err = fileio.SyncDir(parent(n.path))
 	}
 	if err != nil {
 		return errors.Join(fmt.Errorf("write the output: %w", err), os.Remove(n.path))
@@ -105,19 +81,3 @@ func parent(path string) string {
 
 // within is the path of a name in a directory, the directory as it is written.
 func within(dir, name string) string { return dir + string(os.PathSeparator) + name }
-
-// syncDir has the names in a directory put on storage.
-func syncDir(path string) error {
-	d, err := os.Open(path) //nolint:gosec // The directory of a file this program writes.
-	if err != nil {
-		return fmt.Errorf("open a directory to sync it: %w", err)
-	}
-	err = d.Sync()
-	if closeErr := d.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return fmt.Errorf("sync a directory: %w", err)
-	}
-	return nil
-}

@@ -25,6 +25,7 @@ import (
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/retrieval"
 )
 
@@ -146,33 +147,16 @@ func configure(o options) (retrieval.Trust, error) {
 	var data [3][]byte
 	for i, f := range []struct {
 		flag, path string
-		limit      int64
+		limit      int
 	}{
 		{"--drop-appliance", o.drop, appliance.Limit},
 		{"--control-appliance", o.control, appliance.Limit},
 		{"--identity", o.identity, maxIdentity},
 	} {
 		var err error
-		if data[i], err = readFile(f.path, f.limit); err != nil {
+		if data[i], err = fileio.ReadAtMost(f.path, f.limit); err != nil {
 			return retrieval.Trust{}, wire.Refusef(retrieval.ConfigInvalid, "%s: %v", f.flag, err)
 		}
 	}
 	return retrieval.Configure(data[0], data[1], data[2])
-}
-
-// readFile reads a file of at most limit bytes.
-func readFile(path string, limit int64) (data []byte, err error) {
-	f, err := os.Open(path) //nolint:gosec // A file the operator names.
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	data, err = io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("longer than %d bytes", limit)
-	}
-	return data, nil
 }

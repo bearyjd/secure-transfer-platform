@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 )
 
 // The directories of a state directory.
@@ -174,11 +176,11 @@ func (s *Store) load(inspect func([]byte) (Receipt, error)) error {
 		}
 		// What is read below may have been named just before a kill: make
 		// it durable before anything is reported from it.
-		if err := syncDir(path); err != nil {
+		if err := fileio.SyncDir(path); err != nil {
 			return err
 		}
 	}
-	if err := syncDir(s.dir); err != nil {
+	if err := fileio.SyncDir(s.dir); err != nil {
 		return err
 	}
 	audits, err := sequence(filepath.Join(s.dir, auditDir), auditSuffix)
@@ -391,7 +393,7 @@ func (s *Store) write(path string, data []byte, replace bool) error {
 	if err != nil {
 		return errors.Join(fmt.Errorf("name the file: %w", err), removeIfThere(temp))
 	}
-	if err := syncDir(filepath.Dir(path)); err != nil {
+	if err := fileio.SyncDir(filepath.Dir(path)); err != nil {
 		s.broken = true
 		return err
 	}
@@ -531,19 +533,6 @@ func writeSynced(path string, data []byte) (err error) {
 	}
 	if err := f.Sync(); err != nil {
 		return fmt.Errorf("sync: %w", err)
-	}
-	return nil
-}
-
-// syncDir makes the names in a directory durable.
-func syncDir(path string) (err error) {
-	f, err := os.Open(path) //nolint:gosec // The receiver's own directory.
-	if err != nil {
-		return fmt.Errorf("sync directory: %w", err)
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("sync directory: %w", err)
 	}
 	return nil
 }

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/crypto/mtls"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
@@ -48,6 +50,9 @@ func newReport() report {
 // changed until all have passed.
 func promote(ctx context.Context, o options, env environment) (done report, err error) {
 	none := report{}
+	if err := mtls.CheckProcess(); err != nil {
+		return none, refuse(codeConfigInvalid, err)
+	}
 	c, err := configure(o, env) // step 1
 	if err != nil {
 		return none, refuse(codeConfigInvalid, err)
@@ -104,6 +109,10 @@ func (c config) forward(ctx context.Context, o options, env environment, st *sta
 	if ok && held.acknowledged {
 		return nil
 	}
+	sum, err := crypto.Sum(found.pkg)
+	if err != nil {
+		return fmt.Errorf("digest of the package: %w", err)
+	}
 	if !ok {
 		envelope, err := c.record(o, env, found)
 		if err != nil {
@@ -124,7 +133,7 @@ func (c config) forward(ctx context.Context, o options, env environment, st *sta
 	if err != nil {
 		return err
 	}
-	id, digest := found.id.String(), hex.EncodeToString(found.packageDigest[:])
+	id, digest := found.id.String(), hex.EncodeToString(sum[:])
 	code, err := c.attempt(ctx, body, id, digest)
 	if err != nil {
 		return err

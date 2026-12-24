@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -177,6 +178,47 @@ func TestConfigurationIsRefused(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 		refusedWith(t, f, configInvalid)
+	}
+}
+
+// A pipe nobody writes to does not keep the start waiting.
+func TestAFileThatIsNotRegularIsRefused(t *testing.T) {
+	for _, flag := range []string{
+		"--appliance", "--signing-key", "--tls-cert", "--tls-key", "--client-ca", "--gateway-cert", "--management-cert",
+	} {
+		f := lowFiles(t)
+		pipe := filepath.Join(f.dir, "pipe")
+		if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for label, path := range map[string]string{"a pipe": pipe, "a directory": f.dir} {
+			f.flags[flag] = path
+			_, err := configure(options{flags: f.flags})
+			if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+				t.Errorf("%s is %s: %v", flag, label, err)
+			}
+			refusedWith(t, f, configInvalid)
+		}
+	}
+}
+
+// A setting that can change TLS stops serve, and not export, which is offline.
+func TestAGODEBUGSettingOfTLSIsRefused(t *testing.T) {
+	f := lowFiles(t)
+	t.Setenv("GODEBUG", "tlsmlkem=0")
+	export := []string{"export", "--appliance", f.flags["--appliance"], "--state", f.flags["--state"],
+		"--transfer", "0190b5a0-1111-7000-8000-000000000001", "--out", filepath.Join(f.dir, "out")}
+	for _, c := range []struct {
+		args    []string
+		code    string
+		blocked bool
+	}{{f.arguments(), configInvalid, true}, {export, notCollected, false}} {
+		var stdout, stderr bytes.Buffer
+		status := run(context.Background(), c.args, testEnvironment(t, &stdout, &stderr))
+		if status != exitRefused || stdout.String() != `{"code":"`+c.code+`"}`+"\n" ||
+			strings.Contains(stderr.String(), "tlsmlkem") != c.blocked {
+			t.Errorf("%s: status %d, %q, %q; want %s", c.args[0], status, &stdout, &stderr, c.code)
+		}
 	}
 }
 

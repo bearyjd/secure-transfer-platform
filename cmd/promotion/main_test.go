@@ -72,6 +72,16 @@ func TestEveryFlagIsRequired(t *testing.T) {
 	}
 }
 
+func TestAGODEBUGSettingOfTLSIsRefused(t *testing.T) {
+	f := newFixture(t)
+	f.put(f.entry(1, shape{}))
+	t.Setenv("GODEBUG", "tlsmlkem=0")
+	f.refusedRun("GODEBUG", "CONFIG_INVALID")
+	if !strings.Contains(f.stderr.String(), "tlsmlkem") || len(f.drops) != 0 {
+		t.Errorf("%d clients: %s", len(f.drops), f.stderr.String())
+	}
+}
+
 func TestConfigurationThatIsRefused(t *testing.T) {
 	for label, spoil := range map[string]func(f *fixture){
 		"no appliance file": func(f *fixture) { f.flags["--appliance"] = filepath.Join(f.dir, "none") },

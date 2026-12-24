@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 )
 
 // Retiring moves batches that the authoritative state holds out of an inbox
@@ -151,7 +152,7 @@ func Retire(inbox, archive string, held func(envelopes [][]byte) (bool, error)) 
 	// The names that were removed are put on storage whether or not the walk
 	// went on to its end.
 	if retired > 0 {
-		if syncErr := syncDir(inbox); syncErr != nil && err == nil {
+		if syncErr := fileio.SyncDir(inbox); syncErr != nil && err == nil {
 			err = fmt.Errorf("audit: retire: the inbox: %w", syncErr)
 		}
 	}

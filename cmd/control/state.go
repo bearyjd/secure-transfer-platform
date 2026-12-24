@@ -11,6 +11,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/audit"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
@@ -69,7 +70,7 @@ func (s store) record(id authorization.TransferID, envelope []byte) (err error) 
 		return errors.New("record the authorization: the record directory is not a directory")
 	}
 	// Every time, in case an earlier run stopped between making it and this.
-	if err := syncDir(s.dir); err != nil {
+	if err := fileio.SyncDir(s.dir); err != nil {
 		return fmt.Errorf("record the authorization: %w", err)
 	}
 
@@ -96,7 +97,7 @@ func (s store) record(id authorization.TransferID, envelope []byte) (err error) 
 	if err := os.Link(unfinished.Name(), s.recordPath(id)); err != nil {
 		return fmt.Errorf("record the authorization: %w", err)
 	}
-	if err := syncDir(records); err != nil {
+	if err := fileio.SyncDir(records); err != nil {
 		return fmt.Errorf("record the authorization: %w", err)
 	}
 	return nil
@@ -106,7 +107,7 @@ func (s store) record(id authorization.TransferID, envelope []byte) (err error) 
 // signed authorization may have. A transfer without a record is refused with
 // UNKNOWN_TRANSFER. The bytes are not verified.
 func (s store) load(id authorization.TransferID) ([]byte, error) {
-	data, err := readFile(s.recordPath(id), authorization.Limit)
+	data, err := fileio.ReadCut(s.recordPath(id), authorization.Limit)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, refuse(unknownTransfer, "this CONTROL has no record of the transfer")
 	}
@@ -185,7 +186,7 @@ func (s store) issued(issuers wire.KeySet) (audit.Issued, error) {
 	}
 	// A record may have been named just before its run was stopped: have it on
 	// storage before anything is reported from it.
-	if err := syncDir(records); err != nil {
+	if err := fileio.SyncDir(records); err != nil {
 		return nil, fmt.Errorf("read the records: %w", err)
 	}
 	return found, nil

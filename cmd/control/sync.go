@@ -12,6 +12,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto/mtls"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 )
 
 // The codes of sync alone (docs/ACCEPTANCE.md section 9.2), which marks the
@@ -69,7 +70,8 @@ func (s synced) exitStatus() int {
 // those that pass. Its checks of the whole run, in order, and each of which
 // changes nothing:
 //
-//	CONFIG_INVALID      the appliance file, the URL, a certificate or key file
+//	CONFIG_INVALID      a GODEBUG setting that can change TLS, the appliance
+//	                    file, the URL, a certificate or key file
 //	STATE_UNAVAILABLE   --state is not an existing directory
 //	STATE_INVALID       a record or a receipt in the state does not verify
 //	                    (provisional, docs/requests/T-100.md)
@@ -80,6 +82,9 @@ func (s synced) exitStatus() int {
 // The first three open no connection. The drop is HIGH-DROP, by this program's
 // own route: it is never taken from the URL, a file or an answer.
 func syncReceipts(a syncArgs, env environment) (any, error) {
+	if err := mtls.CheckProcess(); err != nil {
+		return nil, invalidConfig("%v", err)
+	}
 	config, err := loadConfig(a.appliance)
 	if err != nil {
 		return nil, err
@@ -148,7 +153,7 @@ func highDrop(a syncArgs) (drop, error) {
 		{"--client-cert", a.clientCert, &files.ClientCert},
 		{"--client-key", a.clientKey, &files.ClientKey},
 	} {
-		data, err := readFile(f.path, crypto.ParserCeiling)
+		data, err := fileio.ReadCut(f.path, crypto.ParserCeiling)
 		if err != nil {
 			return nil, invalidConfig("the file of %s cannot be read: %v", f.flag, err)
 		}

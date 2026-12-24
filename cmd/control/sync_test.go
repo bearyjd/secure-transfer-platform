@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -633,4 +634,42 @@ func TestSyncAndStatusUsage(t *testing.T) {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}
+}
+
+// A setting that can change TLS stops sync, and none of the commands that are
+// offline.
+func TestAGODEBUGSettingOfTLSStopsOnlySync(t *testing.T) {
+	b := newBench(t)
+	t.Setenv("GODEBUG", "tlsmlkem=0")
+	x := b.transfer("HIGH")
+	b.label(x.id.String(), nil)
+	inbox, archive := b.inboxDir(), b.archiveDir()
+	name, data := b.batch(b.receipt(x, receipts.High))
+	b.put(inbox, name, data)
+
+	before := b.tree()
+	var stdout, stderr bytes.Buffer
+	status := run(b.syncArguments(nil), environment{
+		stdout: &stdout, stderr: &stderr,
+		connect: func(syncArgs) (drop, error) {
+			t.Error("a refused sync made a client")
+			return nil, errors.New("no client")
+		},
+	})
+	r := result{status, stdout.String(), stderr.String()}
+	answered(t, r, exitRefused, `{"code":"CONFIG_INVALID"}`)
+	if !strings.Contains(r.stderr, "tlsmlkem") || !maps.Equal(before, b.tree()) {
+		t.Errorf("the refusal said %q, or changed something", r.stderr)
+	}
+	// It comes before the configuration is read.
+	r = b.run(b.syncArguments(flags{"--appliance": value(b.path("none"))}))
+	answered(t, r, exitRefused, `{"code":"CONFIG_INVALID"}`)
+	if !strings.Contains(r.stderr, "tlsmlkem") {
+		t.Errorf("without an appliance file the refusal said %q", r.stderr)
+	}
+
+	answered(t, b.run(b.importArguments(inbox, nil)), exitDone,
+		imported([]string{accepted(0, x, "HIGH", "COLLECTED")}, nil, 0))
+	b.wantState(x, audit.Reconciled)
+	answered(t, b.run(b.retireArguments(inbox, archive, nil)), exitDone, retiredLine(1, nil, 0))
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
@@ -21,10 +22,10 @@ import (
 //
 //	<state>/receipts/<digest>.receipts
 //
-// Each file is one batch: the receipts that one Record kept, as a CBOR array of
+// Each file is one batch: the receipts that one call kept, as a CBOR array of
 // byte strings, each the whole signed envelope. Its name is the SHA-256 of the
 // file in lowercase hexadecimal. A file appears under that name only when it is
-// complete, so the receipts of one Record are kept all together or not at all:
+// complete, so the receipts of one call are kept all together or not at all:
 // a run that is killed cannot keep one of two receipts that disagree. A file is
 // never rewritten or removed. Names beginning with a dot are unfinished writes
 // and mean nothing.
@@ -109,10 +110,10 @@ func (l *Ledger) load(issued func() (Issued, error)) error {
 			return fmt.Errorf("%q: %w", name, err)
 		}
 	}
-	if err := syncDir(l.dir()); err != nil {
+	if err := fileio.SyncDir(l.dir()); err != nil {
 		return err
 	}
-	return syncDir(l.state)
+	return fileio.SyncDir(l.state)
 }
 
 // list returns what the ledger's directory holds, and false where there is
@@ -185,7 +186,7 @@ func (l *Ledger) keep(digest crypto.Digest, r receipts.Receipt) {
 	l.byID[r.TransferID] = append(l.byID[r.TransferID], r)
 }
 
-// Verdict is what Record says of one receipt.
+// Verdict is what RecordEach and RecordAll say of one receipt.
 type Verdict struct {
 	// Refused is the code of the check that failed, and empty for a receipt
 	// that passed.
@@ -193,32 +194,18 @@ type Verdict struct {
 	// Receipt is the receipt that passed. It is the zero value where Refused is
 	// not empty.
 	Receipt receipts.Receipt
-	// New says that this Record is what put the receipt in the ledger: it was
+	// New says that this call is what put the receipt in the ledger: it was
 	// not there, and no earlier element of the same list is the same bytes.
 	New bool
 }
 
-// Record judges each envelope with Check and records, durably and all together,
-// those that pass and are not recorded yet. It returns a verdict for each, in
-// order. A refused one changes nothing and does not keep the others out.
-//
-// On an error no verdict is returned, and whether the receipts were recorded is
-// known only to the next Open. A list of millions of envelopes costs a verdict
-// for each; RecordEach costs none.
-func (l *Ledger) Record(envelopes [][]byte) ([]Verdict, error) {
-	verdicts := make([]Verdict, len(envelopes))
-	if err := l.RecordEach(envelopes, func(position int, v Verdict) { verdicts[position] = v }); err != nil {
-		return nil, err
-	}
-	return verdicts, nil
-}
-
-// RecordEach is Record for a caller that keeps no list of verdicts: it passes
-// each verdict, in order, to each, which is called once for each envelope and
-// before anything is written, and the ledger itself holds none. What it holds
-// beyond the batch is bounded by the bytes of the envelopes, not by their
-// number, so that a list of millions of empty ones costs no more than the
-// list.
+// RecordEach judges each envelope with Check and records, durably and all
+// together, those that pass and are not recorded yet. A refused one changes
+// nothing and does not keep the others out. It passes each verdict, in order,
+// to each, which is called once for each envelope and before anything is
+// written, and the ledger itself holds none. What it holds beyond the batch is
+// bounded by the bytes of the envelopes, not by their number, so that a list
+// of millions of empty ones costs no more than the list.
 //
 // On an error the verdicts passed so far mean nothing, and whether the
 // receipts were recorded is known only to the next Open.
@@ -230,7 +217,7 @@ func (l *Ledger) RecordEach(envelopes [][]byte, each func(position int, v Verdic
 	return l.commit(batch, fresh)
 }
 
-// RecordAll is Record for envelopes that are kept together or not at all: if
+// RecordAll is RecordEach for envelopes that are kept together or not at all: if
 // any envelope is refused, nothing is recorded, and RecordAll returns the code
 // of the first one that is and no verdicts. Otherwise it records the ones not
 // recorded yet in one batch, and returns a verdict for each, in order. It
@@ -357,7 +344,7 @@ func (l *Ledger) write(batch []any) (err error) {
 		return fmt.Errorf("%s is not a directory: %w", ledgerDir, ErrInvalid)
 	}
 	// Every time, in case an earlier run stopped between making it and this.
-	if err := syncDir(l.state); err != nil {
+	if err := fileio.SyncDir(l.state); err != nil {
 		return err
 	}
 	temp, err := os.CreateTemp(l.dir(), unfinished)
@@ -394,7 +381,7 @@ func (l *Ledger) write(batch []any) (err error) {
 			return fmt.Errorf("another content under a batch's name: %w", ErrInvalid)
 		}
 	}
-	return syncDir(l.dir())
+	return fileio.SyncDir(l.dir())
 }
 
 // readBatch returns the content of a regular file of at most maxBatchSize
@@ -425,20 +412,4 @@ func readBatch(path string) (data []byte, err error) {
 		return nil, fmt.Errorf("a batch is too long: %w", ErrInvalid)
 	}
 	return data, nil
-}
-
-// syncDir has the names in a directory put on storage.
-func syncDir(path string) error {
-	d, err := os.Open(path) //nolint:gosec // A directory of the program's own state.
-	if err != nil {
-		return fmt.Errorf("open a directory to sync it: %w", err)
-	}
-	err = d.Sync()
-	if closeErr := d.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return fmt.Errorf("sync a directory: %w", err)
-	}
-	return nil
 }

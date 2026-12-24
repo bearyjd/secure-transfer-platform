@@ -20,12 +20,12 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 )
 
 const (
@@ -95,29 +95,6 @@ func plainDecimal(value string) (int64, error) {
 	return n, nil
 }
 
-// readFile returns the content of a regular file, or of the file a link leads
-// to, up to one byte more than limit.
-func readFile(path string, limit int) (data []byte, err error) {
-	// Without O_NONBLOCK, opening a pipe nobody writes to would not return.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // Reading the files named is the purpose.
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if closeErr := f.Close(); closeErr != nil && err == nil {
-			data, err = nil, closeErr
-		}
-	}()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	return io.ReadAll(io.LimitReader(f, int64(limit)+1))
-}
-
 // accepted is the line of an accepted authorization. It carries no provenance.
 type accepted struct {
 	Result              string `json:"result"`
@@ -173,7 +150,7 @@ func run(args []string, stdout, stderr io.Writer, system func() time.Time) int {
 // is a refusal; one without is a fault.
 func verify(a arguments, system func() time.Time) (authorization.Record, error) {
 	var none authorization.Record
-	config, err := readFile(a.appliance, appliance.Limit)
+	config, err := fileio.ReadCut(a.appliance, appliance.Limit)
 	if err != nil {
 		return none, wire.Refusef(authorization.ConfigInvalid, "the appliance file cannot be read: %w", err)
 	}
@@ -188,7 +165,7 @@ func verify(a arguments, system func() time.Time) (authorization.Record, error) 
 	}
 	// Read only now: what the configuration and the clock refuse does not
 	// depend on the authorization.
-	envelope, err := readFile(a.authorization, authorization.Limit)
+	envelope, err := fileio.ReadCut(a.authorization, authorization.Limit)
 	if err != nil {
 		return none, fmt.Errorf("the authorization file cannot be read: %w", err)
 	}

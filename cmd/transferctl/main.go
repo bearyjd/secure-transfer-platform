@@ -56,7 +56,6 @@ const (
 // The refusals of this program that no record's verification gives.
 const (
 	configInvalid     wire.Code = "CONFIG_INVALID"
-	testClockRefused  wire.Code = "TEST_CLOCK_REFUSED"
 	productionRefused wire.Code = "PRODUCTION_REFUSED"
 	outputExists      wire.Code = "OUTPUT_EXISTS"
 	badRoute          wire.Code = "BAD_ROUTE"

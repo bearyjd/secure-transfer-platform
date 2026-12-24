@@ -7,6 +7,7 @@ import (
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 )
 
 // The codes of issue (docs/ACCEPTANCE.md section 9.1), which marks the program
@@ -75,7 +76,7 @@ func issue(a issueArgs, env environment) (any, error) {
 		return nil, refuse(badValidity, "--valid-for is not seconds, at least 1, that end by the contract's largest time")
 	}
 	// 6: the five Ws.
-	data, err := readFile(a.provenance, provenanceLimit)
+	data, err := fileio.ReadCut(a.provenance, provenanceLimit)
 	if err != nil {
 		return nil, fmt.Errorf("issue: read the provenance file: %w", err)
 	}

@@ -83,6 +83,7 @@ Each line is taken from the package's doc comment, which says more.
 | `internal/queue` | A gateway's persistent queue (ACCEPTANCE section 6) |
 | `internal/queue/pkgrecord` | Reads records 3 and 4 of PROTOCOL |
 | `internal/api` | The HTTP interface of a receiver, HIGH-DROP or LOW-DROP (ACCEPTANCE section 7) |
+| `internal/fileio` | Reads a regular file up to a limit, and puts the names in a directory on storage |
 | `internal/storage` | Keeps what a receiver must remember, in files (ACCEPTANCE sections 7.2 and 7.6), and gives a collected package byte for byte to the offline export |
 | `internal/retrieval` | Opens an export of a drop offline: reads it, verifies the receipt and the package, decrypts and verifies the sealed contents (ACCEPTANCE sections 12.2 and 13) |
 | `internal/retrieval/retrievaltest` | Makes synthetic appliance records, packages and exports for tests of retrieval |

@@ -3,14 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"syscall"
 
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto/mtls"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
@@ -46,7 +44,7 @@ func configure(o options, env environment) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
-	data, err := readFile(o.flags["--appliance"], appliance.Limit)
+	data, err := fileio.ReadAtMost(o.flags["--appliance"], appliance.Limit)
 	if err != nil {
 		return config{}, fmt.Errorf("--appliance: %w", err)
 	}
@@ -81,7 +79,7 @@ func configure(o options, env environment) (config, error) {
 		{"--server-ca", &files.ServerCA}, {"--server-cert", &files.ServerCert},
 		{"--client-cert", &files.ClientCert}, {"--client-key", &files.ClientKey},
 	} {
-		if *file.into, err = readFile(o.flags[file.flag], maxPEM); err != nil {
+		if *file.into, err = fileio.ReadAtMost(o.flags[file.flag], maxPEM); err != nil {
 			return config{}, fmt.Errorf("%s: %w", file.flag, err)
 		}
 	}
@@ -145,7 +143,7 @@ func (c *config) keys(record appliance.Config, signingKeyFile string) error {
 		return fmt.Errorf("the promotion-signing keys: %w", err)
 	}
 
-	seed, err := readFile(signingKeyFile, crypto.SeedSize)
+	seed, err := fileio.ReadAtMost(signingKeyFile, crypto.SeedSize)
 	if err != nil {
 		return fmt.Errorf("--signing-key: %w", err)
 	}
@@ -166,30 +164,4 @@ func (c *config) keys(record appliance.Config, signingKeyFile string) error {
 		}
 	}
 	return errors.New("--signing-key is not an own promotion-signing key of the appliance")
-}
-
-// readFile returns the content of a regular file, or of the file a link leads
-// to, of at most limit bytes.
-func readFile(path string, limit int) (data []byte, err error) {
-	// Without O_NONBLOCK, opening a pipe nobody writes to would not return.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // Reading the files named is the purpose.
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > limit {
-		return nil, fmt.Errorf("longer than %d bytes", limit)
-	}
-	return data, nil
 }

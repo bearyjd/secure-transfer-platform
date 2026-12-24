@@ -8,6 +8,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/receipts"
 )
 
@@ -50,7 +51,7 @@ func authorizationVerify(values map[string]string, env environment) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	envelope, err := readFile(values["--authorization"], authorization.Limit)
+	envelope, err := fileio.ReadCut(values["--authorization"], authorization.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("the authorization file: %w", err)
 	}
@@ -91,7 +92,7 @@ func packageInspect(values map[string]string, _ environment) (any, error) {
 	if err != nil {
 		return nil, refuse(configInvalid, "%v", err)
 	}
-	data, err := readFile(values["--package"], wire.ParserCeiling)
+	data, err := fileio.ReadCut(values["--package"], wire.ParserCeiling)
 	if err != nil {
 		return nil, fmt.Errorf("the package file: %w", err)
 	}
@@ -151,7 +152,7 @@ func receiptVerify(values map[string]string, _ environment) (any, error) {
 	if err != nil {
 		return nil, refuse(configInvalid, "%v", err)
 	}
-	envelope, err := readFile(values["--receipt"], receipts.ReceiptLimit)
+	envelope, err := fileio.ReadCut(values["--receipt"], receipts.ReceiptLimit)
 	if err != nil {
 		return nil, fmt.Errorf("the receipt file: %w", err)
 	}

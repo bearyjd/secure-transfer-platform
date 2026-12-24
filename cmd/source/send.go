@@ -10,6 +10,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/ingestion"
 	"github.com/bearyjd/secure-transfer-platform/internal/manifest"
 	"github.com/bearyjd/secure-transfer-platform/internal/routing"
@@ -40,7 +41,7 @@ type accepted struct {
 // send and of retry. It returns the envelope byte for byte as given.
 func authorized(a arguments, s setup) ([]byte, authorization.Record, error) {
 	var none authorization.Record
-	envelope, err := readFile(a.authorization, authorization.Limit)
+	envelope, err := fileio.ReadCut(a.authorization, authorization.Limit)
 	if err != nil {
 		return nil, none, fmt.Errorf("the authorization file cannot be read: %w", err)
 	}

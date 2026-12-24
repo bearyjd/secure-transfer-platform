@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/appliance"
 	"github.com/bearyjd/secure-transfer-platform/internal/authorization/wire"
 	"github.com/bearyjd/secure-transfer-platform/internal/crypto"
+	"github.com/bearyjd/secure-transfer-platform/internal/fileio"
 	"github.com/bearyjd/secure-transfer-platform/internal/policy"
 	"github.com/bearyjd/secure-transfer-platform/internal/routing"
 )
@@ -113,7 +113,7 @@ func configure(a arguments, sys system) (setup, []byte, error) {
 	invalid := func(cause error) (setup, []byte, error) {
 		return setup{}, nil, wire.Refusef(authorization.ConfigInvalid, "%v", cause)
 	}
-	record, err := readFile(a.appliance, appliance.Limit)
+	record, err := fileio.ReadCut(a.appliance, appliance.Limit)
 	if err != nil {
 		return invalid(fmt.Errorf("the appliance file: %w", err))
 	}
@@ -161,7 +161,7 @@ func ownKeys(config appliance.Config) (wire.KeySet, error) {
 // signingKey reads the seed of one of the appliance's own manifest-signing keys:
 // exactly 32 bytes.
 func signingKey(path string, config appliance.Config) (crypto.SigningKey, error) {
-	seed, err := readFile(path, crypto.SeedSize)
+	seed, err := fileio.ReadCut(path, crypto.SeedSize)
 	if err != nil {
 		return crypto.SigningKey{}, fmt.Errorf("the signing key file: %w", err)
 	}
@@ -180,7 +180,7 @@ func signingKey(path string, config appliance.Config) (crypto.SigningKey, error)
 
 // readPolicy is step 4: the policy file can be read and has its form.
 func readPolicy(path string) (policy.Policy, error) {
-	data, err := readFile(path, policy.Limit)
+	data, err := fileio.ReadCut(path, policy.Limit)
 	if err != nil {
 		return policy.Policy{}, wire.Refusef(policy.Invalid, "the policy file: %v", err)
 	}
@@ -267,28 +267,4 @@ func within(path string, dir fs.FileInfo) (bool, error) {
 // openState opens and locks the state directory.
 func openState(path string) (*journal.Journal, error) {
 	return journal.Open(path)
-}
-
-// readFile returns the content of a regular file, or of the file a link leads
-// to, up to one byte more than limit: whoever judges the content sees that it is
-// over.
-func readFile(path string, limit int) (data []byte, err error) {
-	// Without O_NONBLOCK, opening a pipe nobody writes to would not return.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // Reading the files named is the purpose.
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if closeErr := f.Close(); closeErr != nil && err == nil {
-			data, err = nil, closeErr
-		}
-	}()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	return io.ReadAll(io.LimitReader(f, int64(limit)+1))
 }
