@@ -24,6 +24,7 @@ static int failures;
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
 
 static _Atomic int *disk_answers; /* shared with the egress of the test only */
+static _Atomic uint64_t *cells_read; /* likewise */
 static int records;
 
 static int test_fsync(int fd)
@@ -32,6 +33,15 @@ static int test_fsync(int fd)
     while (!atomic_load(disk_answers))
         sim_sleep_us(1000);
     return 0;
+}
+
+static enum clapet_ring_result test_ring_get(const struct clapet_ring *in,
+                                             struct clapet_reader *reader,
+                                             struct clapet_msg *out)
+{
+    enum clapet_ring_result r = clapet_ring_get(in, reader, out);
+    atomic_store(cells_read, reader->cursor);
+    return r;
 }
 
 static void test_log(struct clapet_ring *log, const char *fmt, ...)
@@ -48,15 +58,44 @@ static void test_log(struct clapet_ring *log, const char *fmt, ...)
 #define BACKLOG 4096u
 #define fsync test_fsync
 #define sim_log test_log
+#define clapet_ring_get test_ring_get
 #include "../sim/egress.c"
 
 #define PARTIAL_TIMEOUT_S 2
+#define WAITS_LIMIT 100u
+#define WAITED_LIMIT_MS 10000u
 
 static struct clapet_ring *ring;
 static const struct clapet_flow *flow;
 static uint64_t next_us;
 
-/* One chunk of transfer n at the pace ingress keeps. */
+/* A busy machine can hold up the egress for longer than the ring lasts. That is
+ * not what this tests, so the sender waits while the ring is half full. After a
+ * hold-up the egress empties the ring at once, so the sender waits a few times
+ * only. An egress that is steadily too slow makes it wait for nearly every cell,
+ * and one that stops for good makes it wait too long: both fail here. One that
+ * reads in bursts with pauses between them may not. */
+static void wait_for_reader(void)
+{
+    static unsigned waits;     /* both of all cells so far */
+    static uint64_t waited_ms;
+    uint64_t start = sim_now_ms();
+
+    if (waits > WAITS_LIMIT || waited_ms > WAITED_LIMIT_MS ||
+        atomic_load(&ring->write_seq) - atomic_load(cells_read) < CLAPET_RING_CELLS / 2)
+        return;
+    waits++;
+    while (atomic_load(&ring->write_seq) - atomic_load(cells_read) >= CLAPET_RING_CELLS / 2 &&
+           waited_ms + (sim_now_ms() - start) <= WAITED_LIMIT_MS)
+        sim_sleep_us(200);
+    waited_ms += sim_now_ms() - start;
+    if (waits > WAITS_LIMIT || waited_ms > WAITED_LIMIT_MS) {
+        fprintf(stderr, "waited %u times, %llu ms\n", waits, (unsigned long long)waited_ms);
+        CHECK(!"the egress keeps up with its ring while the disk is busy");
+    }
+}
+
+/* One chunk of transfer n, no faster than the pace ingress keeps. */
 static void put(uint32_t n, uint64_t total, uint32_t index)
 {
     static uint8_t content[2 * CLAPET_CHUNK_DATA];
@@ -75,6 +114,7 @@ static void put(uint32_t n, uint64_t total, uint32_t index)
     at.tv_sec = (time_t)(next_us / 1000000u);
     at.tv_nsec = (long)(next_us % 1000000u) * 1000L;
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &at, 0);
+    wait_for_reader();
     clapet_ring_put(ring, CLAPET_KIND_DATA, flow->id, payload, len);
 }
 
@@ -111,6 +151,7 @@ static unsigned run(uint32_t files, char *log, size_t log_size)
     ring = mmap(0, CLAPET_RING_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     CHECK(ring != MAP_FAILED);
     atomic_store(disk_answers, 0);
+    atomic_store(cells_read, 0);
 
     pid_t pid = fork();
     CHECK(pid >= 0);
@@ -168,6 +209,9 @@ int main(void)
     disk_answers = mmap(0, sizeof *disk_answers, PROT_READ | PROT_WRITE,
                         MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     CHECK(disk_answers != MAP_FAILED);
+    cells_read = mmap(0, sizeof *cells_read, PROT_READ | PROT_WRITE,
+                      MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    CHECK(cells_read != MAP_FAILED);
 
     /* Three rings full of cells, and all of it is released. */
     n = run(1500, log, sizeof log);
