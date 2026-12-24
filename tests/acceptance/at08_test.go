@@ -24,7 +24,10 @@ import (
 // rows open packages with keys the test made and read the sealed contents
 // (opened_test.go; item 15); the others see only how many stanzas a ciphertext
 // has.
-func Test_AT_08(t *testing.T) { at08(t, judge.Build(t, sourcePackage)) }
+func Test_AT_08(t *testing.T) {
+	t.Parallel()
+	at08(t, judge.Build(t, sourcePackage))
+}
 
 func at08(t testing.TB, prog judge.Program) {
 	releasedByRoute(t, prog)

@@ -13,7 +13,10 @@ import (
 // checks the signed manifest and binds the ciphertext to it before anything
 // else; a package that fails is quarantined with the contract's code and never
 // sent, and it keeps no good package under its id out.
-func Test_AT_11(t *testing.T) { at11(t, judge.Build(t, gatewayPackage)) }
+func Test_AT_11(t *testing.T) {
+	t.Parallel()
+	at11(t, judge.Build(t, gatewayPackage))
+}
 
 func at11(t testing.TB, prog judge.Program) {
 	corruptedAtIntake(t, prog, records.HighGateway)

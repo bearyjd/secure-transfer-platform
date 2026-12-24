@@ -10,7 +10,10 @@ import (
 // Test_AT_04: an expired authorization is rejected (docs/ACCEPTANCE.md
 // sections 2.5 and 3). An authorization is valid exactly when
 // issued_at <= now < expires_at (provisional, docs/requests/T-004.md item 1).
-func Test_AT_04(t *testing.T) { at04(t, judge.Build(t, authorizationPackage)) }
+func Test_AT_04(t *testing.T) {
+	t.Parallel()
+	at04(t, judge.Build(t, authorizationPackage))
+}
 
 // moment is one run of the program on an authorization with a window.
 type moment struct {

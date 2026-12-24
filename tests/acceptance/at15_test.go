@@ -17,7 +17,10 @@ import (
 //
 // This says nothing about which limit a service passes: no acceptance id
 // covers a gateway's size limit today.
-func Test_AT_15(t *testing.T) { at15(t, judge.Build(t, adapterPackage)) }
+func Test_AT_15(t *testing.T) {
+	t.Parallel()
+	at15(t, judge.Build(t, adapterPackage))
+}
 
 // limit is the configured limit of most cases here, below every limit of the
 // device and the contract.

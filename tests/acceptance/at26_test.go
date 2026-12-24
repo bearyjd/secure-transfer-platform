@@ -20,7 +20,10 @@ import (
 // That a production SOURCE sends nothing is a proposal that nobody has approved
 // (docs/requests/T-006.md, item 7), and which keys SOURCE accepts is a
 // cryptographic choice that needs a person (items 3 and 5).
-func Test_AT_26(t *testing.T) { at26(t, judge.Build(t, sourcePackage)) }
+func Test_AT_26(t *testing.T) {
+	t.Parallel()
+	at26(t, judge.Build(t, sourcePackage))
+}
 
 func at26(t testing.TB, prog judge.Program) {
 	acceptedAndOverTheLimit(t, prog)
