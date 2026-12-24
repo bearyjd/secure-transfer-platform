@@ -4,7 +4,7 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` through #166, and go stale at
+given with it. The figures are for `origin/main` through #PR279, and go stale at
 the next merge; recompute them rather than trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -30,8 +30,8 @@ None has a date. Each says what is true now.
 3. **Factory tooling:** T-204, T-212, T-220, T-221, T-230, T-231, T-240 and
    T-241 are merged (#62, #57, #49, #55, #64, #66, #68, #71), all
    PROVISIONAL. T-271 (#152), T-274 (#161) and the gate self-test fixtures for
-   T-220's checks (T-275, #166) followed. Not finished or not shown: the CI
-   half of T-204, a recorded run of the composed playbooks on a Paseo daemon,
+   T-220's checks (T-275, #166) followed, and the CI half of T-204 (#177).
+   Not shown: a recorded run of the composed playbooks on a Paseo daemon,
    any scheduled canary run. See "Not done" and "Not proven".
 4. **The cloud L4 test, AT-20 and AT-21.** Unproven. A run of `l4.sh`
    from `main` (`bbe30be`, 2026-12-15) found every probe as expected, destroyed
@@ -66,13 +66,11 @@ None has a date. Each says what is true now.
 
 ## Where the plan stands
 
-`python3 -I tools/plan.py check` reports 74 tasks and 33 acceptance tests.
-`python3 -I tools/plan.py done` lists 70 task ids, found in the commit subjects
+`python3 -I tools/plan.py check` reports 76 tasks and 33 acceptance tests.
+`python3 -I tools/plan.py done` lists 72 task ids, found in the commit subjects
 on `origin/main`. **That is a count of ids, not of finished tasks:** a plan
-commit, or a part of a task, that carries a task id counts. One listed id is
-**not done**: T-204, whose CI half is missing. So 69 of the 74 tasks are done,
-and 5 are not: T-204, T-267, T-268, T-900 and T-901. (The 70 is what the
-command gives; the 69 is after correcting for T-204 by hand.)
+commit, or a part of a task, that carries a task id counts. Four of the
+76 are not done: T-267, T-268, T-900 and T-901.
 
 Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -80,11 +78,12 @@ Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 | --- | --- |
 | Contracts, decisions, documents and licence | T-001 to T-008, T-156, T-260, T-269, T-270 |
 | Crypto and tests | T-010, T-011, T-012, T-040, T-041, T-042, T-251, T-252, T-272, T-273 |
-| The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110 |
+| The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110, T-279 |
+| The software cross-domain device | T-278 |
 | Retrieval: export and the opener | T-150, T-151, T-152, T-153, T-154, T-155 |
 | Containers, release images, cloud test environment, soak | T-120, T-130, T-140, T-276, T-277, T-300 |
 | Roles on several hosts | T-261, T-262, T-263, T-264, T-265, T-266 |
-| Gate and factory tooling | T-200, T-201, T-202, T-203, T-205, T-206, T-210, T-211, T-212, T-220, T-221, T-222, T-230, T-231, T-240, T-241, T-250, T-271, T-274, T-275 |
+| Gate and factory tooling | T-200, T-201, T-202, T-203, T-204, T-205, T-206, T-210, T-211, T-212, T-220, T-221, T-222, T-230, T-231, T-240, T-241, T-250, T-271, T-274, T-275 |
 
 A task counted done here may still be PROVISIONAL: built on a recommended
 option that no person has confirmed. Its choices are in `docs/requests/`. Some
@@ -96,14 +95,14 @@ not been shown:
 | T-130 | Its done line, one command that builds, runs the L4 suite and leaves nothing behind, was shown once from `main` on 2026-12-15; the record is not in the repository |
 | T-156 | No record that a person has read the architecture and threat model text |
 | T-260 | No record that a person has read `docs/MULTIHOST.md`; its choices are PROVISIONAL |
-| T-264 | The units were generated and checked as text; none was enabled or started |
+| T-264 | No record in the repository of a host that ran the units. Agents ran them on rented hosts with synthetic data; the records are on the build host |
 | T-265 | The runner and its tests use a fake host; no run on a real device or over ssh is recorded |
 | T-212, T-230 | The toy task ran in a test process with a fake daemon; no daemon run of the composed `task` is recorded |
 | T-231 | No recorded daemon run; `integrate` not run on a real wave |
 | T-240 | No scheduled run, and no full canary run against current main |
 | T-241 | No record from a run with real agents |
 | T-266 | Only the network legs, on one machine; the leg from SOURCE through the CDS to the gateways stays on one host |
-| T-271, T-275 | Their done lines ask for a full `make gate-selftest` run; no record of one since these changes is in the repository, and CI does not run it |
+| T-271, T-275 | Their done lines ask for a full `make gate-selftest` run. Each case has passed since, in more than one partial run (see "Not proven"); no record is in the repository, and CI does not run it |
 | T-272 | The new acceptance rows for role certificates with a wrong name (AT-14, AT-16, AT-18, AT-19, `docs/requests/T-005.md` item 25) have no judged test; the check has unit tests in `internal/crypto/mtls`. No person has reviewed it |
 | T-273 | Only the whole of a secret is looked for, and no value under 8 bytes; how much of a key is enough to fail is open (D-39). No person has reviewed the search |
 | T-274 | The playbooks were tested with a fake daemon and stand-ins; no Paseo daemon run is recorded |
@@ -118,7 +117,6 @@ for a person, or for a task that does.
 
 | Task | Role | Waits for | What it is |
 | --- | --- | --- | --- |
-| T-204 | lead | a person | The CI half: the workflow that validates the playbooks on every change to `.paseo/` |
 | T-267 | human | the owner | The owner decides D-05 |
 | T-268 | lead | T-267 | clapet wire leg; blocked on D-05 and not designed |
 | T-900 | human | a person | Physical isolation evaluation: AT-23 and AT-24 (L6). Needs a person not on the build team |
@@ -276,8 +274,8 @@ updated; the heading of a file is not its status.
   HIGH-DROP alone for receipts, so a LOW transfer that is not promotable is
   never reconciled: either CONTROL also takes LOW-DROP's receipts, or policy
   requires every LOW transfer to be promotable (section 10).
-- Pushing the T-204 workflow commit (local branch `night/T-204-ci` on the build
-  host).
+- Whether the `validate` check of the playbooks (T-204, #177) becomes a required
+  check. It runs only when `.paseo/` changes, and today it does not block a merge.
 - Whether to install the nightly canary timer (`scripts/canary.py schedule`).
 - What counts as a release: see "Questions for the owner" below.
 - The evaluation D-01 calls for, after the first milestone and the soak suite,
@@ -332,9 +330,10 @@ updated; the heading of a file is not its status.
   `egress:high ring=high lost=580`). On 2026-12-23 a second full run, on a later
   base, failed one of the cases T-275 adds, `coverage-below-floor`, in the same
   clapet test: `egress:low ring=low lost=6356`, and a 12 MB file did not arrive
-  after the restart. Why clapet loses cells there is not established. The logs
-  are not in the repository.
-- **The CI half of T-204** has never run.
+  after the restart; it passed when run again. The egress reads its ring in the
+  same loop that writes a finished file to disk, so a slow disk can make it lose
+  cells. That is the likely cause and is not fixed on `main`. The logs are not in
+  the repository.
 - **The ratchet is only half used.** `acceptance/passing.txt` is empty because
   no merge step writes it; the gate reads the task ids in commit subjects.
 - **Release images.** The release build has not been run with a real Docker,

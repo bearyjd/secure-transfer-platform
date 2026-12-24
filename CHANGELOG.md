@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #166). Which point
+date with `origin/main` through #PR279). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -101,6 +101,10 @@ containers on one host. None has run on separate appliances.
   the makers of certificates are T-272, #160. Certificates made before must be
   made again. PROVISIONAL, cryptographic, needs a person. The new acceptance
   rows for it in `docs/requests/T-005.md`, item 25, have no judged test yet.
+- One bounded file reader and one directory sync (`internal/fileio`) in place of
+  copies in the programs; the limits are unchanged. The receiver and the opener
+  now refuse a file argument that is not a regular file, a pipe among them, and
+  code that only tests used is gone. T-279, #PR279.
 
 ### Retrieval: export a package and open it, offline
 
@@ -161,15 +165,22 @@ valid signed receipt.
   modules that call `internal/crypto`, `filippo.io/age` or the standard
   library. Examples only: no program imports the package. T-252, #122,
   PROVISIONAL, needs a person.
+- The gateway, the receiver, promotion, CONTROL's `sync` and the demonstration
+  tool refuse to start under a `GODEBUG` setting that starts with `tls` or
+  `x509`. T-279, #PR279.
 - **No person has reviewed this code.** The T-011 review in
   `docs/reviews/` is an agent review and says it is not one.
 
 ### Clapet and the CDS
 
 - clapet, the software cross-domain device, was in the first commit (`6a284fe`)
-  and the one change to `clapet/` since is the licence sentence in its README
-  (T-269, #129). That README gives the status of each part. The network drivers
+  and its README gives the status of each part. Changed since: the licence
+  sentence in that README (T-269, #129) and the next entry. The network drivers
   and wire protocol between separate machines are not started (D-05).
+- The egress of `clapet-sim` logs a write that fails, with the transfer, the step
+  and whether the disk is full (`write_failed`). A failed sync or read-back now
+  ends as `incomplete`, not `corrupt`. What is released does not change, and the
+  submitting side is not told. T-278, #182.
 - CDS spool client in `integration/cds`, its check program and a build-tagged
   mock (`cdsmock`, refused under a production configuration), tested against
   the real `clapet-sim`. T-030, #45, PROVISIONAL.
@@ -208,7 +219,16 @@ valid signed receipt.
   tested with a stand-in only. T-277, #162. It also takes `LICENSE` and
   `THIRD-PARTY-NOTICES.md` of the repository root into the build context when
   the Containerfile copies them. T-277, #163.
-- Known gaps: enabling the units, boot and lingering have not been tried;
+- `init` refuses, with the reason, a host on which podman cannot start a
+  container on a routed network (no `nft`, for example). T-263, #167.
+- After a start with a full disk, the networks unit tries again until it
+  succeeds, and the units that need it wait. A `source` or `control` run first
+  removes the stopped container that a power cut left behind. T-120, #168.
+- Smaller appliance images: the programs are linked without debug data, the
+  symbol table stays, and a stack trace still names files and lines. Every
+  container takes its restrictions from one list, so the one that makes
+  certificates now has a process limit too. T-120, #179.
+- Known gaps: no run of the units on a host is recorded in the repository;
   there is no published release in container images; Docker is untested.
   `init` makes no mark for `control retire`, so a person makes both first; and a LOW
   transfer that is not promotable is never reconciled by CONTROL
@@ -233,8 +253,8 @@ valid signed receipt.
   #145.
 - Per-host systemd user units generated from a topology
   (`deploy/systemd/hosts/`): one host's roles and `stp.target`, and no other
-  host's. PROVISIONAL, **built**; the units have been generated and checked as
-  text, and none has been enabled or started. T-264, #146.
+  host's. PROVISIONAL, **built**; the tests check the units as text, and no run
+  on a host is recorded in the repository. T-264, #146.
 - A lab runner for devices (`deploy/lab/`): an inventory of devices, a `Host`
   interface (local or over ssh), one seeded synthetic workload through the
   single-host appliance, and a history per device. A transfer counts as
@@ -317,6 +337,16 @@ valid signed receipt.
 - Gate self-test fixtures for the two checks of `make verify-quality`: a
   control and a rejecting case for the provisional D-28 coverage floor, and the
   same for a missing fuzz target (`tests/gate-selftest/`). T-275, #166.
+- The path check of a pull request comes from the base branch for every task, in
+  a checkout of its own, and a `tests` task is judged by the base branch's gate
+  files as an implementer's is. Before, a pull request titled with a `tests` or
+  `lead` task was judged by its own copy. A `lead` change to gate files prints a
+  warning that lists them. T-003, #176.
+- The judged acceptance tests run side by side, with no change to what they
+  check. T-040, #181.
+- The Python test files of `make verify` run side by side; new tests cover three
+  faults in the gate's tools that none noticed. T-003, #178. A flaky test of
+  `tools/mutation` is fixed. T-003, #170.
 - The judged-test rule lets one change pass: one `netkit.ForDrop` argument
   added last to a call of `Client` on a `netkit.Authority`
   (`tools/rulecheck/fordrop.go`), approved by the owner for T-272. T-003, #159.
@@ -370,9 +400,9 @@ valid signed receipt.
   tests of the playbooks' scripts. T-274, #161. Tested with a fake daemon; no
   daemon run is recorded.
 - `harness`: validates the playbooks with the plugin's loader at a pinned
-  commit, then runs `make gate-selftest`. T-204, #62, PROVISIONAL. **The CI
-  half of T-204 is not done:** the workflow that validates the playbooks on
-  every change to `.paseo/` has to be pushed by a person. The validator also
+  commit, then runs `make gate-selftest`. T-204, #62, PROVISIONAL. The CI
+  half, a workflow that validates the playbooks on every change to `.paseo/`, is
+  #177; it is not a required check. The validator also
   reads the loader of later plugin versions (#128), and the pin was moved to
   v0.218.11, the version the daemon ran on 2026-12-15, on the owner's word
   (#130).
@@ -417,7 +447,8 @@ valid signed receipt.
   added, T-202 made to depend on it, and T-205 allowed to hold
   `scratch-tasks.patch` (#142); T-272, T-274, T-275 and T-277
   added (#153), and T-272 given the host certificate bundle checker (#156);
-  T-273 and T-276 added (#158).
+  T-273 and T-276 added (#158); T-278 and T-279 added (#180), with their rule in
+  `plan.py` (#170, #178).
 - Known gaps: **the current composed playbooks have no recorded run on a Paseo
   daemon.** An earlier, single-file `task` playbook ran once on one (T-003,
   2026-11-27; its run record is kept on the build host, not in the repository).

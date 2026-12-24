@@ -79,6 +79,7 @@ Each line is taken from the package's doc comment, which says more.
 | `internal/policy` | SOURCE's own release authority: the release policy file of ACCEPTANCE section 10.3 |
 | `internal/ingestion` | Takes one collected file from SOURCE's ingest directory (ACCEPTANCE section 10.4) |
 | `internal/routing` | Keeps a transfer on its route |
+| `internal/fileio` | Reads a file up to a limit, and syncs a directory |
 | `internal/printer` | Draws the label of a transfer authorization as an image. It drives no printer |
 | `internal/audit` | CONTROL's accountability (ACCEPTANCE sections 9.2 and 9.3), and retiring the batches of its inbox that `import` took |
 | `internal/queue` | A gateway's persistent queue (ACCEPTANCE section 6) |
@@ -114,7 +115,8 @@ Each line is taken from the package's doc comment, which says more.
 ## Gate and tools
 
 `scripts/gate.sh TASK_ID BASE_REF` is the gate (PROCESS section 4).
-`.github/workflows/gate.yml` and `.github/CODEOWNERS` are in `.github/`.
+`.github/` holds `CODEOWNERS` and two workflows: `gate.yml`, the gate, and
+`playbooks.yml`, which validates the playbooks when `.paseo/` changes.
 
 The `Makefile` lists its targets at its top, as follows:
 
