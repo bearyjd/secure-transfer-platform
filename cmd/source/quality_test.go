@@ -9,6 +9,7 @@ import (
 // A retry names a transfer that was never sent: nothing was recorded, so
 // there is nothing to write again.
 func TestRetryOfATransferNeverSent(t *testing.T) {
+	t.Parallel()
 	for _, route := range []authorization.Route{highRoute, lowRoute} {
 		b := newBench(t)
 		p := b.parcel(route)
@@ -22,6 +23,7 @@ func TestRetryOfATransferNeverSent(t *testing.T) {
 // A retry with another authorization of the same transfer id is refused, and
 // the attempts are not spent.
 func TestRetryWithAnotherAuthorizationOfTheSameTransfer(t *testing.T) {
+	t.Parallel()
 	for _, route := range []authorization.Route{highRoute, lowRoute} {
 		b := newBench(t)
 		p, _ := b.lost(route)

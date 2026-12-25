@@ -27,6 +27,7 @@ func (b *bench) asked() *[]cds.Submission {
 // A send that the flow check refuses, or that it cannot answer, records nothing
 // and asks the adapter for nothing: the transfer id stays unused.
 func TestFlowCheckComesBeforeTheRecordOfASend(t *testing.T) {
+	t.Parallel()
 	for _, route := range []authorization.Route{highRoute, lowRoute} {
 		for name, c := range map[string]struct {
 			answer error
@@ -76,6 +77,7 @@ func TestFlowCheckComesBeforeTheRecordOfASend(t *testing.T) {
 // The same for a retry: no attempt is counted, and the check is about the
 // recorded route.
 func TestFlowCheckComesBeforeTheRecordOfARetry(t *testing.T) {
+	t.Parallel()
 	for _, route := range []authorization.Route{highRoute, lowRoute} {
 		for name, c := range map[string]struct {
 			answer error
@@ -125,6 +127,7 @@ func TestFlowCheckComesBeforeTheRecordOfARetry(t *testing.T) {
 // With the real adapter: while the other route's name leads to a route's flow
 // directory, nothing of that route is recorded, spent or written.
 func TestLinkedRoutesSpendNothing(t *testing.T) {
+	t.Parallel()
 	for _, route := range []authorization.Route{highRoute, lowRoute} {
 		t.Run(string(route), func(t *testing.T) {
 			b := newBench(t)
@@ -159,6 +162,7 @@ func TestLinkedRoutesSpendNothing(t *testing.T) {
 // not stop it and is left as it is. Only a retry asks the adapter for that, and
 // nothing asks it to write a rejected transfer.
 func TestRetryAfterTheDeviceTookThePackage(t *testing.T) {
+	t.Parallel()
 	for _, route := range []authorization.Route{highRoute, lowRoute} {
 		t.Run(string(route), func(t *testing.T) {
 			b := newBench(t)
@@ -210,6 +214,7 @@ func (b *bench) appears(route authorization.Route, directory string, p shipment)
 // A send never writes a transfer the flow already knows, however late the entry
 // appears. The record stays, and a send records no rejection.
 func TestSendAndALateEntry(t *testing.T) {
+	t.Parallel()
 	for directory, want := range map[string]string{"sent": "ALREADY_SUBMITTED", "rejected": "ALREADY_REJECTED"} {
 		for _, route := range []authorization.Route{highRoute, lowRoute} {
 			t.Run(string(route)+", "+directory, func(t *testing.T) {
@@ -232,6 +237,7 @@ func TestSendAndALateEntry(t *testing.T) {
 // A rejection that only the adapter sees, after SOURCE's last look, is the end
 // of the transfer too: the retry records it, also if the entry is gone later.
 func TestRetryRecordsARejectionTheAdapterSees(t *testing.T) {
+	t.Parallel()
 	for _, route := range []authorization.Route{highRoute, lowRoute} {
 		t.Run(string(route), func(t *testing.T) {
 			b := newBench(t)
@@ -257,6 +263,7 @@ func TestRetryRecordsARejectionTheAdapterSees(t *testing.T) {
 
 // A rejection that cannot be recorded is a fault, not a refusal.
 func TestRetryCannotRecordARejection(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p, _ := b.lost(highRoute)
 	b.sys.submit = func(s cds.Submission) (cds.Submitted, error) {

@@ -394,30 +394,47 @@ func appendItem(out []byte, item any, depth int) ([]byte, error) {
 	}
 }
 
+// appendMap encodes the members where they are to stay, and moves them only if
+// their keys are not in order.
 func appendMap(out []byte, m Map, depth int) ([]byte, error) {
-	type member struct{ key, value []byte }
+	out = appendHead(out, majorMap, uint64(len(m)))
+	first := len(out)
+	// Where a member is in out: its key, its value, and the end of it.
+	type member struct{ key, value, end int }
 	members := make([]member, 0, len(m))
 	for _, pair := range m {
 		if !keyType(pair.Key) {
 			return nil, fmt.Errorf("a map key of type %T is outside the profile", pair.Key)
 		}
-		key, err := appendItem(nil, pair.Key, depth+1)
-		if err != nil {
+		entry := member{key: len(out)}
+		var err error
+		if out, err = appendItem(out, pair.Key, depth+1); err != nil {
 			return nil, err
 		}
-		value, err := appendItem(nil, pair.Value, depth+1)
-		if err != nil {
+		entry.value = len(out)
+		if out, err = appendItem(out, pair.Value, depth+1); err != nil {
 			return nil, err
 		}
-		members = append(members, member{key, value})
+		entry.end = len(out)
+		members = append(members, entry)
 	}
-	slices.SortFunc(members, func(a, b member) int { return bytes.Compare(a.key, b.key) })
-	out = appendHead(out, majorMap, uint64(len(members)))
-	for i, entry := range members {
-		if i > 0 && bytes.Equal(members[i-1].key, entry.key) {
+	byKey := func(a, b member) int { return bytes.Compare(out[a.key:a.value], out[b.key:b.value]) }
+	inOrder := slices.IsSortedFunc(members, byKey)
+	if !inOrder {
+		slices.SortFunc(members, byKey)
+	}
+	for i := 1; i < len(members); i++ {
+		if byKey(members[i-1], members[i]) == 0 {
 			return nil, errors.New("a map key is given twice")
 		}
-		out = append(append(out, entry.key...), entry.value...)
+	}
+	if inOrder {
+		return out, nil
+	}
+	given := bytes.Clone(out[first:])
+	out = out[:first]
+	for _, entry := range members {
+		out = append(out, given[entry.key-first:entry.end-first]...)
 	}
 	return out, nil
 }
