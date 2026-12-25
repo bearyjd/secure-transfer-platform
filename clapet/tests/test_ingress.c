@@ -469,8 +469,8 @@ static void test_hash(void)
     close_flows();
 }
 
-/* After the work on a file its flow pauses for as long, whether the file can be
- * sent or not, so that the others get their turns. */
+/* After the work on a file its flow pauses for as long, once for each other flow,
+ * whether the file can be sent or not, so that the others get their turns. */
 static void test_pause(void)
 {
     static const struct clapet_flow flow = { .name = "high", .max_size = 100, .repeat = 1 };
@@ -494,6 +494,27 @@ static void test_pause(void)
     new_scan(s);
     find_file(s, 0);
     CHECK(!s->data && s->rescan_ns == clock_ns + RESCAN_NS);
+    /* Three flows, then one. */
+    for (uint32_t others = 2;; others = 0) {
+        sources[2] = sources[1];
+        n_sources = others + 1;
+        CHECK(write_file("high/" NAME, "some text") == 0);
+        new_scan(s);
+        find_file(s, 0);
+        CHECK(s->data && s->rescan_ns == clock_ns + others * read_ns);
+        close_file(s, 0);
+        if (!others)
+            break;
+    }
+    /* The flow that is due first, wherever it is. */
+    n_sources = 3;
+    for (uint32_t i = 0; i < 3; i++) {
+        for (uint32_t k = 0; k < 3; k++)
+            sources[k].rescan_ns = k == i ? 7 : 8 + k;
+        CHECK(wake_ns() == 7);
+    }
+    n_sources = 2;
+    new_scan(s);
     read_ns = 0;
     close_flows();
 }

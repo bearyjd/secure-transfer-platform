@@ -382,16 +382,27 @@ static int look(struct source *s, struct clapet_ring *log)
 }
 
 /* Looks for the next file of a flow that has none, and says when to look again.
- * After a file that is as long as it took to find and hash it, or a submitter that
- * spoils its files after that work would leave the other flows no time. Sending a
- * whole file takes longer, so then it is no delay. */
+ * After a file that is as long as it took to find and hash it, once for each other
+ * flow, or submitters that spoil their files after that work would leave another
+ * flow no time. Sending a whole file usually takes longer, so then it is no delay. */
 static void find_file(struct source *s, struct clapet_ring *log)
 {
     uint64_t from = now_ns();
     int found = look(s, log);
     uint64_t now = now_ns();
 
-    s->rescan_ns = now + (found ? now - from : RESCAN_NS);
+    s->rescan_ns = now + (found ? (now - from) * (n_sources - 1) : RESCAN_NS);
+}
+
+/* When the first of the flows is to be looked at again. */
+static uint64_t wake_ns(void)
+{
+    uint64_t first = UINT64_MAX;
+
+    for (uint32_t i = 0; i < n_sources; i++)
+        if (sources[i].rescan_ns < first)
+            first = sources[i].rescan_ns;
+    return first;
 }
 
 /* To stderr: the audit log may be stopped before it has read a record. */
@@ -434,7 +445,6 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
     sim_log(log, "ready");
     for (;;) {
         struct source *turn = 0;
-        uint64_t wake_ns = UINT64_MAX;
         int scanned = 0;
 
         for (uint32_t i = 0; i < n_sources; i++) {
@@ -449,14 +459,11 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
         if (scanned && link_ns < now_ns())
             link_ns = now_ns();
 
-        for (uint32_t i = 0; i < n_sources; i++) {
+        for (uint32_t i = 0; i < n_sources; i++)
             if (sources[i].data && (!turn || sources[i].next_ns < turn->next_ns))
                 turn = &sources[i];
-            if (sources[i].rescan_ns < wake_ns)
-                wake_ns = sources[i].rescan_ns;
-        }
         if (!turn) {
-            sleep_until(wake_ns);
+            sleep_until(wake_ns());
             continue;
         }
         uint64_t due = turn->next_ns > link_ns ? turn->next_ns : link_ns;
