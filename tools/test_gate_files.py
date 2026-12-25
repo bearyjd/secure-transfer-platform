@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of files the gate and the reviewers rely on: CODEOWNERS, the lint
-configuration and the recipe of make verify.
+configuration, the recipe of make verify and the parts of the gate.
 
     python3 -I tools/test_gate_files.py
 
@@ -9,6 +9,8 @@ they write. Offline; no third-party packages. `make verify` runs this.
 """
 import os
 import pathlib
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -65,6 +67,63 @@ class ShippedBuild(unittest.TestCase):
                              capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("CGO_ENABLED=0 go vet ./...;", out.stdout)
+
+
+class Parts(unittest.TestCase):
+    """CI runs scripts/gate.sh in parts, which must be the whole gate together."""
+
+    def commands(self, *part, fail=""):
+        """gate.sh's exit status and its make commands, each with the REPEAT it
+        was given, with a make that fails for the target fail alone. Whatever
+        the part, it checks the plan and the paths first, and says PASS last if
+        and only if it passes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            top = pathlib.Path(tmp)
+            (top / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/gate.sh", top / "scripts/gate.sh")
+            for name, text in (("make", 'echo "$REPEAT|$*" >>"$MADE"; [ "$1" != "$FAIL" ]'),
+                               ("python3", 'echo "$*" >>"$MADE.py"; echo AT-01')):
+                (top / name).write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
+                (top / name).chmod(0o755)
+            made = top / "made"
+            made.touch()
+            env = dict(os.environ, PATH=f"{top}{os.pathsep}{os.environ['PATH']}", MADE=str(made), FAIL=fail)
+            env.pop("REPEAT", None)
+            out = subprocess.run(["bash", str(top / "scripts/gate.sh"), "T-000", "base", *part], env=env,
+                                 capture_output=True, text=True)
+            if (top / "made.py").exists():
+                self.assertEqual((top / "made.py").read_text(encoding="utf-8").splitlines()[:2],
+                                 ["-I tools/plan.py check", "-I tools/plan.py changes T-000 base"], part)
+                self.assertEqual(out.stdout.endswith("\ngate: PASS T-000\n"), out.returncode == 0, part)
+            return out.returncode, [line.split("|") for line in made.read_text(encoding="utf-8").splitlines()]
+
+    def test_the_parts_of_the_workflow_are_the_whole_gate(self):
+        workflow = (ROOT / ".github/workflows/gate.yml").read_text(encoding="utf-8")
+        listed, = re.findall(r"^        part: \[(.*)\]$", workflow, re.MULTILINE)
+        status, whole = self.commands()
+        self.assertEqual((status, self.commands("")), (0, (0, whole)))
+        self.assertEqual([(repeat, command.split()[0]) for repeat, command in whole],
+                         [("", "verify"), ("", "verify-judged"), ("", "verify-quality"),
+                          ("", "verify-acceptance"), ("", "verify-repeat")])
+        found, repeats = set(), 0
+        for part in listed.split(", "):
+            status, commands = self.commands(part)
+            self.assertEqual(status, 0, part)
+            self.assertTrue(commands, part)
+            for repeat, command in commands:
+                found.add(command)
+                target = command.split()[0]
+                if target == "verify-acceptance":
+                    repeats += int(repeat)
+                else:
+                    self.assertEqual(repeat, "", part)
+                self.assertEqual(self.commands(part, fail=target)[0], 1, f"{part}: {target} fails")
+        self.assertEqual(found, {command for _, command in whole})
+        default, = re.findall(r"^REPEAT \?= (\d+)$", (ROOT / "Makefile").read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertEqual((repeats, default), (20, "20"))
+
+    def test_an_unknown_part_fails(self):
+        self.assertEqual(self.commands("check"), (1, []))
 
 
 if __name__ == "__main__":

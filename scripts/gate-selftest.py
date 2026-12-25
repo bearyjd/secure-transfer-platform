@@ -818,12 +818,59 @@ def workflow_keys(text):
         if key == "concurrency" and ln.rstrip() != "concurrency:":
             raise unsupported(f"line {i + 1}: concurrency not given as a block")
         seen.add(key)
+    if key != "jobs":
+        raise unsupported("jobs is not its last top-level key")
     if "concurrency" in seen and concurrency != CONCURRENCY:
         raise unsupported(f"concurrency is {concurrency}, not {CONCURRENCY}")
 
 
+# The jobs' shape: one job whose steps the self-test runs, once for each part of
+# scripts/gate.sh, and the required check after it, which passes only if every
+# part did. Both are compared as text; the self-test runs the steps with no part,
+# which is the whole gate. tools/test_gate_files.py checks that the parts together
+# are the whole gate. That says something about GitHub's runs only if the part does
+# nothing but reach gate.sh, so no line but these two may name it. Without either of
+# them gate.sh gets no part and runs the whole gate.
+STRATEGY = '''    strategy:
+      matrix:
+        part: [checks, acceptance-1, acceptance-2, repeat]
+'''
+PART_JOB = "  part:\n" + STRATEGY + "    runs-on: ubuntu-24.04\n    steps:\n"
+PART_LINES = ["          PART: ${{ matrix.part }}", '          scripts/gate.sh "$TASK" "$BASE" "$PART"']
+FINAL_JOB = '''  gate:
+    needs: part
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every part passed
+        env:
+          RESULT: ${{ needs.part.result }}
+        run: test "$RESULT" = success
+'''
+
+
+def parts_job(text):
+    """The workflow without the required check and the list of parts, their
+    lines left empty; raises unless the jobs are exactly as above."""
+    def blank(part):
+        return "\n" * part.count("\n")
+    if not text.endswith("\n" + FINAL_JOB):
+        raise unsupported("it does not end with the job gate that requires every part")
+    head = text[:-len(FINAL_JOB)]
+    if head.count("\n" + PART_JOB) != 1:
+        raise unsupported(f"it does not hold exactly one job that begins with {PART_JOB!r}")
+    head = head.replace(STRATEGY, blank(STRATEGY))
+    lines = [ln for ln in head.split("\n") if not ln.lstrip().startswith("#")]
+    if other := [ln for ln in lines if ("PART" in ln or "matrix" in ln) and ln not in PART_LINES]:
+        raise unsupported(f"the part is used in other lines than {PART_LINES}: {other}")
+    # A part written out in the call would name neither.
+    if re.search(r'scripts/gate\.sh "\$TASK" "\$BASE" (?!"\$PART"$)', "\n".join(lines), re.M):
+        raise unsupported("gate.sh is not called with $PART as its part")
+    return head + blank(FINAL_JOB)
+
+
 def workflow_steps(text):
-    """The single job in gate.yml: (its keys other than steps, its steps),
+    """The job in gate.yml that has the gate's steps: (its keys other than steps, its steps),
     each step with its name, id, if, env and run.
 
     A small reader for the shape that file has; anything it does not
@@ -1390,7 +1437,8 @@ def event_context(case):
     return {"github.event.pull_request.title": case["title"], "github.base_ref": "main",
             "github.event.pull_request.base.ref": "main",
             "github.event.merge_group.head_commit.message": "",
-            "github.event.merge_group.base_sha": ""}
+            "github.event.merge_group.base_sha": "",
+            "matrix.part": ""}
 
 
 def workflow_text(path):
@@ -1424,7 +1472,7 @@ def read_workflow(case, cwd):
     check_whitespace(text)
     workflow_keys(text)
     runs_for_pull_request_into_main(text)
-    job, steps = workflow_steps(text)
+    job, steps = workflow_steps(parts_job(text))
     names = [s.get("name") for s in steps]
     if names.count(TITLE_STEP) != 1:
         raise CaseError(f"{WORKFLOW}: expected exactly one step named {TITLE_STEP!r}")

@@ -40,7 +40,12 @@ concurrency:
   group: gate-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  gate:
+  # The gate in parts (scripts/gate.sh), side by side. Every part takes every
+  # step, the path check included.
+  part:
+    strategy:
+      matrix:
+        part: [checks, acceptance-1, acceptance-2, repeat]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -113,6 +118,7 @@ jobs:
         env:
           TASK: ${{ steps.task.outputs.id }}
           BASE: ${{ github.event.merge_group.base_sha || format('refs/remotes/origin/{0}', github.event.pull_request.base.ref) }}
+          PART: ${{ matrix.part }}
         run: |
           judge="$(mktemp -d)"
           trap 'rm -rf "$judge"' EXIT
@@ -120,4 +126,15 @@ jobs:
           git -C "$judge" restore --source="$BASE" --staged --worktree -- tools
           (cd "$judge" && python3 -I tools/plan.py changes "$TASK" "$BASE")
           git worktree remove --force "$judge"
-          scripts/gate.sh "$TASK" "$BASE"
+          scripts/gate.sh "$TASK" "$BASE" "$PART"
+  # The required check. It runs whatever became of the parts, because GitHub
+  # takes a required job that was skipped for one that passed.
+  gate:
+    needs: part
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every part passed
+        env:
+          RESULT: ${{ needs.part.result }}
+        run: test "$RESULT" = success
