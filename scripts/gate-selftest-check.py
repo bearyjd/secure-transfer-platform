@@ -466,6 +466,12 @@ CHECKS = [
     ("workflow-level env",
      "title-missing", workflow_edit("jobs:\n", "env:\n  TITLE: T-060: x\njobs:\n"),
      "FAIL", "unsupported workflow"),
+    ("one concurrency group for every pull request",
+     "title-missing", workflow_edit("  group: gate-${{ github.ref }}\n", "  group: gate\n"),
+     "FAIL", "concurrency is"),
+    ("concurrency on one line",
+     "title-missing", workflow_edit("concurrency:\n", "concurrency: gate\n"),
+     "FAIL", "concurrency not given as a block"),
     # The known-good case is judged by the gate stage. Here it runs the
     # workflow's steps up to the moment Gate would start (no toolchain image
     # needed), except where a check is marked FULL: that one runs the Gate

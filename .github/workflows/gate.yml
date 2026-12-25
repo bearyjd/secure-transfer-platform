@@ -15,7 +15,6 @@
 # Pull request titles must start with the task id, for example "T-020: ...",
 # or with a decision id, for example "D-27: ...", for a change that touches
 # only decision records (see DECISION_PATHS in tools/plan.py).
-# Not yet exercised on GitHub; treat the first run as a test of this file.
 #
 # Base files are put back with git restore, which also removes files the pull
 # request added under those paths. The python3 calls in this file and in
@@ -35,6 +34,11 @@ on:
   # queued entry is judged against the commit it is built on, merge_group's
   # base_sha, which holds the entries ahead of it.
   merge_group:
+# A new push to a pull request ends the run on the commit it replaces. Each
+# entry of a merge queue has a ref of its own, so those do not end each other.
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   gate:
     runs-on: ubuntu-24.04
