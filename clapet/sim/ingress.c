@@ -38,6 +38,7 @@ struct source {
     int dfd;
     DIR *dir;            /* open while a scan is under way */
     uint64_t rescan_ns;  /* not before this */
+    int found;           /* whether the last look found a file */
     int data;            /* whether there is a file to send; its bytes are read from pin */
     char name[41];
     dev_t dev; /* with ino: which file has been opened under name */
@@ -383,15 +384,17 @@ static int look(struct source *s, struct clapet_ring *log)
 
 /* Looks for the next file of a flow that has none, and says when to look again.
  * After a file that is as long as it took to find and hash it, once for each other
- * flow, or submitters that spoil their files after that work would leave another
+ * flow that has files, or submitters that spoil their files after that work would leave another
  * flow no time. Sending a whole file usually takes longer, so then it is no delay. */
 static void find_file(struct source *s, struct clapet_ring *log)
 {
-    uint64_t from = now_ns();
-    int found = look(s, log);
-    uint64_t now = now_ns();
+    uint64_t from = now_ns(), others = 0;
 
-    s->rescan_ns = now + (found ? (now - from) * (n_sources - 1) : RESCAN_NS);
+    s->found = look(s, log);
+    uint64_t now = now_ns();
+    for (uint32_t i = 0; i < n_sources; i++)
+        others += &sources[i] != s && sources[i].found;
+    s->rescan_ns = now + (s->found ? (now - from) * others : RESCAN_NS);
 }
 
 /* When the first of the flows is to be looked at again. */
