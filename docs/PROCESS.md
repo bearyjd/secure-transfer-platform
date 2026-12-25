@@ -113,6 +113,20 @@ can prevent that. The only control is a code owner's review of `/.github/`
 (CODEOWNERS), which holds only while the branch's protection requires it; a
 green check says nothing about such a change.
 
+CI runs the gate in four parts, side by side, on a machine each
+(`scripts/gate.sh TASK BASE PART`): `checks` is steps 1 to 3 with
+`verify-judged` and `verify-quality`, `acceptance-1` and `acceptance-2` are
+step 4 with ten of the twenty repeats each, and `repeat` is step 5. Every part
+does steps 1 and 2 first. The required check, `gate`, passes only if all four
+did. A fault in an acceptance test that shows only after more than ten passes in
+one process is not caught in CI. A new push to a pull request ends the run on
+the commit it replaces.
+
+Run a failed gate again only when neither the change nor a test was the cause,
+for example when a download failed; section 6 says what to do with a flaky test.
+Use "Re-run all jobs": "Re-run failed jobs" does not repeat the parts that
+passed.
+
 ## 5. The ratchet
 
 The gate requires the union of three sets, minus every L4 and L6 id

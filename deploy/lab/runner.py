@@ -17,7 +17,6 @@ import fcntl
 import hashlib
 import json
 import math
-import os
 import pathlib
 import secrets
 import signal
