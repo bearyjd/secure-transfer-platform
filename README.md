@@ -89,6 +89,10 @@ make demo                                        # the milestone demonstration, 
 python3 -I -B deploy/podman/demo.py              # the same, in containers, then export and open; needs rootless podman 5
 ```
 
+`make verify` and both demonstrations run `clapet-sim`, which needs Linux 5.19
+or later with Landlock switched on, and a container engine that does not block
+it.
+
 What a person still does is in [docs/PROCESS.md](docs/PROCESS.md), section 14.
 
 The cross-domain device is clapet, in `clapet/`. It is software.

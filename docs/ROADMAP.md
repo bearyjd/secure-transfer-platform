@@ -4,7 +4,7 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` through #183, and go stale at
+given with it. The figures are for `origin/main` through #199, and go stale at
 the next merge; recompute them rather than trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -67,11 +67,11 @@ None has a date. Each says what is true now.
 
 ## Where the plan stands
 
-`python3 -I tools/plan.py check` reports 76 tasks and 33 acceptance tests.
-`python3 -I tools/plan.py done` lists 72 task ids, found in the commit subjects
+`python3 -I tools/plan.py check` reports 79 tasks and 33 acceptance tests.
+`python3 -I tools/plan.py done` lists 75 task ids, found in the commit subjects
 on `origin/main`. **That is a count of ids, not of finished tasks:** a plan
 commit, or a part of a task, that carries a task id counts. Four of the
-76 are not done: T-267, T-268, T-900 and T-901.
+79 are not done: T-267, T-268, T-900 and T-901.
 
 Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -79,10 +79,10 @@ Done, by area. What each built is in [CHANGELOG.md](../CHANGELOG.md).
 | --- | --- |
 | Contracts, decisions, documents and licence | T-001 to T-008, T-156, T-260, T-269, T-270 |
 | Crypto and tests | T-010, T-011, T-012, T-040, T-041, T-042, T-251, T-252, T-272, T-273 |
-| The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110, T-279 |
-| The software cross-domain device | T-278 |
+| The platform's programs | T-020, T-030, T-050, T-060, T-070, T-080, T-090, T-100, T-110, T-279, T-281 |
+| The software cross-domain device | T-278, T-282 |
 | Retrieval: export and the opener | T-150, T-151, T-152, T-153, T-154, T-155 |
-| Containers, release images, cloud test environment, soak | T-120, T-130, T-140, T-276, T-277, T-300 |
+| Containers, release images, cloud test environment, soak | T-120, T-130, T-140, T-276, T-277, T-283, T-300 |
 | Roles on several hosts | T-261, T-262, T-263, T-264, T-265, T-266 |
 | Gate and factory tooling | T-200, T-201, T-202, T-203, T-204, T-205, T-206, T-210, T-211, T-212, T-220, T-221, T-222, T-230, T-231, T-240, T-241, T-250, T-271, T-274, T-275 |
 
@@ -109,6 +109,7 @@ not been shown:
 | T-274 | The playbooks were tested with a fake daemon and stand-ins; no Paseo daemon run is recorded |
 | T-276 | No person has reviewed the notices; what the LGPL asks for the static glibc in `clapet-sim` is left to a person. No record in the repository of the image export its done line asks for |
 | T-277 | Images are built on one machine only and none is published. Docker is tested with a stand-in only; `deploy/release/README.md` records one Podman build |
+| T-281 | The receiver's default limits are all provisional: the owner accepted two as starting values, the others have not been put to the owner, and ACCEPTANCE does not yet name them (`docs/requests/T-080.md`). No acceptance test judges the new checks of the ingest and output directories |
 
 ## Not done
 
@@ -154,6 +155,14 @@ task that builds them.
   to change.
 - A gate fixture of its own for the `now.without` term of `allowForDrop` in
   `tools/rulecheck/fordrop.go` (#159), from the review of that change.
+- The limits of the receiver in the contract: ACCEPTANCE section 7.4 and
+  PROTOCOL section 8 no longer hold in every case (#187). And the state
+  directory `held-by/` is not covered by the check of
+  `tests/acceptance/multihost/site_test.go`. Both are noted in
+  `docs/requests/T-080.md`.
+- A separate user, mounts, and network and IPC namespaces for each component of
+  `clapet-sim`, and closed standard descriptors. Landlock alone leaves paths
+  between components open (`clapet/docs/ASSURANCE.md`).
 - Running `harness.test.ts`, the playbooks' test with the plugin's loader,
   under `make verify` or CI. The Python playbook tests now run there (#161).
 - Final label layout, enclosure design, kiosk images, anything physical. (T-060
@@ -228,6 +237,9 @@ updated; the heading of a file is not its status.
 - Whether the label or the manifest names the recipient key
   (`docs/requests/D-19.md`, request of 2026-12-14; the agent recommends A, no
   change, and C to be taken up with rotation).
+- The receiver's limits (`docs/requests/T-080.md`): all are provisional and
+  some have not been put to the owner; and, with D-26, what may be removed once
+  one is reached.
 - A person's cryptographic review of the agent-written code: the mutual TLS
   wrapper (`docs/requests/T-011.md`; `docs/reviews/T-011-mtls-agent-review.md`
   is an agent review and says it is not one), the authorization (T-020),
@@ -295,9 +307,7 @@ updated; the heading of a file is not its status.
 - Recording in the repository the owner's answers about where and under what
   conditions a cloud run may be made. They are kept outside it. Until then
   `deploy/digitalocean/README.md` asks for a dedicated team; ask the owner
-  before using a shared one. That file also still says that `l4.sh` has never
-  run, and `infrastructure/README.md` that nothing has been applied to a real
-  account.
+  before using a shared one.
 
 ## Not proven
 
@@ -332,10 +342,11 @@ updated; the heading of a file is not its status.
   `egress:high ring=high lost=580`). On 2026-12-23 a second full run, on a later
   base, failed one of the cases T-275 adds, `coverage-below-floor`, in the same
   clapet test: `egress:low ring=low lost=6356`, and a 12 MB file did not arrive
-  after the restart; it passed when run again. The egress reads its ring in the
-  same loop that writes a finished file to disk, so a slow disk can make it lose
-  cells. That is the likely cause and is not fixed on `main`. The logs are not in
-  the repository.
+  after the restart; it passed when run again. The egress then read its ring in
+  the same loop that writes a finished file to disk, the likely cause. Since
+  #188 a thread of its own reads the ring, up to a bound past which cells are
+  still lost. No `make gate-selftest` run since then is recorded in the
+  repository. The logs are not in the repository.
 - **The ratchet is only half used.** `acceptance/passing.txt` is empty because
   no merge step writes it; the gate reads the task ids in commit subjects.
 - **Release images.** The release build has not been run with a real Docker,
