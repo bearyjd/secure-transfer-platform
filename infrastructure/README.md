@@ -2,8 +2,9 @@
 
 OpenTofu for the [virtual test environment](../deploy/digitalocean/README.md):
 three droplets for one run. It is driven by `deploy/digitalocean/up.sh`, which
-copies the definition into that run's directory. Nothing here has been applied
-to a real account.
+copies the definition into that run's directory. It has been applied to a real
+account; what those runs did and did not show is in that README and
+[the roadmap](../docs/ROADMAP.md).
 
 | Path | What |
 | --- | --- |

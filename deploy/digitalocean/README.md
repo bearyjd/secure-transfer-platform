@@ -5,11 +5,13 @@ only. `test.sh` runs the local bench on it; `l4.sh` deploys the platform's
 services on it and probes them ([L4 run](#l4-run)).
 
 **A live run of the first slice passed on 2026-12-01** (the local bench, as
-merged on `main` at `42c587e`) **and was destroyed. It was not an L4 run:
-`l4.sh` has never been run against a cloud.** The OpenTofu definition is also
-validated and tested with a mocked provider, the scripts and the reaper with
-offline tests and stand-ins. Treat the first run of changed code as a test of
-that code, and check the control panel afterwards.
+merged on `main` at `42c587e`) **and was destroyed.** `l4.sh` has since run
+from `main` (`bbe30be`, 2026-12-15) with every probe as expected, destroyed what
+it made and left the account as it was. The record of that run is not in the
+repository, and it is not L4 evidence ([roadmap](../../docs/ROADMAP.md)). The
+OpenTofu definition is also validated and tested with a mocked provider, the
+scripts and the reaper with offline tests and stand-ins. Treat the first run of
+changed code as a test of that code, and check the control panel afterwards.
 
 ## What this stands in for
 
@@ -33,8 +35,8 @@ restricted is in [../../infrastructure/README.md](../../infrastructure/README.md
 - **Peripherals.** No label printer, scanner or touchscreen.
 - **Cloud administrative separation.** One team and one token manage all three
   droplets (see TM-34 in the threat model).
-- **Nothing here is L4 evidence yet.** No live L4 run has been made, and the
-  probes of `l4.sh` are provisional: AT-20 and AT-21 stay unproven.
+- **Nothing here is L4 evidence yet.** The probes of `l4.sh` are provisional:
+  AT-20 and AT-21 stay unproven.
 
 ## Cost
 
@@ -174,9 +176,8 @@ commit by then. `l4.sh` refuses a working tree with uncommitted changes, or a
 directory with no commit. The shortest `--ttl` is 30m. Run it from a clone that
 nothing cleans up, in `tmux`, and have someone watch until it exits.
 
-It costs what the droplets cost while they exist. **It has never been run
-against a cloud.** How long it takes is not known. What was chosen for it, and
-has not been decided, is in
+It costs what the droplets cost while they exist. How long it takes is not
+recorded here. What was chosen for it, and has not been decided, is in
 [../../docs/requests/T-130.md](../../docs/requests/T-130.md).
 
 1. Creates the run as `up.sh` does, with Debian 13, whose podman is new enough

@@ -24,14 +24,14 @@ interrupted.
 | high-gateway | high | none |
 | low-gateway | low | none |
 
-There are no platform services yet. The four appliance containers run a small
-stand-in ([appliance.py](appliance.py)) that only does what the bench asks.
-Control and the gateways have no network because there is nothing for them to
-reach; that changes when receivers exist.
+The bench runs no platform service; [../podman/](../podman/README.md) does. The
+four appliance containers run a small stand-in ([appliance.py](appliance.py))
+that only does what the bench asks. Control and the gateways have no network
+because the bench starts nothing for them to reach.
 
 All containers run as the same unprivileged user with a read-only root file
 system and no capabilities. What separates them here is which volumes are
-mounted. Separate users and file permissions per role come with the services.
+mounted. The bench has no separate users or file permissions per role.
 
 ## What is checked
 
@@ -84,8 +84,8 @@ can report an error from network teardown although the object is gone, so the
 bench judges removal by listing what is left.
 
 The `failclosed.high-missing` and `failclosed.high-unwritable` checks exercise
-the stand-in submitter and clapet. They say nothing about the future SOURCE
-service, which needs its own tests.
+the stand-in submitter and clapet. They say nothing about the SOURCE service,
+which the bench does not run.
 
 ## Cleaning up
 
