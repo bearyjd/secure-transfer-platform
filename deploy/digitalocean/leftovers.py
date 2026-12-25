@@ -23,7 +23,6 @@ Exit status: 0 nothing of the run is listed, 1 something is, or it could not be
 established, 2 refused to start.
 """
 import argparse
-import json
 import os
 import pathlib
 import re

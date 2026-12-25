@@ -1,6 +1,6 @@
 # The stand-in appliance image used by bench.py for control, source and the two
-# gateways, and for the helper containers. It holds no platform service: none
-# exists yet. It holds one small program the bench drives.
+# gateways, and for the helper containers. It holds no platform service, only one
+# small program the bench drives.
 #
 # The base image is pinned by the digest of its multi-architecture index.
 
