@@ -785,9 +785,12 @@ def runs_for_pull_request_into_main(text):
 
 
 # The workflow's top-level keys the self-test understands. Anything else
-# (defaults, env, concurrency...) could change how or where a step runs, and
-# the self-test does not emulate it, so it raises.
-WORKFLOW_KEYS = {"name", "run-name", "permissions", "on", "jobs"}
+# (defaults, env...) could change how or where a step runs, and the self-test
+# does not emulate it, so it raises.
+WORKFLOW_KEYS = {"name", "run-name", "permissions", "on", "concurrency", "jobs"}
+# The one concurrency it accepts: a run ends only one on the same ref. A wider
+# group would let one pull request end the gate of another.
+CONCURRENCY = ["  group: gate-${{ github.ref }}", "  cancel-in-progress: true"]
 
 
 def unsupported(what):
@@ -797,10 +800,12 @@ def unsupported(what):
 
 def workflow_keys(text):
     """Raise unless every top-level key of the workflow is one the
-    self-test understands, each given once."""
-    seen = set()
+    self-test understands, each given once, and concurrency is as above."""
+    seen, key, concurrency = set(), None, []
     for i, ln in enumerate(workflow_lines(text)):
         if not ln.strip() or ln.startswith((" ", "\t", "#")):
+            if key == "concurrency" and ln.strip() and not ln.lstrip().startswith("#"):
+                concurrency.append(ln.rstrip())
             continue
         m = re.match(r"""(?:"on"|'on'|([A-Za-z0-9_-]+)):(?:\s|$)""", ln)
         if not m:
@@ -810,7 +815,11 @@ def workflow_keys(text):
             raise unsupported(f"line {i + 1}: top-level key {key!r}")
         if key in seen:
             raise unsupported(f"line {i + 1}: {key} given twice")
+        if key == "concurrency" and ln.rstrip() != "concurrency:":
+            raise unsupported(f"line {i + 1}: concurrency not given as a block")
         seen.add(key)
+    if "concurrency" in seen and concurrency != CONCURRENCY:
+        raise unsupported(f"concurrency is {concurrency}, not {CONCURRENCY}")
 
 
 def workflow_steps(text):
