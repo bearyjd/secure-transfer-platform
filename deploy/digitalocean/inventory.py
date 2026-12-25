@@ -45,9 +45,6 @@ REGION = re.compile(r"[a-z]{3}[0-9]")
 RUN_ID = account.ARGUMENT["none-left"]
 VPC_ID = account.ARGUMENT["same-account"]
 VERSION = 1
-# What is listed apart from tags and droplets: kind, path, name of the reply's member.
-NAMED = (("vpc", "vpcs"), ("firewall", "firewalls"), ("ssh_key", "account/keys"))
-KINDS = ("droplet", "vpc", "firewall", "ssh_key")
 LIST_COMMAND = "python3 -I deploy/digitalocean/inventory.py list --environment {environment}"
 AFTER_COMMAND = "python3 -I deploy/digitalocean/inventory.py after --before {before} --out {out}"
 
