@@ -301,3 +301,21 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+// A map inside other items is put in order where it stands, and a key given
+// twice is found although the two are apart.
+func TestEncodeSortsKeysInside(t *testing.T) {
+	t.Parallel()
+	inner := wire.Map{{Key: uint64(3), Value: []byte("ccc")}, {Key: uint64(1), Value: "a"}, {Key: uint64(2), Value: uint64(500)}}
+	data, err := wire.Encode([]any{"before", wire.Map{{Key: uint64(9), Value: inner}, {Key: uint64(4), Value: uint64(0)}}, "after"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := unhex(t, "83666265666f7265a2040009a3016161021901f40343636363656166746572"); !bytes.Equal(data, want) {
+		t.Errorf("%x, want %x", data, want)
+	}
+	apart := wire.Map{{Key: uint64(1), Value: uint64(0)}, {Key: uint64(0), Value: uint64(0)}, {Key: uint64(1), Value: uint64(1)}}
+	if data, err := wire.Encode(apart); err == nil {
+		t.Errorf("a key given twice, apart: %x", data)
+	}
+}
