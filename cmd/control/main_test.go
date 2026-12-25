@@ -37,7 +37,9 @@ func shipped(t *testing.T, args []string) result {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, self, args...) //nolint:gosec // This test binary, with the test's own arguments.
-	command.Env = append(os.Environ(), helperVariable+"=1")
+	// A race ends the program with status 66, which no test expects. The race
+	// detector does not wait its usual second at the exit.
+	command.Env = append(os.Environ(), helperVariable+"=1", "GORACE=halt_on_error=1 exitcode=66 atexit_sleep_ms=0")
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err = command.Run()
