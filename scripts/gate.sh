@@ -2,12 +2,38 @@
 # The gate. A change merges only if this exits 0. Agents run it; they do not
 # decide the outcome.
 #
-#   scripts/gate.sh TASK_ID BASE_REF
+#   scripts/gate.sh TASK_ID BASE_REF [PART]
+#
+# Without PART it runs everything. CI runs the parts side by side, on a machine
+# each. Together they are the whole gate: each acceptance part does half of the
+# 20 repeats (REPEAT in the Makefile).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-task="${1:?usage: gate.sh TASK_ID BASE_REF}"
-base="${2:?usage: gate.sh TASK_ID BASE_REF}"
+task="${1:?usage: gate.sh TASK_ID BASE_REF [PART]}"
+base="${2:?usage: gate.sh TASK_ID BASE_REF [PART]}"
+part="${3:-}"
+case "$part" in
+"") steps= ;;
+checks) steps="verify verify-judged verify-quality" ;;
+acceptance-1 | acceptance-2)
+	steps=verify-acceptance
+	export REPEAT=10
+	;;
+repeat) steps=verify-repeat ;;
+*)
+	echo "gate.sh: no part $part" >&2
+	exit 1
+	;;
+esac
+
+# Every make step below, or only those of the part.
+make() {
+	case " ${steps:-$1} " in
+	*" $1 "*) command make "$@" ;;
+	*) echo "gate.sh: $1 is not in part $part" ;;
+	esac
+}
 
 echo "== plan is consistent"
 python3 -I tools/plan.py check

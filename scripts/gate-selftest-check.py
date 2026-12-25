@@ -65,7 +65,7 @@ JOB_DEFAULTS = '''    defaults:
       run:
         working-directory: no-such-dir
 '''
-JOB_LINE = "    runs-on: ubuntu-24.04\n"
+JOB_LINE = "    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v4\n"
 TITLE_STEP_LINE = "      - name: Task id from the title\n"
 EARLIER_FAILING_STEP = '''      - name: Unrelated earlier step
         run: |
@@ -82,7 +82,7 @@ GATE_NAME = "      - name: Gate\n"
 # change's files as they were checked out.
 JUDGE_TOOLS = '          git -C "$judge" restore --source="$BASE" --staged --worktree -- tools\n'
 JUDGE_CHECK = '          (cd "$judge" && python3 -I tools/plan.py changes "$TASK" "$BASE")\n'
-GATE_SH = '          scripts/gate.sh "$TASK" "$BASE"\n'
+GATE_SH = '          scripts/gate.sh "$TASK" "$BASE" "$PART"\n'
 GATE_RUN = ('        run: |\n'
             '          judge="$(mktemp -d)"\n'
             '          trap \'rm -rf "$judge"\' EXIT\n'
@@ -458,10 +458,10 @@ CHECKS = [
      "title-missing", workflow_edit("jobs:\n", WORKFLOW_DEFAULTS + "jobs:\n"),
      "FAIL", "unsupported workflow"),
     ("job-level defaults.run.working-directory (decision case)",
-     "decision-touches-gate", workflow_edit(JOB_LINE, JOB_LINE + JOB_DEFAULTS),
+     "decision-touches-gate", workflow_edit(JOB_LINE, JOB_DEFAULTS + JOB_LINE),
      "FAIL", "unsupported workflow"),
     ("job-level defaults.run.working-directory (title case)",
-     "title-missing", workflow_edit(JOB_LINE, JOB_LINE + JOB_DEFAULTS),
+     "title-missing", workflow_edit(JOB_LINE, JOB_DEFAULTS + JOB_LINE),
      "FAIL", "unsupported workflow"),
     ("workflow-level env",
      "title-missing", workflow_edit("jobs:\n", "env:\n  TITLE: T-060: x\njobs:\n"),
@@ -469,6 +469,41 @@ CHECKS = [
     ("one concurrency group for every pull request",
      "title-missing", workflow_edit("  group: gate-${{ github.ref }}\n", "  group: gate\n"),
      "FAIL", "concurrency is"),
+    ("the required check runs only if no part failed, so it can be skipped",
+     "title-missing", workflow_edit("    if: always()\n", ""), "FAIL", "job gate that requires every part"),
+    ("the required check passes whatever the parts said",
+     "title-missing", workflow_edit('test "$RESULT" = success', "true"), "FAIL", "job gate that requires every part"),
+    ("a part that may fail",
+     "title-missing", workflow_edit("    strategy:\n", "    continue-on-error: true\n    strategy:\n"),
+     "FAIL", "exactly one job that begins with"),
+    ("a part that may fail, further down",
+     "title-missing", workflow_edit(JOB_LINE, "    continue-on-error: true\n" + JOB_LINE),
+     "FAIL", "exactly one job that begins with"),
+    ("a part that reports under the name of the required check",
+     "title-missing", workflow_edit(JOB_LINE, "    name: gate\n" + JOB_LINE),
+     "FAIL", "exactly one job that begins with"),
+    ("the same part in every job",
+     "title-missing", workflow_edit("PART: ${{ matrix.part }}", "PART: checks"),
+     "FAIL", "the part is used in other lines"),
+    ("the same part in every call of gate.sh",
+     "title-missing", workflow_edit('"$BASE" "$PART"', '"$BASE" checks'), "FAIL", "gate.sh is not called"),
+    ("a part that ends before gate.sh",
+     "title-missing", workflow_edit(GATE_SH, '          [ -z "$PART" ] || exit 0\n' + GATE_SH),
+     "FAIL", "the part is used in other lines"),
+    ("the title step looks at the part",
+     "title-missing", workflow_edit(TASK_KIND, '          [ -z "${{ matrix.part }}" ] || exit 0\n' + TASK_KIND),
+     "FAIL", "the part is used in other lines"),
+    ("the required check is text of another key",
+     "title-missing", workflow_edit("  # The required check. It runs", "run-name: |\n  # The required check. It runs"),
+     "FAIL", "jobs is not its last top-level key"),
+    ("a part left out of the matrix",
+     "title-missing", workflow_edit("part: [checks, ", "part: ["), "FAIL", "exactly one job that begins with"),
+    ("a part excluded from the matrix",
+     "title-missing", workflow_edit("      matrix:\n", "      matrix:\n        exclude: [part: checks]\n"),
+     "FAIL", "exactly one job that begins with"),
+    ("a job beside the parts",
+     "title-missing", workflow_edit("  gate:\n", "  other:\n    runs-on: ubuntu-24.04\n  gate:\n"),
+     "FAIL", "unsupported workflow"),
     ("concurrency on one line",
      "title-missing", workflow_edit("concurrency:\n", "concurrency: gate\n"),
      "FAIL", "concurrency not given as a block"),
