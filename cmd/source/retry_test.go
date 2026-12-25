@@ -27,6 +27,7 @@ func (b *bench) lost(route authorization.Route) (shipment, []byte) {
 // A retry writes the first package again, byte for byte. It reads neither the
 // file nor a signing key.
 func TestRetryWritesTheSameBytes(t *testing.T) {
+	t.Parallel()
 	for _, route := range []authorization.Route{highRoute, lowRoute} {
 		b := newBench(t)
 		p, first := b.lost(route)
@@ -59,6 +60,7 @@ func TestRetryWritesTheSameBytes(t *testing.T) {
 // Keys of the same number but other holders make a recorded package stale: it is
 // never written to a key that was withdrawn.
 func TestRetryRefusesAStalePackage(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		label  string
 		route  authorization.Route
@@ -138,6 +140,7 @@ func TestRetryRefusesAStalePackage(t *testing.T) {
 
 // The window is looked at again before an attempt is recorded.
 func TestRetryRechecksTheWindow(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p, _ := b.lost(highRoute)
 	reads := 0
@@ -160,6 +163,7 @@ func TestRetryRechecksTheWindow(t *testing.T) {
 
 // A rejection that a retry or a status has seen is never forgotten.
 func TestRejectionIsRemembered(t *testing.T) {
+	t.Parallel()
 	for _, seenBy := range []string{commandRetry, commandStatus} {
 		b := newBench(t)
 		p := b.parcel(highRoute)
@@ -186,6 +190,7 @@ func TestRejectionIsRemembered(t *testing.T) {
 // The device may reject a package between a retry's first look and its look for
 // a pending one: the second look finds it, records it and writes nothing.
 func TestFreeFindsALateRejection(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p, _ := b.lost(highRoute)
 	state, err := openState(b.state)
@@ -212,6 +217,7 @@ func TestFreeFindsALateRejection(t *testing.T) {
 
 // A look at rejected/ that fails is a fault, and nothing is written.
 func TestRetryWithALookThatFails(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p, _ := b.lost(highRoute)
 	dir := b.flow(highRoute, "rejected")
@@ -228,6 +234,7 @@ func TestRetryWithALookThatFails(t *testing.T) {
 // The adapter's refusal after the record is the run's answer; the attempt stays
 // counted.
 func TestAdapterRefusalKeepsItsCodeAndTheAttempt(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p, _ := b.lost(highRoute)
 	b.sys.submit = func(cds.Submission) (cds.Submitted, error) {
@@ -248,6 +255,7 @@ func TestAdapterRefusalKeepsItsCodeAndTheAttempt(t *testing.T) {
 // What status records of sent/ stays after the entry is gone, and no state says
 // delivered.
 func TestStatusRecordsWhatItSees(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p, q := b.parcel(highRoute), b.parcel(lowRoute)
 	b.accepted(b.args(commandSend, p))
@@ -279,6 +287,7 @@ func TestStatusRecordsWhatItSees(t *testing.T) {
 }
 
 func TestStatusOfNothingIsAnEmptyList(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	check(t, os.Mkdir(filepath.Join(b.state, "lost+found"), 0o700))
 	o := b.run(b.args(commandStatus, shipment{}))

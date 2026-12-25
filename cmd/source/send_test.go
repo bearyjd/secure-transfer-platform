@@ -22,6 +22,7 @@ import (
 // private keys, are what was authorized and collected. No acceptance test can
 // open a package (docs/ACCEPTANCE.md section 11); this does.
 func TestSendSealsForTheRouteOnly(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		label         string
 		route         authorization.Route
@@ -123,6 +124,7 @@ func TestSendSealsForTheRouteOnly(t *testing.T) {
 }
 
 func TestSendUsesTheSystemClockWithoutNow(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p := b.parcel(highRoute)
 	b.sys.now = func() time.Time { return time.Unix(testNow+7, 5) }
@@ -136,6 +138,7 @@ func TestSendUsesTheSystemClockWithoutNow(t *testing.T) {
 // An authorization that stops being valid while the file is read and encrypted
 // sends nothing and records nothing.
 func TestSendRechecksTheWindowBeforeItRecords(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p := b.parcel(highRoute)
 	reads := 0
@@ -161,6 +164,7 @@ func TestSendRechecksTheWindowBeforeItRecords(t *testing.T) {
 
 // A refused send leaves the authorization unused and the spool as it was.
 func TestSendRefusals(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	b.limit = 70_000
 	p := b.parcel(highRoute)
@@ -218,6 +222,7 @@ func TestSendRefusals(t *testing.T) {
 
 // An authorization file that cannot be read is a fault, not a refusal.
 func TestUnreadableAuthorizationIsAFault(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p := b.parcel(highRoute)
 	for _, command := range []string{commandSend, commandRetry} {
@@ -258,6 +263,7 @@ func TestSendsAtOnce(t *testing.T) {
 // What cannot be told about whether an id is used is a fault, and nothing is
 // sent.
 func TestSendWithAnUnreadableMemory(t *testing.T) {
+	t.Parallel()
 	for label, damage := range map[string]func(b *bench, p shipment){
 		"something else under the id": func(b *bench, p shipment) {
 			check(b.t, os.WriteFile(filepath.Join(b.state, p.id()), []byte("?"), 0o600))

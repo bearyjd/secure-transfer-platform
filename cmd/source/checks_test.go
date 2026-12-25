@@ -109,6 +109,7 @@ type failing struct{}
 func (failing) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
 func TestUnwritableOutput(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p := b.parcel(highRoute)
 	var other bytes.Buffer
@@ -126,6 +127,7 @@ func TestUnwritableOutput(t *testing.T) {
 // A name that makes a run fault, be refused or be misused is shown without a
 // byte that a terminal acts on, and cannot begin a line of its own.
 func TestMessagesEscapeNames(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p := b.parcel(highRoute)
 	const hostile = "a\x1b[2J\nsource: ok"
@@ -154,6 +156,7 @@ func TestMessagesEscapeNames(t *testing.T) {
 // The checks on the whole run, in their order: with every fault present the
 // first gives the code, and taking it away shows the next.
 func TestChecksRunInOrder(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p := b.parcel(highRoute)
 	b.environment = appliance.Production
@@ -202,12 +205,14 @@ func TestChecksRunInOrder(t *testing.T) {
 }
 
 func TestDevelopmentApplianceIsAccepted(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	b.environment = appliance.Development
 	b.accepted(b.args(commandSend, b.parcel(lowRoute)))
 }
 
 func TestUnusableConfiguration(t *testing.T) {
+	t.Parallel()
 	smallOrder := make([]byte, 32)
 	smallOrder[0] = 1
 	zero := make([]byte, 32)
@@ -291,6 +296,7 @@ func TestUnusableConfiguration(t *testing.T) {
 
 // A pipe given as a file is not waited for.
 func TestPipesAreNotWaitedFor(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p := b.parcel(highRoute)
 	pipe := filepath.Join(b.root, "pipe")
@@ -315,6 +321,7 @@ func valid(command string) []string {
 }
 
 func TestParseArguments(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{commandSend, commandRetry, commandStatus} {
 		a, err := parseArguments(valid(command))
 		if err != nil || a.command != command || a.now != nil || a.crashAt != "" {
@@ -405,6 +412,7 @@ func FuzzParseArguments(f *testing.F) {
 // rejected/, and for send from the ingest directory, however any of them is
 // reached: SOURCE puts nothing of a transfer into the spool but through the
 // adapter (docs/ACCEPTANCE.md section 10.7). Nothing is created or changed.
+// It does not run in parallel, since one case changes the working directory.
 func TestStateIsApart(t *testing.T) {
 	// mkdir makes the directory and its parents.
 	mkdir := func(b *bench, path string) string {
@@ -510,6 +518,7 @@ func TestStateIsApart(t *testing.T) {
 // What cannot be told apart from the state directory, because it cannot be
 // looked at, is a fault, and nothing is created.
 func TestStateApartThatCannotBeToldIsAFault(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p := b.parcel(highRoute)
 	sent := b.flow(lowRoute, "sent")
@@ -528,6 +537,7 @@ func TestStateApartThatCannotBeToldIsAFault(t *testing.T) {
 // A name in the spool that leads to nothing holds no state directory: what the
 // run is then refused for is the flow check's to say.
 func TestStateApartFromWhatLeadsNowhere(t *testing.T) {
+	t.Parallel()
 	b := newBench(t)
 	p := b.parcel(highRoute)
 	sent := b.flow(lowRoute, "sent")
@@ -554,6 +564,7 @@ func TestStateApartFromWhatLeadsNowhere(t *testing.T) {
 // send, so no HIGH package becomes the content of a LOW transfer. Nothing is
 // created or changed.
 func TestIngestIsApartFromTheSpool(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		label string
 		// place arranges the directories and returns the --ingest of the run.

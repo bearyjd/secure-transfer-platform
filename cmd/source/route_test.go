@@ -167,6 +167,7 @@ func TestFaultyFlowNeverFallsBack(t *testing.T) {
 		names := newBench(t)
 		for name := range breaks(names, route, away, names.inputs) {
 			t.Run(string(route)+", "+name, func(t *testing.T) {
+				t.Parallel()
 				b := newBench(t)
 				guard, elsewhere := b.guard(away)
 				// A transfer already sent and lost, for the retry.
@@ -280,6 +281,7 @@ func TestFaultsAfterTheRecordNeverFallBack(t *testing.T) {
 		away := otherThan(route)
 		for name, fault := range adapterFaults(newBench(t), route, away) {
 			t.Run(string(route)+", "+name, func(t *testing.T) {
+				t.Parallel()
 				b := newBench(t)
 				guard, elsewhere := b.guard(away)
 				p := b.parcel(route)
@@ -332,6 +334,7 @@ func TestFaultsAfterTheRecordNeverFallBack(t *testing.T) {
 // A kill at a crash point leaves the transfer on its own route, with the attempt
 // counted.
 func TestCrashPoints(t *testing.T) {
+	t.Parallel()
 	for _, route := range []authorization.Route{highRoute, lowRoute} {
 		away := otherThan(route)
 		b := newBench(t)
@@ -380,6 +383,7 @@ func TestCrashPoints(t *testing.T) {
 // A die that does not end the process is a fault, and nothing after the point is
 // done.
 func TestCrashThatFails(t *testing.T) {
+	t.Parallel()
 	for _, result := range []error{nil, errors.New("not permitted")} {
 		b := newBench(t)
 		p := b.parcel(highRoute)
@@ -395,6 +399,7 @@ func TestCrashThatFails(t *testing.T) {
 // The state directory failing while a run goes on never sends anything on
 // another route, and a record that cannot be made sends nothing at all.
 func TestStateFaults(t *testing.T) {
+	t.Parallel()
 	t.Run("the state cannot be written", func(t *testing.T) {
 		b := newBench(t)
 		p := b.parcel(highRoute)
