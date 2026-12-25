@@ -6,12 +6,12 @@
  *   <dir>/<flow-name>/<transfer-uuid>.pkg   written elsewhere, then renamed in
  *   <dir>/<flow-name>/sent/                 moved here once fully written to the ring,
  *                                           unless another file has taken its name
- *   <dir>/<flow-name>/rejected/             moved here if it cannot be sent
+ *   <dir>/<flow-name>/rejected/             moved here if it cannot be sent whole
  * The flow's directory, sent/ and rejected/ must be directories, not links, and
  * no flow's sent/ or rejected/ may be the directory of a flow.
  * A file that can be neither moved nor removed stops its flow until it can be, or
  * until it is gone. It is not sent again meanwhile. A file that cannot be read
- * stays where it is.
+ * before any of it is sent stays where it is.
  * "sent" means submitted to the one-way path. It never means delivered.
  *
  * Flows take turns cell by cell, so a backlog in one does not hold up another.
@@ -25,12 +25,12 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #define RESCAN_NS 100000000u
+#define HASH_BYTES 65536u /* read at a time */
 
 /* One flow of this interface and the file it is sending, if any. */
 struct source {
@@ -38,7 +38,8 @@ struct source {
     int dfd;
     DIR *dir;            /* open while a scan is under way */
     uint64_t rescan_ns;  /* not before this */
-    const uint8_t *data; /* of the file; a null pointer if there is none */
+    int found;           /* whether the last look found a file */
+    int data;            /* whether there is a file to send; its bytes are read from pin */
     char name[41];
     dev_t dev; /* with ino: which file has been opened under name */
     ino_t ino;
@@ -186,8 +187,88 @@ static void log_unread(struct source *s, struct clapet_ring *log)
     memset(&s->unread, 0, sizeof s->unread);
 }
 
-/* Makes this the file the flow sends. If it cannot be sent, s->data stays a
- * null pointer. */
+/* Fills buf from the open file. Returns -1 if it cannot, with errno 0 if the file
+ * ends too early. The file is read, not mapped: a submitter that cuts a mapped
+ * file short stops this process, and with it every flow. */
+static int read_at(const struct source *s, uint8_t *buf, size_t len, uint64_t at)
+{
+    while (len) {
+        ssize_t n = pread(s->pin, buf, len, (off_t)at);
+        if (n <= 0) {
+            if (n == 0)
+                errno = 0;
+            return -1;
+        }
+        buf += n;
+        len -= (size_t)n;
+        at += (uint64_t)n;
+    }
+    return 0;
+}
+
+static int hash_file(struct source *s)
+{
+    static uint8_t buf[HASH_BYTES];
+    struct clapet_sha256 sha;
+
+    clapet_sha256_init(&sha);
+    for (uint64_t at = 0; at < s->total;) {
+        size_t n = s->total - at < sizeof buf ? (size_t)(s->total - at) : sizeof buf;
+        if (read_at(s, buf, n, at) < 0)
+            return -1;
+        clapet_sha256_update(&sha, buf, n);
+        at += n;
+    }
+    clapet_sha256_final(&sha, s->digest);
+    return 0;
+}
+
+/* Ends the work on the open file: it goes to sub. */
+static void finish(struct source *s, const char *sub, struct clapet_ring *log)
+{
+    struct stat st;
+
+    /* Another file may have been renamed to this name meanwhile. It has not been
+     * sent, so it stays for the next scan. */
+    if (fstatat(s->dfd, s->name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (st.st_dev == s->dev && st.st_ino == s->ino)
+            move_to(s, s->name, sub, log);
+        else
+            sim_log(log, "replaced flow=%s id=%.36s", s->flow->name, s->name);
+    } else if (errno != ENOENT) {
+        set_stuck(s, s->name, sub, errno, log);
+    }
+    /* Only now: the open file keeps the inode number from being used again. */
+    if (!s->stuck)
+        close(s->pin);
+    s->data = 0;
+}
+
+static void close_file(struct source *s, struct clapet_ring *log)
+{
+    char hex[65];
+
+    sim_hex(s->digest, 32, hex);
+    sim_log(log, "submitted flow=%s id=%.36s bytes=%llu chunks=%u repeat=%u sha256=%s",
+            s->flow->name, s->name, (unsigned long long)s->total, s->count, s->pass, hex);
+    finish(s, "sent", log);
+}
+
+/* The rest of the open file cannot be read. After a whole pass it may still
+ * arrive, so then it counts as submitted, not as rejected. */
+static void cut_short(struct source *s, int err, struct clapet_ring *log)
+{
+    if (s->pass) {
+        sim_log(log, "cut_short flow=%s id=%.36s errno=%d", s->flow->name, s->name, err);
+        close_file(s, log);
+        return;
+    }
+    sim_log(log, "rejected flow=%s id=%.36s reason=cut_short errno=%d", s->flow->name, s->name,
+            err);
+    finish(s, "rejected", log);
+}
+
+/* Makes this the file the flow sends. If it cannot be sent, s->data stays 0. */
 static void open_file(struct source *s, const char *name, struct clapet_ring *log)
 {
     const struct clapet_flow *f = s->flow;
@@ -199,7 +280,8 @@ static void open_file(struct source *s, const char *name, struct clapet_ring *lo
         move_to(s, name, "rejected", log);
         return;
     }
-    int fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    /* O_NONBLOCK: a pipe may have taken the name since the scan looked at it. */
+    int fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         add_unread(s, name, errno);
         return;
@@ -211,66 +293,44 @@ static void open_file(struct source *s, const char *name, struct clapet_ring *lo
         move_to(s, name, "rejected", log);
         return;
     }
-    uint64_t total = (uint64_t)st.st_size;
-    const uint8_t *data = mmap(0, total, PROT_READ, MAP_PRIVATE, fd, 0);
-    if (data == MAP_FAILED) {
-        add_unread(s, name, errno);
-        close(fd);
-        return;
-    }
-
-    struct clapet_sha256 sha;
-    clapet_sha256_init(&sha);
-    clapet_sha256_update(&sha, data, total);
-    clapet_sha256_final(&sha, s->digest);
 
     snprintf(s->name, sizeof s->name, "%s", name);
     s->dev = st.st_dev;
     s->ino = st.st_ino;
-    s->data = data;
+    s->data = 1;
     s->pin = fd;
-    s->total = total;
-    s->count = (uint32_t)clapet_chunk_count(total);
+    s->total = (uint64_t)st.st_size;
+    s->count = (uint32_t)clapet_chunk_count(s->total);
     s->pass = s->index = 0;
+    if (hash_file(s) == 0)
+        return;
+    if (errno == 0) {
+        cut_short(s, 0, log);
+        return;
+    }
+    add_unread(s, name, errno);
+    close(fd);
+    s->data = 0;
 }
 
-static void send_cell(struct source *s, struct clapet_ring *out)
+/* Sends the next cell of the open file, which is closed after the last one or if
+ * it cannot be read. */
+static void send_cell(struct source *s, struct clapet_ring *out, struct clapet_ring *log)
 {
-    uint8_t payload[CLAPET_CELL_PAYLOAD];
+    uint8_t payload[CLAPET_CELL_PAYLOAD], data[CLAPET_CHUNK_DATA];
     uint32_t dl = clapet_chunk_data_len(s->total, s->index);
-    uint32_t len = clapet_chunk_build(payload, s->id, s->total, s->index, s->digest,
-                                      s->data + (uint64_t)s->index * CLAPET_CHUNK_DATA, dl);
 
+    if (read_at(s, data, dl, (uint64_t)s->index * CLAPET_CHUNK_DATA) < 0) {
+        cut_short(s, errno, log);
+        return;
+    }
+    uint32_t len = clapet_chunk_build(payload, s->id, s->total, s->index, s->digest, data, dl);
     clapet_ring_put(out, CLAPET_KIND_DATA, s->flow->id, payload, len);
     if (++s->index == s->count) {
         s->index = 0;
-        s->pass++;
+        if (++s->pass == s->flow->repeat)
+            close_file(s, log);
     }
-}
-
-static void close_file(struct source *s, struct clapet_ring *log)
-{
-    char hex[65];
-    struct stat st;
-
-    sim_hex(s->digest, 32, hex);
-    sim_log(log, "submitted flow=%s id=%.36s bytes=%llu chunks=%u repeat=%u sha256=%s",
-            s->flow->name, s->name, (unsigned long long)s->total, s->count, s->flow->repeat, hex);
-    /* Another file may have been renamed to this name meanwhile. It has not been
-     * sent, so it stays for the next scan. */
-    if (fstatat(s->dfd, s->name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
-        if (st.st_dev == s->dev && st.st_ino == s->ino)
-            move_to(s, s->name, "sent", log);
-        else
-            sim_log(log, "replaced flow=%s id=%.36s", s->flow->name, s->name);
-    } else if (errno != ENOENT) {
-        set_stuck(s, s->name, "sent", errno, log);
-    }
-    /* Only now: the open file keeps the inode number from being used again. */
-    munmap((void *)s->data, s->total);
-    if (!s->stuck)
-        close(s->pin);
-    s->data = 0;
 }
 
 /* Goes on with the scan of the flow's directory up to the next file, which is
@@ -322,6 +382,32 @@ static int look(struct source *s, struct clapet_ring *log)
     return (!s->stuck || unstick(s, log)) && next_file(s, log);
 }
 
+/* Looks for the next file of a flow that has none, and says when to look again.
+ * After a file that is as long as it took to find and hash it, once for each other
+ * flow that has files, or submitters that spoil their files after that work would leave another
+ * flow no time. Sending a whole file usually takes longer, so then it is no delay. */
+static void find_file(struct source *s, struct clapet_ring *log)
+{
+    uint64_t from = now_ns(), others = 0;
+
+    s->found = look(s, log);
+    uint64_t now = now_ns();
+    for (uint32_t i = 0; i < n_sources; i++)
+        others += &sources[i] != s && sources[i].found;
+    s->rescan_ns = now + (s->found ? (now - from) * others : RESCAN_NS);
+}
+
+/* When the first of the flows is to be looked at again. */
+static uint64_t wake_ns(void)
+{
+    uint64_t first = UINT64_MAX;
+
+    for (uint32_t i = 0; i < n_sources; i++)
+        if (sources[i].rescan_ns < first)
+            first = sources[i].rescan_ns;
+    return first;
+}
+
 /* To stderr: the audit log may be stopped before it has read a record. */
 static int not_started(const char *flow)
 {
@@ -362,17 +448,14 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
     sim_log(log, "ready");
     for (;;) {
         struct source *turn = 0;
-        int scanned = 0, found = 0;
+        int scanned = 0;
 
         for (uint32_t i = 0; i < n_sources; i++) {
             struct source *s = &sources[i];
             if (s->data || now_ns() < s->rescan_ns)
                 continue;
             scanned = 1;
-            if (look(s, log))
-                found = 1;
-            else
-                s->rescan_ns = now_ns() + RESCAN_NS;
+            find_file(s, log);
         }
         /* Work on files takes time. Start again from now, or every flow would
          * send what it is behind in one burst. */
@@ -383,8 +466,7 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
             if (sources[i].data && (!turn || sources[i].next_ns < turn->next_ns))
                 turn = &sources[i];
         if (!turn) {
-            if (!found)
-                sim_sleep_us(RESCAN_NS / 1000u);
+            sleep_until(wake_ns());
             continue;
         }
         uint64_t due = turn->next_ns > link_ns ? turn->next_ns : link_ns;
@@ -394,12 +476,10 @@ int role_ingress(uint32_t iface, const char *dir, struct clapet_ring *out,
             continue;
         }
         sleep_until(due);
-        send_cell(turn, out);
+        send_cell(turn, out, log);
         turn->next_ns = due + turn->interval_ns;
         link_ns = due + link_interval_ns;
-        if (turn->pass == turn->flow->repeat) {
-            close_file(turn, log);
+        if (!turn->data)
             link_ns = now_ns() > link_ns ? now_ns() : link_ns;
-        }
     }
 }

@@ -80,7 +80,9 @@ is why each ingress interface has its own ring and its own ingress process.
   cell by cell, and together keep the pace of the fastest of them, so with two
   equal flows busy each gets half. A file in one flow waits for no more than the
   directory scan (every 100 ms) and the reading and hashing of one file of each
-  other flow, not for their backlog.
+  other flow, not for their backlog. After that work a flow pauses for as long
+  as it took, times the number of other flows that have files, so files that are
+  spoiled before they are sent do not take the turns of the others.
 - Egress tracks received chunks in a bitmap, ignores repeats, and on the
   last chunk re-reads the file, checks the hash, and renames it into place.
 - A transfer with no progress for the timeout is deleted and logged as

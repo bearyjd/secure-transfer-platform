@@ -157,6 +157,17 @@ def main():
             check(wait_for(lambda: not (spool / "not-a-uuid.pkg").exists()), "link to a rejected file leaves the spool")
             check((rej / "not-a-uuid.pkg").read_bytes() == b"data", "the file is still in rejected/")
 
+            print("a file is cut short while it is being sent")
+            tc = sim.submit("route-high", os.urandom(24_000_000))
+            check(wait_for(lambda: (root / "high/.partial" / f"{tc}.part").exists()), "file in progress")
+            os.truncate(spool / f"{tc}.pkg", 0)
+            # In sent/ only if this machine was so slow that a whole pass was over.
+            check(wait_for(lambda: any((spool / d / f"{tc}.pkg").exists() for d in ("rejected", "sent"))),
+                  "it leaves the spool")
+            after = [(side, sim.submit(f"route-{side}", b"after")) for side in ("high", "low")]
+            check(wait_for(lambda: all(sim.delivered(*a).exists() for a in after)), "both flows go on")
+            check(sim.proc.poll() is None, "clapet-sim is still running")
+
             print("two flows at once")
             low_sent = root / "source/route-low/sent"
             backlog = [sim.submit("route-low", os.urandom(6_000_000)) for _ in range(3)]

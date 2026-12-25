@@ -39,7 +39,12 @@ Rules for the submitter:
    arrive through clapet. Confirmation of delivery must come by another,
    deliberately designed path.
 5. A file in `rejected/` was not sent: bad name, not a regular file, empty,
-   or too large. The reason is in the audit log.
+   or too large. Or it was not sent whole, because its end could no longer be read
+   (`reason=cut_short`). The reason is in the audit log. Do not change a file after
+   the rename. One that is cut short after it has been written to the one-way path
+   whole at least once goes to `sent/`, and the log shows `cut_short`. A disk fault
+   while the file is sent counts as cut short too, with its `errno`. `rejected/`
+   speaks only of this submission, not of an earlier one of the same id.
 6. The submitter may delete files from `sent/` and `rejected/` at will.
    clapet itself replaces a file there when it moves another of the same name in.
    Do not remove or replace the two directories themselves, and do not make them or
@@ -96,6 +101,11 @@ directory:
 - different content is refused and a `conflict` record is logged. The first
   file stays as it was.
 
+Different content is also refused while the egress still holds part of another
+file with that id, until that times out (30 s unless set otherwise). So a corrected
+file sent soon after one that was cut short can be lost, although it goes to
+`sent/`. Use a new id.
+
 ## Audit log
 
 `clapet-sim` prints one record per line on standard output:
@@ -105,7 +115,7 @@ directory:
 ```
 
 Components are `ingress:<name>`, `guard`, `egress:<name>`. Records include
-`submitted`, `replaced`, `rejected`, `not_kept`, `stuck`,
+`submitted`, `replaced`, `rejected`, `cut_short`, `not_kept`, `stuck`,
 `unstuck`, `unreadable`, `delivered`, `incomplete`, `conflict`, `corrupt`,
 `write_failed`, `confined`, per-flow guard counters, and `lost=` if any ring was overrun.
 
