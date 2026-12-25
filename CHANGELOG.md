@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #183). Which point
+date with `origin/main` through #199). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -24,7 +24,10 @@ How to read an entry:
   commit.
 - **PROVISIONAL** means built on a recommended option that no person has
   confirmed. It is a default for synthetic-data development, not a decision.
-  Every task marked provisional has its choices in `docs/requests/T-NNN.md`.
+  Many tasks marked provisional have their choices in `docs/requests/T-NNN.md`.
+  Others have no file of their own, and their entry, contract or a related
+  request says what is provisional: for example, the limits of T-281 are in
+  `T-080.md`, and the one choice of T-283 is marked in `docs/MULTIHOST.md`.
 - **Built** means code and tests are on `main`. **Specified** means a
   contract or document is on `main` and nothing yet implements or proves it.
 - **Cryptographic code written by agents has had no review by a person.**
@@ -107,6 +110,36 @@ containers on one host, and have run on temporary servers with synthetic data
   that refuse links stay apart. The receiver and the opener
   now refuse a file argument that is not a regular file, a pipe among them, and
   code that only tests used is gone. T-279, #183.
+- A receiver limits what each client that uploads to it (the gateway and, at
+  HIGH-DROP, the promotion identity) can make it keep besides collected
+  packages. By default that is 1 GiB of packages held apart (quarantined
+  because they conflict with a collected package or do not match their
+  manifest), 4 of them under one transfer id, 8 receipts that say the same of
+  one package, and 10000 audit records. Nothing is removed to stay within a
+  limit, so one that is reached stays reached until a person decides what may
+  go (D-26). These limits never refuse a good package. A package that would be
+  held apart but for a limit stays queued at its sender and is sent again. It
+  gets no `QUARANTINED` receipt, so CONTROL does not see it. The receiver
+  records only the first few refusals of it and counts the rest on standard
+  error, without naming the transfer. Collected packages and authenticated
+  connections are not limited in number. A receiver from before this change
+  does not open a state that holds an audit record of the promotion identity.
+  PROVISIONAL: the owner accepted 1 GiB and 10000 as starting values, and the
+  other limits have not been put to the owner (`docs/requests/T-080.md`, which
+  also says where ACCEPTANCE section 7.4 no longer holds). T-281, #187.
+- In the same change: the contents of a sealed package are refused above the
+  same number of CBOR items as the package, before they are decoded; SOURCE
+  refuses an ingest directory that is not apart from the spool, syncs its state
+  directory whenever it saves a record, and escapes names in its messages as
+  CONTROL does; the opener refuses to
+  start writing if it cannot read the directory that is to hold its output, and a
+  fault after its rename says that the output is in place. ACCEPTANCE marks the
+  new checks of the directories provisional, judged by no acceptance test.
+  T-281, #187.
+- The shared encoder writes the members of a map in place and moves them only
+  when the keys are out of order; a test covers a map inside other items. The
+  tests of `cmd/source` run in parallel, and the child process of the tests of
+  `cmd/control` no longer waits at its exit. T-281, #197.
 
 ### Retrieval: export a package and open it, offline
 
@@ -178,12 +211,37 @@ valid signed receipt.
 
 - clapet, the software cross-domain device, was in the first commit (`6a284fe`)
   and its README gives the status of each part. Changed since: the licence
-  sentence in that README (T-269, #129) and the next entry. The network drivers
-  and wire protocol between separate machines are not started (D-05).
+  sentence in that README (T-269, #129) and the entries below. The network
+  drivers and wire protocol between separate machines are not started (D-05).
 - The egress of `clapet-sim` logs a write that fails, with the transfer, the step
   and whether the disk is full (`write_failed`). A failed sync or read-back now
   ends as `incomplete`, not `corrupt`. What is released does not change, and the
   submitting side is not told. T-278, #182.
+- Each component of `clapet-sim` gives up, with Landlock, the files outside its
+  own directory. **`clapet-sim` now needs Linux 5.19 or later with Landlock
+  switched on, and does not start without it.** This does not cover everything:
+  `clapet/docs/ASSURANCE.md` lists paths between components that are known to
+  stay open, and says the list may not be complete. T-282, #188.
+- The egress goes on reading its ring on a thread of its own while it finishes
+  files, holding up to 32,768 cells; past that, what arrives is lost, possibly
+  in both copies of a file, the egress logs `backlog=<name> lost=<cells>` and
+  the submitting side is not told. Flows of one ingress that have files waiting
+  take turns cell by cell. A file that takes the name of the one being sent
+  stays in the spool and is sent later (the egress refuses it if its content
+  differs from the first), except one that arrives at the very
+  moment the first is moved away. T-282, #188.
+- Ingress handles more of what can go wrong in a spool directory, and logs it:
+  `not_kept` (a file that cannot be moved to `sent/` or `rejected/` is removed),
+  `stuck` and `unstuck` (a file that can be neither moved nor removed holds its
+  flow), `unreadable`, and `cut_short` (the end of a file could no longer be
+  read). It does not use a `sent/` or `rejected/` that is a link, does not
+  start if a flow directory is one, and no longer sends a file again on every
+  scan when `sent/` or `rejected/` holds a link to it. The rules for a submitter
+  are in `clapet/docs/CDS-INTEGRATION.md`; among them, a corrected file sent
+  soon after one that was cut short should have a new transfer id. A change to
+  `test_backlog` lets its sender wait while the ring is half full, so it may no
+  longer fail for an egress that is held up only now and then. T-282, #190 to
+  #194.
 - CDS spool client in `integration/cds`, its check program and a build-tagged
   mock (`cdsmock`, refused under a production configuration), tested against
   the real `clapet-sim`. T-030, #45, PROVISIONAL.
@@ -231,6 +289,11 @@ valid signed receipt.
   symbol table stays, and a stack trace still names files and lines. Every
   container takes its restrictions from one list, so the one that makes
   certificates now has a process limit too. T-120, #179.
+- `appliance.py` refuses to make, join or run a host on which a drop would be on
+  a routed network; the topology loader still accepts such a file.
+  PROVISIONAL. The lab runner prints no control characters of text that comes
+  from a device, and `deploy/podman/README.md` names the kernel that
+  `clapet-sim` needs. T-283, #189.
 - Known gaps: the units have been enabled on temporary servers only;
   there is no published release in container images; Docker is untested.
   `init` makes no mark for `control retire`, so a person makes both first; and a LOW
@@ -305,8 +368,13 @@ valid signed receipt.
   probes are provisional, and no judged test of either id is on `main`, so
   neither run is L4 evidence. The record of a cloud run is not
   authenticated (threat row TM-38, #86). `deploy/digitalocean/README.md`
-  records the bench run of 2026-12-01, which was not an L4 run, and still says
-  that `l4.sh` has never run against a cloud.
+  records the bench run of 2026-12-01, which was not an L4 run, and names the
+  later run of `l4.sh`.
+- The READMEs of `deploy/digitalocean/`, `deploy/virtual/` and
+  `infrastructure/`, and a comment of the stand-in image, no longer say that
+  `l4.sh` never ran, that nothing was applied to an account or that no platform
+  service exists. An unused import and two unused constants are gone. T-300,
+  #195.
 
 ### Testing and the gate
 
@@ -368,6 +436,27 @@ valid signed receipt.
 - Gate changes: the checkout is mounted read-only while the change's code runs
   (#24); a pull request's own files no longer judge it (#23); the code owner is
   named in `.github/CODEOWNERS` (#27).
+- `make verify` also vets the Go code as the images are built, without cgo, and
+  `tools/rulecheck` rejects, in code that is not a test, several things that can
+  make the two builds differ: a build constraint outside a short list, a file name that
+  limits what builds it, an import of `C`, and assembly or object files. A
+  "generated" header no longer switches the linters off, and only `//nolint`,
+  with its reason, silences gosec. `make verify-repeat` takes its packages from
+  `scripts/changed-packages.py`, and `CODEOWNERS` names `internal/crypto/`.
+  T-003, #185.
+- `docs/PROCESS.md` section 4 says that a change to a workflow file is judged by
+  its own copy of it, and that the control is a code owner's review. T-283,
+  #189.
+- A new push to a pull request ends the gate run on the commit it replaces.
+  T-003, #196.
+- CI runs the gate in four parts, side by side (`scripts/gate.sh TASK BASE
+  PART`), and the required check `gate` passes only if all four did. The
+  acceptance tests are still repeated 20 times, but 10 in each of two parts, so
+  **a fault that shows only after more than 10 passes in one process is no
+  longer caught in CI.** Without a part, `gate.sh` runs everything, as before.
+  T-003, #198.
+- `docs/PROCESS.md` section 4 describes the parts, and how to run a failed gate
+  again. An unused import of the lab runner is gone. T-283, #199.
 - Known gaps: `acceptance/passing.txt` is empty, because no merge step calls
   `tools/plan.py promote`; the ratchet rests on the task ids in commit
   subjects. Acceptance tests exist for 29 of the 33 ids: AT-20 and AT-21 (L4)
@@ -435,7 +524,7 @@ valid signed receipt.
   PROVISIONAL.
 - Renovate for Go modules only. T-250, #16.
 - A change log, a roadmap, a README and a code map that claim nothing `main`
-  does not hold. T-007, #77; T-008, #101, #131, #136 and #148.
+  does not hold. T-007, #77; T-008, #101, #131, #136, #148 and #184.
 - Plan changes, each by a lead: the factory tasks T-200 to T-241 (#10); T-205
   and T-206 (#19); T-250 (#15); T-010 and T-040 unblocked, merged tasks' tests
   required, T-300 (#28); judge acceptance tests from outside the code under
@@ -452,7 +541,8 @@ valid signed receipt.
   `scratch-tasks.patch` (#142); T-272, T-274, T-275 and T-277
   added (#153), and T-272 given the host certificate bundle checker (#156);
   T-273 and T-276 added (#158); T-278 and T-279 added (#180), with their rule in
-  `plan.py` (#170, #178).
+  `plan.py` (#170, #178); T-281, T-282 and T-283 added (#186), with their rule
+  in `plan.py` (#185).
 - Known gaps: **the current composed playbooks have no recorded run on a Paseo
   daemon.** An earlier, single-file `task` playbook ran once on one (T-003,
   2026-11-27; its run record is kept on the build host, not in the repository).

@@ -14,6 +14,7 @@ documents below and the comment at the top of the file in question.
 | `THIRD-PARTY-NOTICES.md` | Licence and notice texts of the third-party code in the appliance images; no person has reviewed it |
 | `docs/ARCHITECTURE.md` | Integrated architecture |
 | `docs/PROTOCOL.md` | Shared records and their encoding |
+| `docs/MULTIHOST.md` | The topology contract for roles on several hosts, PROVISIONAL |
 | `docs/ACCEPTANCE.md` | Acceptance interface: the contract between the tests under `tests/acceptance/` and the code they judge |
 | `docs/PROCESS.md` | How this gets built by agents: the gate (section 4), the ratchet (5), test levels (10), the cloud test environment (11), Paseo playbooks (12) |
 | `docs/DECISIONS.md` | Decision register |
@@ -33,6 +34,7 @@ documents below and the comment at the top of the file in question.
 | Path | What |
 | --- | --- |
 | `schemas/*.cddl` | One schema per record, read together with `schemas/common.cddl` (PROTOCOL) |
+| `schemas/topology/` | The JSON schema of a topology file, and the single-host one (MULTIHOST) |
 | `tests/fixtures/vectors/` | Golden vectors for the shared records, and `generate.py`, which generates and checks them |
 | `acceptance/matrix.toml` | Acceptance matrix: one entry per required behaviour |
 | `acceptance/passing.txt` | See PROCESS section 5 |
@@ -85,7 +87,7 @@ Each line is taken from the package's doc comment, which says more.
 | `internal/queue/pkgrecord` | Reads records 3 and 4 of PROTOCOL |
 | `internal/api` | The HTTP interface of a receiver, HIGH-DROP or LOW-DROP (ACCEPTANCE section 7) |
 | `internal/fileio` | Reads a regular file up to a limit, and puts the names in a directory on storage |
-| `internal/storage` | Keeps what a receiver must remember, in files (ACCEPTANCE sections 7.2 and 7.6), and gives a collected package byte for byte to the offline export |
+| `internal/storage` | Keeps what a receiver must remember, in files (ACCEPTANCE sections 7.2 and 7.6), within limits for each upload role (`limits.go`), and gives a collected package byte for byte to the offline export |
 | `internal/retrieval` | Opens an export of a drop offline: reads it, verifies the receipt and the package, decrypts and verifies the sealed contents (ACCEPTANCE sections 12.2 and 13) |
 | `internal/retrieval/retrievaltest` | Makes synthetic appliance records, packages and exports for tests of retrieval |
 | `internal/receipts` | Reads and writes the records of PROTOCOL that the cloud side works with: records 3, 4, 7, 8 and 9 |
@@ -114,7 +116,8 @@ Each line is taken from the package's doc comment, which says more.
 
 ## Gate and tools
 
-`scripts/gate.sh TASK_ID BASE_REF` is the gate (PROCESS section 4).
+`scripts/gate.sh TASK_ID BASE_REF [PART]` is the gate (PROCESS section 4); CI
+runs it in four parts.
 `.github/` holds `CODEOWNERS` and two workflows: `gate.yml`, the gate, and
 `playbooks.yml`, which validates the playbooks when `.paseo/` changes.
 
@@ -138,9 +141,9 @@ The `Makefile` lists its targets at its top, as follows:
 
 | Path | What its header says |
 | --- | --- |
-| `tools/plan.py` | Check the plan, and check a change against the task that claims it (`test_plan.py`, `test_roadmap.py` and `test_bundle_scope.py`: its tests) |
+| `tools/plan.py` | Check the plan, and check a change against the task that claims it (`test_plan.py`, `test_roadmap.py` and `test_bundle_scope.py`: its tests; `test_gate_files.py`: tests of files the gate relies on) |
 | `tools/refdecode.py` | Reference decoder for the shared records: cross-checks the golden vectors (`test_refdecode.py`: its tests) |
-| `tools/rulecheck/` | Command: mechanizes AGENTS.md rules 3 to 7 |
+| `tools/rulecheck/` | Command: mechanizes AGENTS.md rules 3 to 7, and rejects several things that can make the images' build differ from the gate's |
 | `tools/verifyred/` | Command: checks that the tests a change adds are red first |
 | `tools/quality/` | Command: the two checks of `make verify-quality` (D-28) |
 | `tools/mutation/` | Command: the mutation check of `make verify-mutation` (D-29) (`tools/test_mutation_make.py`: tests of the recipe) |
@@ -149,6 +152,7 @@ The `Makefile` lists its targets at its top, as follows:
 | `tools/canary/canaries.toml` | The known bugs the canary injects |
 | `tools/unitloop/` | Command: the quick check of the unit loop, behind `make unit-check` and `make next-unit` (`tools/test_unit_input.py`: tests of `scripts/unit-input.py` and of those recipes) |
 | `scripts/gate.sh` | The gate |
+| `scripts/changed-packages.py` | Write the directories of the Go packages a change touches, for `make verify-repeat` (`tools/test_verify_repeat.py`: its tests) |
 | `scripts/check-acceptance.py` | Check that every required acceptance test ran and passed |
 | `scripts/check-readonly-mounts.py` | Fail unless each given path is a mount point mounted read-only, and so is every mount below it |
 | `scripts/check-vulndb-snapshot.py` | Check that the vulnerability database snapshot is well formed and fresh |
@@ -197,7 +201,7 @@ each part.
 | `clapet/target/microkit/` | seL4 image (Microkit) |
 | `clapet/tools/` | `policyc.py`, the policy compiler, and `sysgen.py` |
 | `clapet/policy/` | `example.toml` |
-| `clapet/tests/` | `test_core.c`, `test_readonly.c`, `test_egress.c`, `test_policyc.py`, `e2e.py`, `model_ring.py`, `sel4_check.py` |
+| `clapet/tests/` | `test_core.c`, `test_readonly.c`, `test_egress.c`, `test_ingress.c`, `test_backlog.c`, `test_confine.c`, `test_policyc.py`, `e2e.py`, `model_ring.py`, `sel4_check.py` |
 | `clapet/docs/` | `CDS-INTEGRATION.md` (integration contract), `DESIGN.md` (software design), `ASSURANCE.md` (what is and is not guaranteed) |
 
 ## Deployment and test environment
