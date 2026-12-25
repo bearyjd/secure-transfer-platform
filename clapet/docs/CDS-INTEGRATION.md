@@ -42,7 +42,9 @@ Rules for the submitter:
    or too large. Or it was not sent whole, because its end could no longer be read
    (`reason=cut_short`). The reason is in the audit log. Do not change a file after
    the rename. One that is cut short after it has been written to the one-way path
-   whole at least once goes to `sent/`, and the log shows `cut_short`.
+   whole at least once goes to `sent/`, and the log shows `cut_short`. A disk fault
+   while the file is sent counts as cut short too, with its `errno`. `rejected/`
+   speaks only of this submission, not of an earlier one of the same id.
 6. The submitter may delete files from `sent/` and `rejected/` at will.
    clapet itself replaces a file there when it moves another of the same name in.
    Do not remove or replace the two directories themselves, and do not make them or
@@ -98,6 +100,11 @@ directory:
 - identical content is ignored;
 - different content is refused and a `conflict` record is logged. The first
   file stays as it was.
+
+Different content is also refused while the egress still holds part of another
+file with that id, until that times out (30 s unless set otherwise). So a corrected
+file sent soon after one that was cut short can be lost, although it goes to
+`sent/`. Use a new id.
 
 ## Audit log
 

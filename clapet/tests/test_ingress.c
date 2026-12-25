@@ -75,8 +75,19 @@ static int test_fstatat(int dfd, const char *name, struct stat *st, int flags)
     return fstatat(dfd, name, st, flags);
 }
 
+static uint64_t clock_ns, read_ns; /* the time, and what a read adds to it */
+
+static int test_clock(clockid_t id, struct timespec *ts)
+{
+    (void)id;
+    ts->tv_sec = (time_t)(clock_ns / 1000000000u);
+    ts->tv_nsec = (long)(clock_ns % 1000000000u);
+    return 0;
+}
+
 static ssize_t test_pread(int fd, void *buf, size_t len, off_t at)
 {
+    clock_ns += read_ns;
     if (bad_disk) {
         errno = EIO;
         return -1;
@@ -90,12 +101,14 @@ static ssize_t test_pread(int fd, void *buf, size_t len, off_t at)
 
 #define sim_log test_log
 #define pread test_pread
+#define clock_gettime test_clock
 #define fstatat test_fstatat
 #define unlinkat test_unlinkat
 #define renameat test_renameat
 #define openat test_openat
 #include "../sim/ingress.c"
 #undef pread
+#undef clock_gettime
 
 #define NAME "00000000-0000-4000-8000-000000000001.pkg"
 #define OTHER "00000000-0000-4000-8000-000000000002.pkg"
@@ -430,6 +443,61 @@ static void test_cut_short(void)
     CHECK(open_files() == files);
 }
 
+/* The hash covers the whole file, which is read in parts. */
+static void test_hash(void)
+{
+    static const struct clapet_flow flow = { .name = "high", .max_size = 1000000, .repeat = 1 };
+    static uint8_t text[2 * HASH_BYTES + 5];
+    struct source *s = &sources[0];
+    struct clapet_sha256 sha;
+    uint8_t want[32];
+    int fd;
+
+    for (size_t i = 0; i < sizeof text; i++)
+        text[i] = (uint8_t)(i * 31 + (i >> 8) * 7 + (i >> 16));
+    clapet_sha256_init(&sha);
+    clapet_sha256_update(&sha, text, sizeof text);
+    clapet_sha256_final(&sha, want);
+    open_flows();
+    s->flow = &flow;
+    CHECK(mkdir("high/sent", 0700) == 0);
+    fd = open("high/" NAME, O_WRONLY | O_CREAT, 0600);
+    CHECK(fd >= 0 && write(fd, text, sizeof text) == (ssize_t)sizeof text && close(fd) == 0);
+    CHECK(next_file(s, 0) == 1 && s->data && !memcmp(s->digest, want, sizeof want));
+    close_file(s, 0);
+    new_scan(s);
+    close_flows();
+}
+
+/* After the work on a file its flow pauses for as long, whether the file can be
+ * sent or not, so that the others get their turns. */
+static void test_pause(void)
+{
+    static const struct clapet_flow flow = { .name = "high", .max_size = 100, .repeat = 1 };
+    struct source *s = &sources[0];
+
+    open_flows();
+    s->flow = &flow;
+    CHECK(mkdir("high/sent", 0700) == 0 && mkdir("high/rejected", 0700) == 0);
+    clock_ns = 5000000000u;
+    read_ns = 3000000000u;
+    CHECK(write_file("high/" NAME, "some text") == 0);
+    cut_at_read = "high/" NAME;
+    find_file(s, 0); /* two reads: one byte, then the end */
+    CHECK(!s->data && clock_ns == 11000000000u && s->rescan_ns == 17000000000u);
+    CHECK(write_file("high/" NAME, "some text") == 0);
+    new_scan(s);
+    find_file(s, 0);
+    CHECK(s->data && clock_ns == 14000000000u && s->rescan_ns == 17000000000u);
+    close_file(s, 0);
+    /* Nothing there. */
+    new_scan(s);
+    find_file(s, 0);
+    CHECK(!s->data && s->rescan_ns == clock_ns + RESCAN_NS);
+    read_ns = 0;
+    close_flows();
+}
+
 /* A pipe that takes the name of a file after the scan has looked at it. */
 static void test_pipe(void)
 {
@@ -484,6 +552,8 @@ int main(void)
     test_stuck();
     test_unreadable();
     test_cut_short();
+    test_hash();
+    test_pause();
     test_pipe();
     test_start();
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
