@@ -191,7 +191,7 @@ def ready(from_git=False):
 
 
 def prompt(task_id):
-    protected, tasks, tests = load()
+    _, tasks, tests = load()
     t = next((x for x in tasks if x["id"] == task_id), None)
     if not t:
         print(f"plan: no task {task_id}", file=sys.stderr)
