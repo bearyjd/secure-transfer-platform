@@ -9,9 +9,11 @@ different task. Outcomes passed and rejected, with the same word as the output
 verdict, the reason, and the commit judged.
 
 The gate runs in a repository of its own in a temporary directory, which is
-removed. It holds the commit and origin/main. What else lies in the run's
-checkout, committed nowhere, ignored or not, does not reach the gate and does not
-stop it. Passed only when gate.sh exits 0 and ends with its own PASS line for the
+removed (if it cannot be, standard error says where it is). It holds the commit
+and origin/main. An untracked file in the run's checkout, ignored or not, does not
+reach the gate and does not stop it. A file of the commit that was edited there is
+rejected before the gate runs: deliver would refuse it, after a person's approval.
+Passed only when gate.sh exits 0 and ends with its own PASS line for the
 task, on a fresh checkout that holds the commit and nothing else, ignored files
 included, and is the same afterwards. A fetch that fails gives no judgement: an
 old origin/main would require less.
@@ -62,7 +64,7 @@ def step():
     root = lib.checkout()
     task = lib.env("PLAYBOOK_INPUT_TASK_ID", lib.TASK)
     checked = lib.env("PLAYBOOK_INPUT_CHECKED_COMMIT", lib.COMMIT_ID)
-    lib.git(root, "fetch", "--quiet", "origin", "main")
+    lib.git(root, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
     judged = lib.head(root)
 
     seen = metrics.GateOutput()
@@ -75,6 +77,9 @@ def step():
 
     if judged != checked:
         return verdict("rejected", f"HEAD is {judged}, not {checked}, the commit the quality checks passed")
+    left = lib.edits(root)
+    if left:
+        return verdict("rejected", f"uncommitted changes to files of the commit: {', '.join(left)}")
     # Named once: the fresh checkout is given this commit as its origin/main.
     base = lib.git(root, "rev-parse", "--verify", f"refs/remotes/{BASE}^{{commit}}").decode("ascii").strip()
     log = lib.git(root, "log", "--format=%s", f"{base}..{judged}")
@@ -91,6 +96,8 @@ def step():
         why = run_gate(root, scratch / "tree", task, judged, base, seen)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+        if scratch.exists():
+            print(f"playbook script: could not remove {scratch}", file=sys.stderr)
     if why:
         return verdict("rejected", why)
     verdict("passed", f"gate: PASS {task} at {judged[:12]}")

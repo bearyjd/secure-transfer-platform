@@ -47,7 +47,8 @@ JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.wo
 
 # For every git this process starts, and those make and the scripts it runs
 # start: no graft, no replaced object and no commit-graph, each of which can give
-# a commit another history or tree than its own bytes name.
+# a commit another history or tree than its own bytes name. The git that serves a
+# fetch from a local repository does not get them: git takes them away.
 GIT_ENV = {"GIT_GRAFT_FILE": os.devnull, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CONFIG_COUNT": "1",
            "GIT_CONFIG_KEY_0": "core.commitGraph", "GIT_CONFIG_VALUE_0": "false"}
 
@@ -360,8 +361,9 @@ class Attempts:
 
 
 def make_env():
-    """The environment without what changes how make runs a recipe."""
-    return {k: v for k, v in os.environ.items() if k not in MAKE_VARIABLES}
+    """The environment without what changes how make runs a recipe, and without
+    CDPATH, by which a script's `cd scripts/..` can end in another checkout."""
+    return {k: v for k, v in os.environ.items() if k not in (*MAKE_VARIABLES, "CDPATH")}
 
 
 def stream(args, cwd, watch=None):

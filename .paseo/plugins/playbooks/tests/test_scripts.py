@@ -1388,22 +1388,52 @@ class Gate(Repo):
 
     def test_a_file_git_status_leaves_out_does_not_reach_the_gate(self):
         start = self.work()
-        for how in ("gitignore", "exclude", "--assume-unchanged", "--skip-worktree"):
+        for how in ("gitignore", "exclude"):
             with self.subTest(how=how):
                 self.judged_alone(self.hidden_source(how))
-                if how.startswith("--"):
-                    self.git("update-index", how.replace("--", "--no-", 1), "internal/a/a.go")
                 self.git("reset", "-q", "--hard", start)
                 self.git("clean", "-qfdx")
                 self.write(".git/info/exclude", "")
 
-    def test_an_edit_does_not_reach_the_gate(self):
-        commit = self.work()
-        self.hide_edit("internal/a/a.go", "change", "edited")
-        self.judged_alone(commit)
+    def test_an_edited_file_of_the_commit_is_rejected_before_the_gate_runs(self):
+        start = self.work()
+        for how, said in (("--assume-unchanged", "h internal/a/a.go"), ("--skip-worktree", "S internal/a/a.go")):
+            with self.subTest(how=how):
+                self.hidden_source(how)
+                self.rejected(said)
+                self.git("update-index", how.replace("--", "--no-", 1), "internal/a/a.go")
+                self.git("reset", "-q", "--hard", start)
         self.write("internal/a/a.go", "package b\n")
+        self.rejected("uncommitted changes to files of the commit:  M internal/a/a.go")
         self.git("add", "-A")
-        self.judged_alone(commit)
+        self.rejected("uncommitted changes to files of the commit: M  internal/a/a.go")
+        self.git("reset", "-q", "--hard", start)
+        self.write("internal/a/new.go", "package a\n")
+        self.git("add", "-A")
+        self.rejected("uncommitted changes to files of the commit: A  internal/a/new.go")
+        self.assertEqual(self.calls(), [])
+
+    def test_an_edit_git_status_does_not_see_is_rejected_before_the_gate_runs(self):
+        self.work()
+        self.hide_edit("internal/a/a.go", "change", "edited")
+        self.rejected("differs from HEAD: internal/a/a.go")
+        self.assertEqual(self.calls(), [])
+
+    def test_cdpath_does_not_lead_the_gate_out_of_the_fresh_checkout(self):
+        real = (ROOT / "scripts/gate.sh").read_text()
+        line = 'cd "$(dirname "$0")/.."'
+        self.assertIn(f"\n{line}\n", real)
+        self.git("checkout", "-q", "main")
+        self.write("scripts/gate.sh", f'#!/usr/bin/env bash\nset -e\n{line}\npwd -P > "$FAKE_SEEN"\n'
+                   'echo "gate: PASS $1"\n')
+        self.commit("a gate in bash")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "-B", "task")
+        self.work()
+        seen = self.tmp / "seen"
+        self.assertEqual(self.reported(self.judge(FAKE_SEEN=str(seen), CDPATH=str(self.repo)))["outcome"], "passed")
+        self.assertNotEqual(seen.read_text().strip(), str(self.repo))
+        self.assertRegex(seen.read_text(), r"/stp-gate-[^/]+/tree\n$")
 
     def test_a_hook_or_a_ref_of_the_checkout_does_not_reach_the_gate(self):
         commit = self.work()
@@ -1463,6 +1493,12 @@ class Gate(Repo):
         self.work()
         # The branch's commit reaches the remote's main behind this checkout's back.
         self.git("push", "-q", str(self.origin), "HEAD:main")
+        self.rejected("no commits on this branch yet")
+
+    def test_origin_main_is_fetched_whatever_the_remote_is_set_to_fetch(self):
+        self.work()
+        self.git("push", "-q", str(self.origin), "HEAD:main")
+        self.git("config", "--unset-all", "remote.origin.fetch")
         self.rejected("no commits on this branch yet")
 
     def test_a_failed_fetch_gives_no_judgement(self):
