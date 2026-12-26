@@ -49,8 +49,10 @@ both rejection cases, and removes its containers, networks and directory. Exit
 status 0 passed, 1 failed, 2 could not run or could not clean up.
 After the milestone it also runs what a person does later: a LOW transfer sent
 under a copy of SOURCE's policy that does not mark it promotable, one
-`source retry`, and `control retire` on what `control import` took, refused first
-and then run with the marks the demonstration makes as a person would.
+`source retry`, and `control retire` on what `control import` took: refused
+once the demonstration has taken away the marks `init` made, then run with marks
+it makes again as a person would. `retire` also runs once on the new appliance,
+before the transfers.
 It is not part of `make verify` or CI, which start no containers of this kind.
 
 ## Make an appliance
@@ -253,8 +255,9 @@ section 9.4's and is not changed here.
 emptying: it moves each entry that `import` took out of `data/control-inbox`
 into `data/control-archive` and prints how many. A person runs it. No unit
 runs it, and `control-sync` cannot: it is given no archive and its program
-removes nothing. The demonstration runs it once, after its transfers. Never remove the inbox
-itself, never the directory: it is the mount point of the networked container.
+removes nothing. The demonstration runs it on the new appliance and again after
+its transfers. Never remove the inbox itself, never the directory: it is the
+mount point of the networked container.
 Leave `.retire-inbox` in it. A compromised `control-sync` can remove that mark,
 which only makes `retire` refuse.
 
