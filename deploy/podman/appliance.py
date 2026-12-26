@@ -130,6 +130,11 @@ DATA = (
     "opened",
 )
 
+# The empty files that let `control retire` remove from the inbox and write to
+# the archive (docs/ACCEPTANCE.md section 9.6). Made with the directories, and
+# for these two alone: CONTROL's state is never marked.
+RETIRE_MARKS = ("control-inbox/.retire-inbox", "control-archive/.retire-archive")
+
 # Where `init` keeps the recipient private keys, when the opener's image is
 # recorded (docs/ACCEPTANCE.md section 13.5, provisional, D-19 open). It is under
 # the appliance's root and under neither `config` nor `data`: the one container
@@ -935,6 +940,15 @@ def distribute(provision, config):
             write_new(config / role / name, (provision / origin).read_bytes())
 
 
+def make_data(root):
+    """The data directories of a new appliance, empty but for the two marks."""
+    (root / "data").mkdir(mode=0o700)
+    for directory in DATA:
+        (root / "data" / directory).mkdir(mode=0o700)
+    for mark in RETIRE_MARKS:
+        write_new(root / "data" / mark, b"")
+
+
 def init(root, name, limit=DEFAULT_LIMIT):
     """Makes the networks, a synthetic configuration with new keys and
     certificates, and the data directories. It overwrites nothing: SOURCE's
@@ -966,9 +980,7 @@ def init(root, name, limit=DEFAULT_LIMIT):
                     "dev", "init", "--out", "/provision/deployment", "--max-package-size", str(limit))
         certificates(name, provision / "tls", {side: networks[side].drop for side in SIDES})
         distribute(provision, root / "config")
-        (root / "data").mkdir(mode=0o700)
-        for directory in DATA:
-            (root / "data" / directory).mkdir(mode=0o700)
+        make_data(root)
         if keep:
             # The recipient keys leave the provisioning directory for a place
             # of their own, which only `open` is given.
@@ -1099,9 +1111,7 @@ def join(root, topology_path, host_name, bundle):
             subnet = inspect_network(topology.name, network, internal=internal)
             networks[side] = parse_network(prefix, side, {"subnet": subnet})
         appliance = Appliance(root, topology.name, networks, images, placement)
-        (root / "data").mkdir(mode=0o700)
-        for directory in DATA:
-            (root / "data" / directory).mkdir(mode=0o700)
+        make_data(root)
         check_configuration(appliance)
         check_routed_networks(appliance)
         record = {"version": 2, "name": topology.name, "host": placement.host.name,

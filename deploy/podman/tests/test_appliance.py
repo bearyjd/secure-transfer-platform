@@ -856,7 +856,9 @@ class RecordTests(unittest.TestCase):
                          ["appliance.json", "config", "data", "images.json"])
         self.assertTrue(there_at_check)
         self.assertNotIn(True, there_at_check)
-        self.assertEqual([name for _, _, files in os.walk(self.root / "data") for name in files], [])
+        self.assertEqual(sorted((name, os.path.getsize(os.path.join(at, name)))
+                                for at, _, files in os.walk(self.root / "data") for name in files),
+                         [(".retire-archive", 0), (".retire-inbox", 0)])
         for directory, _, _ in os.walk(self.root / "data"):
             self.assertEqual(stat.S_IMODE(os.stat(directory).st_mode), 0o700, directory)
 
@@ -1388,6 +1390,21 @@ class LaterActionsTests(unittest.TestCase):
             (("retire",), demo.REFUSED, {"code": "STATE_UNAVAILABLE"}, [False, False]),
             (("retire",), demo.ACCEPTED, {"retired": 1, "kept": [], "ignored": 0}, [True, True]),
             (("status",), demo.ACCEPTED, status, [True, True])])
+
+    def test_a_new_appliance_is_retired_with_the_marks_init_made_and_no_other_file(self):
+        shutil.rmtree(self.data(""))
+        definition.make_data(self.appliance.root)
+        calls = []
+        self.demo.operator = lambda *args, **want: calls.append((args, want))
+        self.demo.retire_when_new()
+        self.assertEqual(calls, [(("control", "retire"), {"want": {"retired": 0, "kept": [], "ignored": 0}})])
+        mark = self.data("control-inbox/.retire-inbox")
+        for change in (lambda: mark.write_bytes(b"x"), mark.unlink,
+                       lambda: (mark.touch(), self.data("export/left.key").touch())):
+            change()
+            with self.subTest(), self.assertRaises(demo.Failed):
+                self.demo.retire_when_new()
+        self.assertEqual(len(calls), 1)
 
     def test_a_retire_that_changes_the_state_or_loses_a_batch_fails(self):
         for change in (lambda: (self.data("control-state") / "record").write_bytes(b"changed"),

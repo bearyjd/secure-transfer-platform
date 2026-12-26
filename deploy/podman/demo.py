@@ -26,9 +26,10 @@ receipt: nothing here calls a transfer delivered.
 A person's part is played by this program: it copies the bytes read from a
 label picture to SOURCE (nothing is printed or scanned), puts synthetic files in
 SOURCE's ingest directory, gives SOURCE a policy without promotion for one send,
-marks CONTROL's inbox and archive for `retire` as README.md says a person does
-(`init` makes no mark), and in the wrong-route case moves a package into the
-other flow, as no program of the platform does.
+takes away the marks `init` made for `control retire` and makes them again, as
+README.md says a person does on an appliance made earlier, and in the
+wrong-route case moves a package into the other flow, as no program of the
+platform does.
 
 It waits for events (a line from a container, a file that appears) under a
 deadline. It never sleeps and nothing is tried again.
@@ -952,22 +953,40 @@ class Demo:
         self.note(f"Attempt {t.attempts} of {t.id} was submitted to the device. That is all SOURCE knows of it,")
         self.note("and it is no new receipt.")
 
+    def retire_when_new(self):
+        """`init` leaves the two marks under data/, empty, and no other file, and
+        `control retire` runs with them: nobody has to mark anything."""
+        nothing = hashlib.sha256(b"").hexdigest()
+        files = [entry for entry in tree(self.root / "data") if entry[1] != "directory"]
+        require(files == sorted((mark, nothing) for mark in definition.RETIRE_MARKS),
+                f"a new appliance holds {files} under data/, not the two empty marks alone")
+        self.note("`init` marked CONTROL's inbox and archive, so retire runs on the new appliance as it is:")
+        self.operator("control", "retire", want={"retired": 0, "kept": [], "ignored": 0})
+
+    def unmark_for_retire(self):
+        """Leaves the two directories as an appliance has them that was made
+        before `init` marked them."""
+        for mark in definition.RETIRE_MARKS:
+            self.path(mark).unlink(missing_ok=True)
+
     def mark_for_retire(self):
-        """What README.md has a person do once, before the first retire."""
-        for directory, mark in (("control-inbox", ".retire-inbox"), ("control-archive", ".retire-archive")):
-            self.path(f"{directory}/{mark}").touch(mode=0o600, exist_ok=False)
-            self.note(f"A PERSON'S PART: touch data/{directory}/{mark}")
+        """What README.md has a person do once on an appliance made before `init`
+        marked the two directories."""
+        for mark in definition.RETIRE_MARKS:
+            self.path(mark).touch(mode=0o600, exist_ok=False)
+            self.note(f"A PERSON'S PART: touch data/{mark}")
 
     def retire_inbox(self, listed, reconciled):
-        """`control retire`: refused until a person has marked the two
-        directories, and then it moves what `import` took into the archive. It
+        """`control retire`: refused while the two directories are not marked,
+        and once they are it moves what `import` took into the archive. It
         records no receipt and changes nothing CONTROL shows."""
         self.say("--- CONTROL retire: what import took leaves the inbox for the archive")
         status = control_transfers(listed, reconciled)
         inbox, archive, state = (self.path(f"control-{d}") for d in ("inbox", "archive", "state"))
+        self.unmark_for_retire()
         batches, recorded = tree(inbox), tree(state)
         require(batches, "the inbox holds nothing to retire")
-        self.note("A new appliance has neither mark, so retire refuses and changes nothing:")
+        self.note("Without the marks, as on an appliance made earlier, retire refuses and changes nothing:")
         self.operator("control", "retire", status=REFUSED, want={"code": "STATE_UNAVAILABLE"})
         require((tree(inbox), tree(archive), tree(state)) == (batches, [], recorded),
                 "a refused retire changed something")
@@ -1032,6 +1051,7 @@ def main(argv=None):
         print(f"Preparation: build the images and make a new appliance, {name}.", flush=True)
         definition.build(root, args.module_cache, demo=True)
         demo = Demo(definition.init(root, name), say=lambda text: print(text, flush=True))
+        demo.retire_when_new()
         demo.run()
         status = 0
     except (Failed, KeyError) as exc:

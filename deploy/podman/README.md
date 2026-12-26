@@ -49,8 +49,10 @@ both rejection cases, and removes its containers, networks and directory. Exit
 status 0 passed, 1 failed, 2 could not run or could not clean up.
 After the milestone it also runs what a person does later: a LOW transfer sent
 under a copy of SOURCE's policy that does not mark it promotable, one
-`source retry`, and `control retire` on what `control import` took, refused first
-and then run with the marks the demonstration makes as a person would.
+`source retry`, and `control retire` on what `control import` took: refused
+once the demonstration has taken away the marks `init` made, then run with marks
+it makes again as a person would. `retire` also runs once on the new appliance,
+before the transfers.
 It is not part of `make verify` or CI, which start no containers of this kind.
 
 ## Make an appliance
@@ -65,7 +67,8 @@ $A init  --root $ROOT --name stp-dev1
 `init` makes two networks, new signing keys with `transferctl dev init`, new
 certificates, one configuration directory for each role (CONTROL and SOURCE have
 several, one for each set of files their commands read) and the data
-directories. It overwrites nothing. The recipient private keys are not kept,
+directories, with the two empty marks that `control retire` needs. It overwrites
+nothing. The recipient private keys are not kept,
 so nothing packaged by this appliance can be decrypted, unless it was built with
 `build --demo`: then they are kept in `$ROOT/recipients` for `open`, below. The certificates are valid
 for 30 days; there is no renewal, and after that every connection is refused.
@@ -223,15 +226,16 @@ mkdir -m 700 $ROOT/data/control-archive
 
 `control retire` removes only from a directory marked as an inbox, and writes
 only to one marked as an archive (`docs/ACCEPTANCE.md` section 9.6,
-provisional). `init` does not make the marks, so a person does, once, on every
-appliance, new or old, before the first `retire`:
+provisional). `init` makes both marks, as empty files, so a new appliance needs
+no step here. On an appliance made before `init` did so, a person makes them,
+once, before the first `retire`:
 
 ```sh
 touch $ROOT/data/control-inbox/.retire-inbox
 touch $ROOT/data/control-archive/.retire-archive
 ```
 
-Until then `retire` answers `STATE_UNAVAILABLE` and changes nothing. Never mark
+Without them `retire` answers `STATE_UNAVAILABLE` and changes nothing. Never mark
 anything under `data/control-state`: a marked ledger of receipts would pass as
 an inbox, and `retire` could empty it.
 
@@ -251,8 +255,9 @@ section 9.4's and is not changed here.
 emptying: it moves each entry that `import` took out of `data/control-inbox`
 into `data/control-archive` and prints how many. A person runs it. No unit
 runs it, and `control-sync` cannot: it is given no archive and its program
-removes nothing. The demonstration runs it once, after its transfers. Never remove the inbox
-itself, never the directory: it is the mount point of the networked container.
+removes nothing. The demonstration runs it on the new appliance and again after
+its transfers. Never remove the inbox itself, never the directory: it is the
+mount point of the networked container.
 Leave `.retire-inbox` in it. A compromised `control-sync` can remove that mark,
 which only makes `retire` refuse.
 
