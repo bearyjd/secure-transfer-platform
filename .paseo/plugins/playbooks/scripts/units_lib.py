@@ -394,6 +394,11 @@ def unseen_edits(root):
     return [f"differs from HEAD: {p}" for p in differing(root, tree_files(root, head(root)))]
 
 
+def edits(root):
+    """What unlike_head finds, without the files git does not track."""
+    return [e for e in unlike_head(root) if not e.startswith(("?? ", "!! "))]
+
+
 def unlike_head(root):
     """Everything by which the files of the checkout can differ from the commit
     at HEAD: each entry of git status, ignored files included (go builds them,

@@ -1584,13 +1584,19 @@ class Unchanged(Repo):
     def check(self, commit):
         return self.script("unchanged", step="deliver.unchanged", commit=commit)
 
-    def test_a_file_git_status_leaves_out_is_not_unchanged(self):
+    def test_a_file_git_does_not_track_is_let_through_as_the_gate_does(self):
         self.write("internal/a/.gitignore", "zz.go\n")
         commit = self.commit("T-020: change")
-        self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
         self.write("internal/a/zz.go", "package a\n")
-        self.assert_no_judgement(self.check(commit), "!! internal/a/zz.go")
-        (self.repo / "internal/a/zz.go").unlink()
+        self.write("internal/a/new.go", "package a\n")
+        self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
+        # Once it is staged, it could be committed and pushed.
+        self.git("add", "internal/a/new.go")
+        self.assert_no_judgement(self.check(commit), "A  internal/a/new.go")
+
+    def test_a_file_git_is_told_not_to_compare_is_not_unchanged(self):
+        self.write("internal/a/.gitignore", "zz.go\n")
+        commit = self.commit("T-020: change")
         self.git("update-index", "--assume-unchanged", "internal/a/.gitignore")
         self.assert_no_judgement(self.check(commit), "h internal/a/.gitignore")
 
@@ -1600,11 +1606,14 @@ class Unchanged(Repo):
         self.hide_edit("internal/a/a.go", "package a", "package b")
         self.assert_no_judgement(self.check(commit), "differs from HEAD: internal/a/a.go")
 
-    def test_only_head_on_a_clean_tree_is_unchanged(self):
+    def test_only_head_with_its_files_as_they_are_is_unchanged(self):
         commit = self.author()
         self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
-        self.write("internal/a/new.go", "package a\n")
+        self.write("internal/a/a.go", "package b\n")
         self.assert_no_judgement(self.check(commit), "uncommitted changes")
+        (self.repo / "internal/a/a.go").unlink()
+        self.assert_no_judgement(self.check(commit), "uncommitted changes")
+        self.write("internal/a/a.go", "package b\n")
         self.commit()
         self.assert_no_judgement(self.check(commit), "the commit the gate passed")
         for bad in ("", "HEAD", commit[:12], "0" * 40):
