@@ -1,15 +1,20 @@
 #!/usr/bin/env -S python3 -I
 """Step run of the gate playbook: scripts/gate.sh for the task of this run
-against a freshly fetched origin/main.
+against a freshly fetched origin/main, in a fresh checkout of the commit judged.
 
 Inputs: task_id, checked_commit (the commit the quality checks passed). HEAD must
 be that commit: a restart can reach this step after HEAD moved. Every commit of
 the branch must start with the task id, so the gate cannot be pointed at a
 different task. Outcomes passed and rejected, with the same word as the output
-verdict, the reason, and the commit judged. Passed only when gate.sh exits 0 and
-ends with its own PASS line for the task, on a checkout that holds the commit at
-HEAD and nothing else, ignored files included, and is the same afterwards. A
-fetch that fails gives no judgement: an old origin/main would require less.
+verdict, the reason, and the commit judged.
+
+The gate runs in a repository of its own in a temporary directory, which is
+removed. It holds the commit and origin/main. What else lies in the run's
+checkout, committed nowhere, ignored or not, does not reach the gate and does not
+stop it. Passed only when gate.sh exits 0 and ends with its own PASS line for the
+task, on a fresh checkout that holds the commit and nothing else, ignored files
+included, and is the same afterwards. A fetch that fails gives no judgement: an
+old origin/main would require less.
 
 Each verdict is recorded for the run's metrics (metrics_lib), with the tests
 seen to pass only sometimes; a verdict that cannot be recorded is not given.
@@ -17,7 +22,9 @@ seen to pass only sometimes; a verdict that cannot be recorded is not given.
 import importlib.util
 import os
 import pathlib
+import shutil
 import sys
+import tempfile
 
 # No compiled file is read or written: one planted beside a script is ignored.
 sys.dont_write_bytecode = True
@@ -30,6 +37,25 @@ _found.loader.exec_module(lib)
 metrics = lib.beside("metrics_lib")
 
 BASE = "origin/main"
+
+
+def run_gate(root, tree, task, judged, base, seen):
+    """Why the gate does not pass judged on a fresh checkout, or None."""
+    lib.fresh_checkout(root, judged, base, tree)
+    shadow = lib.shadowing(tree)
+    if shadow:
+        return shadow
+    left = lib.unlike_head(tree)
+    if lib.head(tree) != judged or left:
+        return f"a fresh checkout of {judged} does not hold the files of the commit: {', '.join(left)}"
+    status, tail = lib.stream(["scripts/gate.sh", task, BASE], tree, watch=seen.line)
+    if status != 0 or not tail or tail[-1] != f"gate: PASS {task}":
+        said = " / ".join(tail)[-1700:]
+        return f"scripts/gate.sh {task} {BASE} did not pass (status {status}): {said}"
+    # The gate ran the change's code, which may have written.
+    if lib.head(tree) != judged or lib.unlike_head(tree):
+        return "the checkout changed while the gate ran"
+    return None
 
 
 def step():
@@ -49,27 +75,24 @@ def step():
 
     if judged != checked:
         return verdict("rejected", f"HEAD is {judged}, not {checked}, the commit the quality checks passed")
-    shadow = lib.shadowing(root)
-    if shadow:
-        return verdict("rejected", shadow)
-    log = lib.git(root, "log", "--format=%s", f"refs/remotes/{BASE}..{judged}")
+    # Named once: the fresh checkout is given this commit as its origin/main.
+    base = lib.git(root, "rev-parse", "--verify", f"refs/remotes/{BASE}^{{commit}}").decode("ascii").strip()
+    log = lib.git(root, "log", "--format=%s", f"{base}..{judged}")
     subjects = log.decode("utf-8", errors="replace").splitlines()
     if not subjects:
         return verdict("rejected", "no commits on this branch yet")
     others = [s for s in subjects if not s.startswith(f"{task}: ")]
     if others:
         return verdict("rejected", f"every commit message must start with '{task}: ': {' / '.join(others)}")
-    left = lib.unlike_head(root)
-    if left:
-        return verdict("rejected", "uncommitted changes, ignored files included: the gate reads them and "
-                       f"they are not in the commit: {', '.join(left)}")
-    status, tail = lib.stream(["scripts/gate.sh", task, BASE], root, watch=seen.line)
-    if status != 0 or not tail or tail[-1] != f"gate: PASS {task}":
-        said = " / ".join(tail)[-1700:]
-        return verdict("rejected", f"scripts/gate.sh {task} {BASE} did not pass (status {status}): {said}")
-    # The gate ran the change's code, which may have written.
-    if lib.head(root) != judged or lib.unlike_head(root):
-        return verdict("rejected", "the checkout changed while the gate ran")
+    scratch = pathlib.Path(tempfile.mkdtemp(prefix="stp-gate-")).resolve()
+    try:
+        if scratch.is_relative_to(root):
+            raise lib.Refused(f"the temporary directory {scratch} is inside the checkout")
+        why = run_gate(root, scratch / "tree", task, judged, base, seen)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if why:
+        return verdict("rejected", why)
     verdict("passed", f"gate: PASS {task} at {judged[:12]}")
 
 

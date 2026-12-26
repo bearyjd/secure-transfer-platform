@@ -405,6 +405,24 @@ def unlike_head(root):
     return uncommitted(root, ["."]) + unseen + unseen_edits(root)
 
 
+def fresh_checkout(root, commit, base, tree):
+    """Make tree a repository of its own that holds commit, checked out, and the
+    commit base as refs/remotes/origin/main, with what is behind the two and
+    nothing else of the checkout at root: none of its files, refs, hooks or
+    settings. Whether the files are those of the commit is for the caller to
+    check: a filter in the user's git settings can still change them."""
+    # What the caller's environment may name would be used in place of tree.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"):
+        if name in os.environ:
+            raise Refused(f"{name} is set: git would not use the fresh checkout")
+    tree.mkdir(mode=0o700)
+    kind = "sha1" if len(commit) == 40 else "sha256"
+    git(tree, "init", "--quiet", "--template=", f"--object-format={kind}")
+    git(tree, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", str(root),
+        f"{commit}:refs/heads/judged", f"{base}:refs/remotes/origin/main")
+    git(tree, "-c", f"core.hooksPath={os.devnull}", "checkout", "--quiet", "--detach", commit)
+
+
 def compiled(root, judge):
     """The __pycache__ folders among what judges. Python runs what it finds
     there in place of a module's source, also for a script that writes no such
