@@ -2,8 +2,10 @@
 title: Run the gate for a task
 description: >-
   A script runs scripts/gate.sh against origin/main, in a fresh checkout of the
-  commit, and gives the verdict passed or rejected, with the commit it judged. A HEAD that is not the commit the
-  quality checks passed is rejected. Without a verdict the run fails.
+  commit, and gives the verdict passed or rejected, with the commit it judged. A
+  HEAD that is not the commit the quality checks passed is rejected, and so is a
+  checkout in which a file of the commit was edited. Without a verdict the run
+  fails.
 hidden: true
 manager: { mode: none }
 
