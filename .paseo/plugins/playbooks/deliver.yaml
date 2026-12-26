@@ -2,8 +2,9 @@
 # parent. It never merges (roles/integrator).
 title: Open the pull request for a task
 description: >-
-  A script checks that HEAD is still the commit the gate passed, then the
-  integrator pushes the branch and opens a pull request.
+  A script checks that HEAD is still the commit the gate passed and that none of
+  its files was edited, then the integrator pushes the branch and opens a pull
+  request.
 hidden: true
 
 inputs:
