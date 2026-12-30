@@ -151,6 +151,14 @@ class Deployment(unittest.TestCase):
 
 
 class HostTests(Deployment):
+    def test_each_host_is_made_with_the_two_empty_marks_of_retire_and_no_other_file(self):
+        for host in ("transfer", "high-drop", "low-drop"):
+            data = self.join(host).root / "data"
+            with self.subTest(host):
+                self.assertEqual(sorted((str(path.relative_to(data)), path.read_bytes())
+                                        for path in data.rglob("*") if path.is_file()),
+                                 [("control-archive/.retire-archive", b""), ("control-inbox/.retire-inbox", b"")])
+
     def test_a_host_starts_the_roles_placed_on_it_and_no_other(self):
         for host in ("transfer", "high-drop", "low-drop"):
             appliance = self.join(host)
