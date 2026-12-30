@@ -281,6 +281,7 @@ def control_transfers(transfers, reconciled):
 
 class Demo:
     def __init__(self, appliance, say=print):
+        self.checked_new_marks = False
         self.appliance = appliance
         self.root = appliance.root
         self.say = say
@@ -887,6 +888,11 @@ class Demo:
         issued = [*reconciled, spare, *misplaced]
         waiting = self.low_without_promotion(issued, reconciled)
         self.retry_source(sent[HIGH], [sent[LOW], waiting], misplaced)
+        if self.checked_new_marks:
+            for mark in definition.RETIRE_MARKS:
+                info = self.path(mark).lstat()
+                require(stat.S_ISREG(info.st_mode) and info.st_size == 0,
+                        f"data/{mark} must still be an empty regular file")
         self.retire_inbox([*issued, waiting], reconciled)
 
     def policy_without_promotion(self):
@@ -960,6 +966,7 @@ class Demo:
         files = [entry for entry in tree(self.root / "data") if entry[1] != "directory"]
         require(files == sorted((mark, nothing) for mark in definition.RETIRE_MARKS),
                 f"a new appliance holds {files} under data/, not the two empty marks alone")
+        self.checked_new_marks = True
         self.note("`init` marked CONTROL's inbox and archive, so retire runs on the new appliance as it is:")
         self.operator("control", "retire", want={"retired": 0, "kept": [], "ignored": 0})
 
