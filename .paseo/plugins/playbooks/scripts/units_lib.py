@@ -47,7 +47,8 @@ JUDGE = (".paseo", "Makefile", "scripts", "tools/unitloop", "deploy/dev", "go.wo
 
 # For every git this process starts, and those make and the scripts it runs
 # start: no graft, no replaced object and no commit-graph, each of which can give
-# a commit another history or tree than its own bytes name.
+# a commit another history or tree than its own bytes name. The git that serves a
+# fetch from a local repository does not get them: git takes them away.
 GIT_ENV = {"GIT_GRAFT_FILE": os.devnull, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CONFIG_COUNT": "1",
            "GIT_CONFIG_KEY_0": "core.commitGraph", "GIT_CONFIG_VALUE_0": "false"}
 
@@ -360,8 +361,9 @@ class Attempts:
 
 
 def make_env():
-    """The environment without what changes how make runs a recipe."""
-    return {k: v for k, v in os.environ.items() if k not in MAKE_VARIABLES}
+    """The environment without what changes how make runs a recipe, and without
+    CDPATH, by which a script's `cd scripts/..` can end in another checkout."""
+    return {k: v for k, v in os.environ.items() if k not in (*MAKE_VARIABLES, "CDPATH")}
 
 
 def stream(args, cwd, watch=None):
@@ -394,6 +396,11 @@ def unseen_edits(root):
     return [f"differs from HEAD: {p}" for p in differing(root, tree_files(root, head(root)))]
 
 
+def edits(root):
+    """What unlike_head finds, without the files git does not track."""
+    return [e for e in unlike_head(root) if not e.startswith(("?? ", "!! "))]
+
+
 def unlike_head(root):
     """Everything by which the files of the checkout can differ from the commit
     at HEAD: each entry of git status, ignored files included (go builds them,
@@ -403,6 +410,24 @@ def unlike_head(root):
     of a file. No entry is let through."""
     unseen = [e for e in names(git(root, "ls-files", "-v", "-z")) if not e.startswith("H ")]
     return uncommitted(root, ["."]) + unseen + unseen_edits(root)
+
+
+def fresh_checkout(root, commit, base, tree):
+    """Make tree a repository of its own that holds commit, checked out, and the
+    commit base as refs/remotes/origin/main, with what is behind the two and
+    nothing else of the checkout at root: none of its files, refs, hooks or
+    settings. Whether the files are those of the commit is for the caller to
+    check: a filter in the user's git settings can still change them."""
+    # What the caller's environment may name would be used in place of tree.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"):
+        if name in os.environ:
+            raise Refused(f"{name} is set: git would not use the fresh checkout")
+    tree.mkdir(mode=0o700)
+    kind = "sha1" if len(commit) == 40 else "sha256"
+    git(tree, "init", "--quiet", "--template=", f"--object-format={kind}")
+    git(tree, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", str(root),
+        f"{commit}:refs/heads/judged", f"{base}:refs/remotes/origin/main")
+    git(tree, "-c", f"core.hooksPath={os.devnull}", "checkout", "--quiet", "--detach", commit)
 
 
 def compiled(root, judge):

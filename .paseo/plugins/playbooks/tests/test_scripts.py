@@ -1259,6 +1259,15 @@ GATE = """#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps({"args": sys.argv[1:], "make": "MAKEFLAGS" in os.environ}) + "\\n")
+if os.environ.get("FAKE_SEEN"):
+    def said(*args):
+        return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+    files = {str(p): p.read_text() for p in pathlib.Path(".").rglob("*")
+             if p.is_file() and p.parts[0] != ".git"}
+    pathlib.Path(os.environ["FAKE_SEEN"]).write_text(json.dumps({
+        "at": os.getcwd(), "files": files, "head": said("rev-parse", "HEAD").strip(),
+        "refs": said("for-each-ref", "--format=%(refname) %(objectname)").splitlines(),
+        "hooks": os.path.lexists(".git/hooks"), "remotes": said("remote")}))
 if os.environ.get("FAKE_TOUCH"):
     pathlib.Path(os.environ["FAKE_TOUCH"]).write_text("package a // written by the gate\\n")
 if os.environ.get("FAKE_COMMIT"):
@@ -1349,19 +1358,60 @@ class Gate(Repo):
         self.assertEqual(self.git("status", "--porcelain"), "")
         return commit
 
-    def test_a_file_git_status_leaves_out_is_rejected_before_the_gate_runs(self):
+    def judged_alone(self, commit):
+        """The gate passes commit, and saw its files and no other: whatever lies
+        in the run's checkout neither stops it nor reaches it. The checkout is
+        left as it was."""
+        seen = self.tmp / "seen.json"
+        before = self.git("status", "--porcelain", "--ignored", "--untracked-files=all"), self.git("for-each-ref")
+        got = self.reported(self.judge(checked=commit, FAKE_SEEN=str(seen)))
+        self.assertEqual([got["outcome"], got["outputs"]["commit"]], ["passed", commit], got)
+        saw = json.loads(seen.read_text())
+        names = self.git("ls-tree", "-r", "--name-only", commit).splitlines()
+        self.assertEqual(saw["files"], {name: self.git("show", f"{commit}:{name}") for name in names})
+        main = self.git("rev-parse", "refs/remotes/origin/main").strip()
+        self.assertEqual((saw["head"], saw["refs"], saw["hooks"], saw["remotes"]),
+                         (commit, [f"refs/heads/judged {commit}", f"refs/remotes/origin/main {main}"], False, ""))
+        self.assertFalse(pathlib.Path(saw["at"]).is_relative_to(self.repo))
+        self.assertFalse(os.path.lexists(saw["at"]))
+        self.assertEqual((self.git("status", "--porcelain", "--ignored", "--untracked-files=all"),
+                          self.git("for-each-ref")), before)
+
+    def test_what_agents_hooks_leave_neither_stops_the_gate_nor_reaches_it(self):
+        commit = self.work()
+        self.write(".gitignore", "graft/\n")
+        self.write(".ignore", "x\n")
+        self.write("graft/notes.md", "x\n")
+        self.write("internal/a/new.go", "package a\n")
+        self.write("makefile", "verify:\n")
+        self.judged_alone(commit)
+
+    def test_a_file_git_status_leaves_out_does_not_reach_the_gate(self):
         start = self.work()
-        for how, said in (("gitignore", "!! internal/a/zz.go"), ("exclude", "!! internal/a/zz.go"),
-                          ("--assume-unchanged", "h internal/a/a.go"), ("--skip-worktree", "S internal/a/a.go")):
+        for how in ("gitignore", "exclude"):
             with self.subTest(how=how):
-                self.hidden_source(how)
-                self.rejected(said)
-                self.assertEqual(self.calls(), [])
-                if how.startswith("--"):
-                    self.git("update-index", how.replace("--", "--no-", 1), "internal/a/a.go")
+                self.judged_alone(self.hidden_source(how))
                 self.git("reset", "-q", "--hard", start)
                 self.git("clean", "-qfdx")
                 self.write(".git/info/exclude", "")
+
+    def test_an_edited_file_of_the_commit_is_rejected_before_the_gate_runs(self):
+        start = self.work()
+        for how, said in (("--assume-unchanged", "h internal/a/a.go"), ("--skip-worktree", "S internal/a/a.go")):
+            with self.subTest(how=how):
+                self.hidden_source(how)
+                self.rejected(said)
+                self.git("update-index", how.replace("--", "--no-", 1), "internal/a/a.go")
+                self.git("reset", "-q", "--hard", start)
+        self.write("internal/a/a.go", "package b\n")
+        self.rejected("uncommitted changes to files of the commit:  M internal/a/a.go")
+        self.git("add", "-A")
+        self.rejected("uncommitted changes to files of the commit: M  internal/a/a.go")
+        self.git("reset", "-q", "--hard", start)
+        self.write("internal/a/new.go", "package a\n")
+        self.git("add", "-A")
+        self.rejected("uncommitted changes to files of the commit: A  internal/a/new.go")
+        self.assertEqual(self.calls(), [])
 
     def test_an_edit_git_status_does_not_see_is_rejected_before_the_gate_runs(self):
         self.work()
@@ -1369,8 +1419,50 @@ class Gate(Repo):
         self.rejected("differs from HEAD: internal/a/a.go")
         self.assertEqual(self.calls(), [])
 
+    def test_cdpath_does_not_lead_the_gate_out_of_the_fresh_checkout(self):
+        real = (ROOT / "scripts/gate.sh").read_text()
+        line = 'cd "$(dirname "$0")/.."'
+        self.assertIn(f"\n{line}\n", real)
+        self.git("checkout", "-q", "main")
+        self.write("scripts/gate.sh", f'#!/usr/bin/env bash\nset -e\n{line}\npwd -P > "$FAKE_SEEN"\n'
+                   'echo "gate: PASS $1"\n')
+        self.commit("a gate in bash")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "-B", "task")
+        self.work()
+        seen = self.tmp / "seen"
+        self.assertEqual(self.reported(self.judge(FAKE_SEEN=str(seen), CDPATH=str(self.repo)))["outcome"], "passed")
+        self.assertNotEqual(seen.read_text().strip(), str(self.repo))
+        self.assertRegex(seen.read_text(), r"/stp-gate-[^/]+/tree\n$")
+
+    def test_a_hook_or_a_ref_of_the_checkout_does_not_reach_the_gate(self):
+        commit = self.work()
+        self.write(".git/hooks/post-checkout", "#!/bin/sh\ntouch planted\n")
+        (self.repo / ".git/hooks/post-checkout").chmod(0o755)
+        self.git("config", "core.hooksPath", str(self.repo / ".git/hooks"))
+        self.git("tag", "origin/main", commit)
+        self.judged_alone(commit)
+
+    def test_a_fresh_checkout_that_does_not_hold_the_commits_bytes_is_rejected(self):
+        self.write("internal/a/.gitattributes", "a.go text eol=crlf\n")
+        self.work()
+        self.rejected("does not hold the files of the commit")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_repository_named_by_the_environment_gives_no_judgement(self):
+        self.work()
+        self.assert_no_judgement(self.judge(GIT_DIR=str(self.repo / ".git"), GIT_WORK_TREE=str(self.repo)),
+                                 "GIT_DIR is set")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_temporary_directory_inside_the_checkout_gives_no_judgement(self):
+        self.work()
+        (self.repo / "tmp").mkdir()
+        self.assert_no_judgement(self.judge(TMPDIR=str(self.repo / "tmp")), "is inside the checkout")
+        self.assertEqual((self.calls(), os.listdir(self.repo / "tmp")), ([], []))
+
     def test_an_ignored_file_written_while_the_gate_runs_is_rejected(self):
-        self.write(".git/info/exclude", "zz.go\n")
+        self.write("internal/a/.gitignore", "zz.go\n")
         self.work()
         self.rejected("the checkout changed while the gate ran", FAKE_TOUCH="internal/a/zz.go")
 
@@ -1403,16 +1495,16 @@ class Gate(Repo):
         self.git("push", "-q", str(self.origin), "HEAD:main")
         self.rejected("no commits on this branch yet")
 
+    def test_origin_main_is_fetched_whatever_the_remote_is_set_to_fetch(self):
+        self.work()
+        self.git("push", "-q", str(self.origin), "HEAD:main")
+        self.git("config", "--unset-all", "remote.origin.fetch")
+        self.rejected("no commits on this branch yet")
+
     def test_a_failed_fetch_gives_no_judgement(self):
         self.work()
         shutil.rmtree(self.origin)
         self.assert_no_judgement(self.judge(), "playbook script:")
-        self.assertEqual(self.calls(), [])
-
-    def test_what_is_not_committed_is_rejected(self):
-        self.work()
-        self.write("internal/a/new.go", "package a\n")
-        self.rejected("uncommitted changes")
         self.assertEqual(self.calls(), [])
 
     def test_a_makefile_read_before_makefile_is_rejected(self):
@@ -1427,6 +1519,9 @@ class Gate(Repo):
             with self.subTest(env=env):
                 self.git("reset", "-q", "--hard", commit)
                 self.rejected("the checkout changed while the gate ran", **env)
+                # In the fresh checkout: the run's own is as it was.
+                self.assertEqual((self.git("rev-parse", "HEAD").strip(), self.git("status", "--porcelain")),
+                                 (commit, ""))
 
     def test_a_missing_or_bad_task_id_gives_no_judgement(self):
         self.work()
@@ -1525,13 +1620,19 @@ class Unchanged(Repo):
     def check(self, commit):
         return self.script("unchanged", step="deliver.unchanged", commit=commit)
 
-    def test_a_file_git_status_leaves_out_is_not_unchanged(self):
+    def test_a_file_git_does_not_track_is_let_through_as_the_gate_does(self):
         self.write("internal/a/.gitignore", "zz.go\n")
         commit = self.commit("T-020: change")
-        self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
         self.write("internal/a/zz.go", "package a\n")
-        self.assert_no_judgement(self.check(commit), "!! internal/a/zz.go")
-        (self.repo / "internal/a/zz.go").unlink()
+        self.write("internal/a/new.go", "package a\n")
+        self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
+        # Once it is staged, it could be committed and pushed.
+        self.git("add", "internal/a/new.go")
+        self.assert_no_judgement(self.check(commit), "A  internal/a/new.go")
+
+    def test_a_file_git_is_told_not_to_compare_is_not_unchanged(self):
+        self.write("internal/a/.gitignore", "zz.go\n")
+        commit = self.commit("T-020: change")
         self.git("update-index", "--assume-unchanged", "internal/a/.gitignore")
         self.assert_no_judgement(self.check(commit), "h internal/a/.gitignore")
 
@@ -1541,11 +1642,14 @@ class Unchanged(Repo):
         self.hide_edit("internal/a/a.go", "package a", "package b")
         self.assert_no_judgement(self.check(commit), "differs from HEAD: internal/a/a.go")
 
-    def test_only_head_on_a_clean_tree_is_unchanged(self):
+    def test_only_head_with_its_files_as_they_are_is_unchanged(self):
         commit = self.author()
         self.assertEqual(self.reported(self.check(commit))["outcome"], "unchanged")
-        self.write("internal/a/new.go", "package a\n")
+        self.write("internal/a/a.go", "package b\n")
         self.assert_no_judgement(self.check(commit), "uncommitted changes")
+        (self.repo / "internal/a/a.go").unlink()
+        self.assert_no_judgement(self.check(commit), "uncommitted changes")
+        self.write("internal/a/a.go", "package b\n")
         self.commit()
         self.assert_no_judgement(self.check(commit), "the commit the gate passed")
         for bad in ("", "HEAD", commit[:12], "0" * 40):
