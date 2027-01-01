@@ -1455,6 +1455,28 @@ class Gate(Repo):
         self.assertEqual(got["outcome"], "passed", got)
         self.assertFalse(ran.exists(), "the hook ran")
 
+    def test_no_hook_the_users_git_settings_name_runs_in_the_fresh_repository(self):
+        commit = self.work()
+        ran, hooks = self.tmp / "ran", self.tmp / "hooks"
+        hooks.mkdir()
+        for name in ("reference-transaction", "post-checkout", "post-index-change"):
+            (hooks / name).write_text(f"#!/bin/sh\necho \"{name} $(pwd -P)\" >> '{ran}'\n")
+            (hooks / name).chmod(0o755)
+        settings = self.tmp / "gitconfig"
+        settings.write_text(f"[core]\n\thooksPath = {hooks}\n")
+        # A commit only the remote has, so that the run's own fetch updates a ref.
+        main = self.git("commit-tree", "-m", "on", "-p", "origin/main", "origin/main^{tree}").strip()
+        before = self.git("rev-parse", "refs/remotes/origin/main").strip()
+        self.git("push", "-q", "origin", f"{main}:main")
+        # The push moved this checkout's record of the remote too.
+        self.git("update-ref", "refs/remotes/origin/main", before)
+        got = self.reported(self.judge(checked=commit, GIT_CONFIG_GLOBAL=str(settings)))
+        self.assertEqual(got["outcome"], "passed", got)
+        where = ran.read_text().splitlines()
+        # The settings were in force: the run's own checkout ran the hook.
+        self.assertIn(f"reference-transaction {self.repo}", where)
+        self.assertEqual([line for line in where if "/stp-gate-" in line], [])
+
     def gate_that(self, *lines):
         """Makes origin/main's gate.sh run lines and pass, and commits work."""
         self.git("checkout", "-q", "main")

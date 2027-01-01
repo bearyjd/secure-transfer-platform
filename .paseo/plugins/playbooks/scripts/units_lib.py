@@ -424,10 +424,14 @@ def fresh_checkout(root, commit, base, tree):
             raise Refused(f"{name} is set: git would not use the fresh checkout")
     tree.mkdir(mode=0o700)
     kind = "sha1" if len(commit) == 40 else "sha256"
-    git(tree, "init", "--quiet", "--template=", f"--object-format={kind}")
-    git(tree, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", str(root),
+    # A hooks path in the user's or the system's settings reaches a repository
+    # with no hooks of its own: each git call here that could run one is told
+    # there is none.
+    unhooked = ("-c", f"core.hooksPath={os.devnull}")
+    git(tree, *unhooked, "init", "--quiet", "--template=", f"--object-format={kind}")
+    git(tree, *unhooked, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", str(root),
         f"{commit}:refs/heads/judged", f"{base}:refs/remotes/origin/main")
-    git(tree, "-c", f"core.hooksPath={os.devnull}", "checkout", "--quiet", "--detach", commit)
+    git(tree, *unhooked, "checkout", "--quiet", "--detach", commit)
 
 
 def compiled(root, judge):
