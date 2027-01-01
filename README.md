@@ -78,8 +78,8 @@ version tag and no GitHub release. What `main` holds, as of the last update of
 | Tasks | [tasks/tasks.toml](tasks/tasks.toml) |
 | Paseo playbooks that run the workflow | [.paseo/plugins/playbooks/](.paseo/plugins/playbooks/) |
 
-Since 2026-12-30 all GitHub work on this repository is done from the owner's
-account; there is no separate account for agents. An account cannot approve its
+Since 2026-12-24 (#176 on) all GitHub work on this repository is done from the
+owner's account; no separate account for agents is in use. An account cannot approve its
 own pull request, so the code-owner approval that branch protection asks for is
 not given: a pull request is merged with the administrator override, on the
 owner's instruction, after CI passes and an agent that did not write the change
