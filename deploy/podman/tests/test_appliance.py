@@ -1406,10 +1406,10 @@ class LaterActionsTests(unittest.TestCase):
                 self.demo.retire_when_new()
         self.assertEqual(len(calls), 1)
 
-    def actions(self, during):
+    def actions(self, during, retired=None):
         """Runs the actions after the milestone with the transfers played, and
         during in place of the SOURCE retry. Returns what retire was given."""
-        retired = []
+        retired = [] if retired is None else retired
         self.demo.low_without_promotion = lambda *_: demo.Transfer("LOW", "low-only", "w-id")
         self.demo.retry_source = lambda *_: during()
         self.demo.retire_inbox = lambda *args: retired.append(args)
@@ -1436,7 +1436,9 @@ class LaterActionsTests(unittest.TestCase):
 
         def linked(mark):
             mark.unlink()
-            mark.symlink_to(os.devnull)
+            empty = self.appliance.root / "empty"  # what a followed link would accept
+            empty.touch()
+            mark.symlink_to(empty)
 
         def a_directory(mark):
             mark.unlink()
@@ -1450,10 +1452,9 @@ class LaterActionsTests(unittest.TestCase):
             for change in (gone, filled, linked, a_directory, a_fifo):
                 self.new_appliance()
                 retired = []
-                self.demo.retire_inbox = lambda *args: retired.append(args)
                 with self.subTest(mark=name, change=change.__name__):
                     with self.assertRaisesRegex(demo.Failed, re.escape(f"data/{name} must still be")):
-                        retired = self.actions(lambda: change(self.data(name)))
+                        self.actions(lambda: change(self.data(name)), retired)
                     self.assertEqual(retired, [])
 
     def main(self, run):
