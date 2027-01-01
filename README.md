@@ -95,6 +95,13 @@ it.
 
 What a person still does is in [docs/PROCESS.md](docs/PROCESS.md), section 14.
 
+Since 2026-12-30 all GitHub work on this repository is done from the owner's
+account; there is no separate account for agents. An account cannot approve its
+own pull request, so the code-owner approval that branch protection asks for is
+not given: a pull request is merged with the administrator override, on the
+owner's instruction, after CI passes and an agent that did not write the change
+has reviewed it. That is not a person's review.
+
 The cross-domain device is clapet, in `clapet/`. It is software.
 
 ## License

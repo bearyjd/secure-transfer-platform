@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #199). Which point
+date with `origin/main` through #203). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -296,9 +296,12 @@ valid signed receipt.
   `clapet-sim` needs. T-283, #189.
 - Known gaps: the units have been enabled on temporary servers only;
   there is no published release in container images; Docker is untested.
-  `init` makes no mark for `control retire`, so a person makes both first; and a LOW
-  transfer that is not promotable is never reconciled by CONTROL
-  (`docs/requests/T-120.md`, sections 8 and 10).
+  an appliance made before #202 has no marks for `control retire`, so a person
+  makes both first; and a LOW transfer that is not promotable is never
+  reconciled by CONTROL (`docs/requests/T-120.md`, sections 8 and 10).
+- `init`, also with `--topology`, makes the two empty marks `control retire`
+  needs, and the demonstration checks that they survive its transfers. No unit
+  test judges that last check. T-120, #202.
 
 ### Roles on several hosts
 
@@ -481,6 +484,15 @@ valid signed receipt.
 
 ### Process and playbooks
 
+- GitHub work is done from the owner's account alone since 2026-12-30, and
+  pull requests are merged with the administrator override (README, "State of
+  this repository"). #202, #203.
+- The gate step of the task playbooks judges a fresh checkout of the commit the
+  quality checks passed, and `deliver` lets untracked and ignored files through.
+  The owner's choice of 2026-12-31, PROVISIONAL (`docs/requests/T-230.md`,
+  choice 10). A change to the run's checkout while the gate runs no longer fails
+  the gate step; `deliver` refuses an edited file later. Not run by the plugin
+  on a daemon. T-230, #203.
 - Playbooks of the Paseo Playbooks plugin in `.paseo/plugins/playbooks/`; the
   proof of the nesting unknowns on a toy playbook. T-200, #12.
 - `spec_tests` and `units`: a tests writer on another provider writes the unit
