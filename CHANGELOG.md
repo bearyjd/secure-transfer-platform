@@ -6,7 +6,7 @@ All notable changes to this repository are listed here, in the form of
 **There has been no release.** The repository has no version tag and no
 GitHub release, so nothing here carries a version number or a release date.
 Everything on `origin/main` is listed under Unreleased (it was brought up to
-date with `origin/main` through #199). Which point
+date with `origin/main` through #203). Which point
 counts as the first release is the owner's to say (see
 [docs/ROADMAP.md](docs/ROADMAP.md), "Waiting on the owner").
 
@@ -139,7 +139,8 @@ containers on one host, and have run on temporary servers with synthetic data
 - The shared encoder writes the members of a map in place and moves them only
   when the keys are out of order; a test covers a map inside other items. The
   tests of `cmd/source` run in parallel, and the child process of the tests of
-  `cmd/control` no longer waits at its exit. T-281, #197.
+  `cmd/control` no longer waits at its exit. T-281, #197. The test of the
+  memory a sync takes runs in a process of its own. T-281, #201.
 
 ### Retrieval: export a package and open it, offline
 
@@ -295,10 +296,13 @@ valid signed receipt.
   from a device, and `deploy/podman/README.md` names the kernel that
   `clapet-sim` needs. T-283, #189.
 - Known gaps: the units have been enabled on temporary servers only;
-  there is no published release in container images; Docker is untested.
-  `init` makes no mark for `control retire`, so a person makes both first; and a LOW
-  transfer that is not promotable is never reconciled by CONTROL
-  (`docs/requests/T-120.md`, sections 8 and 10).
+  there is no published release in container images; Docker is untested;
+  an appliance made before #202 has no marks for `control retire`, so a person
+  makes both first; and a LOW transfer that is not promotable is never
+  reconciled by CONTROL (`docs/requests/T-120.md`, sections 8 and 10).
+- `init`, also with `--topology`, makes the two empty marks `control retire`
+  needs, and the demonstration checks that they survive its transfers. No unit
+  test judges that last check. T-120, #202.
 
 ### Roles on several hosts
 
@@ -481,6 +485,15 @@ valid signed receipt.
 
 ### Process and playbooks
 
+- GitHub work is done from the owner's account alone since 2026-12-24, and
+  pull requests are merged with the administrator override, without a
+  code-owner approval (README, "State of this repository"). From #176 on.
+- The gate step of the task playbooks judges a fresh checkout of the commit the
+  quality checks passed, and `deliver` lets untracked and ignored files through.
+  The owner's choice of 2026-12-31, PROVISIONAL (`docs/requests/T-230.md`,
+  choice 10). A change to the run's checkout while the gate runs no longer fails
+  the gate step; `deliver` refuses an edited file later. Not run by the plugin
+  on a daemon. T-230, #203.
 - Playbooks of the Paseo Playbooks plugin in `.paseo/plugins/playbooks/`; the
   proof of the nesting unknowns on a toy playbook. T-200, #12.
 - `spec_tests` and `units`: a tests writer on another provider writes the unit
@@ -503,9 +516,8 @@ valid signed receipt.
   person's approval and `deliver`. T-230, #64, PROVISIONAL. It starts with a
   unit spec of Go functions; a task without Go goes to `task_without_go`
   (above). Its gate
-  step rejects every ignored or untracked file, so a worktree in which an
-  agent's hooks wrote files is rejected; a person has to choose how to handle
-  that before the step is relied on (`docs/requests/T-230.md`, choice 10).
+  step at first rejected every ignored or untracked file; #203 replaced that
+  rule (above).
 - `factory`: one wave of `harness`, `plan`, `build` and `integrate`; it builds
   only the ready tasks of role `implementer`, and merges nothing into main.
   `milestone` is now a hidden name that runs it, and the planner role is gone.
@@ -524,7 +536,7 @@ valid signed receipt.
   PROVISIONAL.
 - Renovate for Go modules only. T-250, #16.
 - A change log, a roadmap, a README and a code map that claim nothing `main`
-  does not hold. T-007, #77; T-008, #101, #131, #136, #148 and #184.
+  does not hold. T-007, #77; T-008, #101, #131, #136, #148, #184 and #200.
 - Plan changes, each by a lead: the factory tasks T-200 to T-241 (#10); T-205
   and T-206 (#19); T-250 (#15); T-010 and T-040 unblocked, merged tasks' tests
   required, T-300 (#28); judge acceptance tests from outside the code under

@@ -4,7 +4,7 @@ What is planned, what is decided, what is open, what waits for the owner and
 what is not proven. It promises no dates. It decides nothing: the plan is
 `tasks/tasks.toml`, the decisions are `docs/DECISIONS.md`, and a change to
 either is a person's. Each figure below can be recomputed with the command
-given with it. The figures are for `origin/main` through #199, and go stale at
+given with it. The figures are for `origin/main` through #203, and go stale at
 the next merge; recompute them rather than trust them.
 
 **Synthetic data only.** Nothing here is accredited or assessed. A transfer
@@ -267,20 +267,10 @@ updated; the heading of a file is not its status.
 - Who owns the fix for the flaky `Test_AT_16` run (`docs/requests/T-070.md`).
 - Confirming the provisional choice of T-271 (`docs/requests/T-271.md`).
 - How much of a key in a program's output is enough to fail a test (D-39).
-- The gate step of the `task` playbook (`docs/requests/T-230.md`, choice 10). It
-  rejects every ignored or untracked file, so a worktree in which an agent's
-  hooks wrote files is rejected. A person has to choose before the step is
-  relied on: keep the rule and turn those hooks off for playbook runs, let a
-  short list of names through, or run the gate on a fresh checkout.
 - Reading the retrieval entries of the architecture and the threat model
   (T-156).
 - Reading the topology contract of T-260, `docs/MULTIHOST.md`, which is on
   `main` as PROVISIONAL.
-- Allowing one test line for T-120 to change (`docs/requests/T-120.md`,
-  section 8). The owner's choice in `docs/requests/D-19.md` is that `init`
-  creates the two marks `control retire` needs on a new installation. A test
-  of T-120 requires that `init` leave no file under `data/`, so `init` makes
-  no mark and `retire` refuses until a person has made them.
 - What `docs/requests/T-120.md` says a person must decide: who removes the
   inbox entries that `import` refuses, which `retire` never moves and which
   still count toward the 256; what bounds `data/control-archive`; whether a
