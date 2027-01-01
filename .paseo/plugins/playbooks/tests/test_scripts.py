@@ -1443,6 +1443,47 @@ class Gate(Repo):
         self.git("tag", "origin/main", commit)
         self.judged_alone(commit)
 
+    def test_a_hook_the_users_git_settings_name_does_not_run_in_the_fresh_checkout(self):
+        commit = self.work()
+        ran, hooks = self.tmp / "ran", self.tmp / "hooks"
+        hooks.mkdir()
+        (hooks / "post-checkout").write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+        (hooks / "post-checkout").chmod(0o755)
+        settings = self.tmp / "gitconfig"
+        settings.write_text(f"[core]\n\thooksPath = {hooks}\n")
+        got = self.reported(self.judge(checked=commit, GIT_CONFIG_GLOBAL=str(settings)))
+        self.assertEqual(got["outcome"], "passed", got)
+        self.assertFalse(ran.exists(), "the hook ran")
+
+    def gate_that(self, *lines):
+        """Makes origin/main's gate.sh run lines and pass, and commits work."""
+        self.git("checkout", "-q", "main")
+        self.write("scripts/gate.sh", "\n".join(["#!/bin/sh", "set -e", *lines, 'echo "gate: PASS $1"', ""]))
+        self.commit("another gate")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "-B", "task")
+        self.env["RUN_CHECKOUT"] = str(self.repo)
+        return self.work()
+
+    def test_a_file_of_the_commit_edited_in_the_runs_checkout_while_the_gate_runs_is_rejected(self):
+        commit = self.gate_that('echo "// meanwhile" >> "$RUN_CHECKOUT/internal/a/a.go"')
+        self.rejected("the checkout changed while the gate ran")
+        self.assertNotEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("rev-parse", "HEAD").strip(), commit)
+
+    def test_a_head_of_the_runs_checkout_moved_while_the_gate_runs_is_rejected(self):
+        commit = self.gate_that('git -C "$RUN_CHECKOUT" commit -q --allow-empty -m "T-020: meanwhile"')
+        self.rejected("the checkout changed while the gate ran")
+        self.assertNotEqual(self.git("rev-parse", "HEAD").strip(), commit)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_an_untracked_or_ignored_file_written_in_the_runs_checkout_while_the_gate_runs_passes(self):
+        self.write("internal/a/.gitignore", "zz.go\n")
+        commit = self.gate_that('touch "$RUN_CHECKOUT/internal/a/zz.go" "$RUN_CHECKOUT/internal/a/new.go"')
+        got = self.reported(self.judge())
+        self.assertEqual([got["outcome"], got["outputs"]["commit"]], ["passed", commit], got)
+        self.assertTrue((self.repo / "internal/a/new.go").exists() and (self.repo / "internal/a/zz.go").exists())
+
     def test_a_fresh_checkout_that_does_not_hold_the_commits_bytes_is_rejected(self):
         self.write("internal/a/.gitattributes", "a.go text eol=crlf\n")
         self.work()
