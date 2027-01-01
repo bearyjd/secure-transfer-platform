@@ -1406,6 +1406,100 @@ class LaterActionsTests(unittest.TestCase):
                 self.demo.retire_when_new()
         self.assertEqual(len(calls), 1)
 
+    def actions(self, during):
+        """Runs the actions after the milestone with the transfers played, and
+        during in place of the SOURCE retry. Returns what retire was given."""
+        retired = []
+        self.demo.low_without_promotion = lambda *_: demo.Transfer("LOW", "low-only", "w-id")
+        self.demo.retry_source = lambda *_: during()
+        self.demo.retire_inbox = lambda *args: retired.append(args)
+        sent = {route: demo.Transfer(route, route.lower(), f"{route}-id") for route in demo.ROUTES}
+        self.demo.operator_actions(sent, demo.Transfer("HIGH", "spare", "spare-id"), [])
+        return retired
+
+    def new_appliance(self):
+        shutil.rmtree(self.data(""))
+        definition.make_data(self.appliance.root)
+        self.demo.operator = lambda *_, **__: None
+        self.demo.retire_when_new()
+
+    def test_the_marks_of_a_new_appliance_are_still_there_after_the_transfers(self):
+        self.new_appliance()
+        self.assertEqual(len(self.actions(lambda: None)), 1)
+
+    def test_a_mark_that_the_transfers_lost_or_changed_fails_before_retire(self):
+        def gone(mark):
+            mark.unlink()
+
+        def filled(mark):
+            mark.write_bytes(b"x")
+
+        def linked(mark):
+            mark.unlink()
+            mark.symlink_to(os.devnull)
+
+        def a_directory(mark):
+            mark.unlink()
+            mark.mkdir()
+
+        def a_fifo(mark):  # empty, as a mark is, and no regular file
+            mark.unlink()
+            os.mkfifo(mark)
+
+        for name in definition.RETIRE_MARKS:
+            for change in (gone, filled, linked, a_directory, a_fifo):
+                self.new_appliance()
+                retired = []
+                self.demo.retire_inbox = lambda *args: retired.append(args)
+                with self.subTest(mark=name, change=change.__name__):
+                    with self.assertRaisesRegex(demo.Failed, re.escape(f"data/{name} must still be")):
+                        retired = self.actions(lambda: change(self.data(name)))
+                    self.assertEqual(retired, [])
+
+    def main(self, run):
+        """demo.main with no image built and no container started, on a new
+        appliance, and run in place of the steps. Returns the exit status, the
+        operator commands and what was printed as an error."""
+        commands = []
+
+        def init(root, name):
+            definition.make_data(root)
+            return an_appliance(root)
+
+        def clean_up(name, root):
+            shutil.rmtree(root)
+            return []
+
+        patches = [mock.patch.object(definition, "build", lambda *_, **__: None),
+                   mock.patch.object(definition, "init", init),
+                   mock.patch.object(demo, "clean_up", clean_up),
+                   mock.patch.object(signal, "signal", lambda *_: None),
+                   mock.patch.object(demo.Demo, "operator", lambda _, *args, **__: commands.append(args)),
+                   mock.patch.object(demo.Demo, "run", lambda one: run(one, commands))]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            status = demo.main(["--module-cache", "unused"])
+        return status, commands, err.getvalue()
+
+    def test_the_demonstration_checks_the_marks_of_its_new_appliance_before_the_steps(self):
+        seen = []
+        status, _, err = self.main(lambda one, commands: seen.append((one.checked_new_marks, list(commands))))
+        self.assertEqual((status, seen), (0, [(True, [("control", "retire")])]), err)
+
+    def test_a_mark_lost_during_the_demonstration_is_a_failure(self):
+        def run(one, _):
+            one.low_without_promotion = lambda *_: demo.Transfer("LOW", "low-only", "w-id")
+            one.retry_source = lambda *_: one.path(definition.RETIRE_MARKS[0]).unlink()
+            sent = {route: demo.Transfer(route, route.lower(), f"{route}-id") for route in demo.ROUTES}
+            one.operator_actions(sent, demo.Transfer("HIGH", "spare", "spare-id"), [])
+
+        status, _, err = self.main(run)
+        self.assertEqual(status, 1, err)
+        self.assertIn("demonstration FAILED", err)
+        self.assertIn(definition.RETIRE_MARKS[0], err)
+
     def test_a_retire_that_changes_the_state_or_loses_a_batch_fails(self):
         for change in (lambda: (self.data("control-state") / "record").write_bytes(b"changed"),
                        lambda: (self.data("control-archive") / "batch").unlink()):
