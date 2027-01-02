@@ -890,8 +890,11 @@ class Demo:
         self.retry_source(sent[HIGH], [sent[LOW], waiting], misplaced)
         if self.checked_new_marks:
             for mark in definition.RETIRE_MARKS:
-                info = self.path(mark).lstat()
-                require(stat.S_ISREG(info.st_mode) and info.st_size == 0,
+                try:
+                    info = self.path(mark).lstat()
+                except FileNotFoundError:
+                    info = None  # a lost mark is a failure, not "could not run"
+                require(info is not None and stat.S_ISREG(info.st_mode) and info.st_size == 0,
                         f"data/{mark} must still be an empty regular file")
         self.retire_inbox([*issued, waiting], reconciled)
 
