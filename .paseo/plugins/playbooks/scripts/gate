@@ -15,7 +15,8 @@ reach the gate and does not stop it. A file of the commit that was edited there 
 rejected before the gate runs: deliver would refuse it, after a person's approval.
 Passed only when gate.sh exits 0 and ends with its own PASS line for the
 task, on a fresh checkout that holds the commit and nothing else, ignored files
-included, and is the same afterwards. A fetch that fails gives no judgement: an
+included, and is the same afterwards; and only when, after the gate, HEAD of the
+run's checkout is still that commit and no file of it was edited there. A fetch that fails gives no judgement: an
 old origin/main would require less.
 
 Each verdict is recorded for the run's metrics (metrics_lib), with the tests
@@ -94,6 +95,10 @@ def step():
         if scratch.is_relative_to(root):
             raise lib.Refused(f"the temporary directory {scratch} is inside the checkout")
         why = run_gate(root, scratch / "tree", task, judged, base, seen)
+        # The gate judged a copy, and the run's own checkout may have changed
+        # meanwhile: the change's code can write there, and so can an agent.
+        if not why and (lib.head(root) != judged or lib.edits(root)):
+            why = "the checkout changed while the gate ran"
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
         if scratch.exists():
